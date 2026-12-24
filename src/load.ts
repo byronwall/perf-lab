@@ -52,6 +52,7 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     n.kind = 'reaction'; n.trigger = out.nodes.length;
     out.nodes.push({ kind: 'reaction', type: 'message', init: n.init, creator: n.creator, trigger: -1, root: n.root, stack: n.stack, settled, settler: from.node, delay: -1 });
   }
+  out.nodes.forEach((n, i) => { if (n.creator === i) n.creator = -1; }); // no step can cause itself: the walk back would not end
   const order = (a: { thread: Id; t0: number }, b: { thread: Id; t0: number }) => a.thread - b.thread || a.t0 - b.t0;
   out.runs.sort(order); out.pauses.sort(order); out.samples.sort((a, b) => a.thread - b.thread || a.t - b.t);
   return out;

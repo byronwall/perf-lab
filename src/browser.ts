@@ -105,7 +105,7 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   tasks.forEach((t, turn) => {
     while (k < enters.length && enters[k][1] < t.t0) k++;
     let from = t.t0, now = -1; const push = (to: number) => { if (to > from) { if (now < 0) { while (x < kinds.length && kinds[x].t1 <= t.t0) x++; const c = kinds[x]; now = make('entry', c && c.t0 < t.t1 ? RENDER[c.name] || 'script' : 'browser task', from, -1, -1); } runs.push({ node: now, thread: 0, t0: from, t1: to, turn }); if (!firstRun.has(now)) firstRun.set(now, from); from = to; } };
-    if (k < enters.length && enters[k][1] <= t.t1 && !nodesInput(enters[k][0])) { now = enters[k][0]; } // what comes before the first step in its task is the start of that step
+    if (k < enters.length && enters[k][1] <= t.t1 && !nodesInput(enters[k][0]) && nodes[enters[k][0]].init <= t.t0) { now = enters[k][0]; } // what comes before the first step in its task is the start of that step, unless this task made the step
     for (; k < enters.length && enters[k][1] <= t.t1; k++) if (enters[k][0] !== now) { push(enters[k][1]); now = enters[k][0]; }
     push(t.t1);
   });
