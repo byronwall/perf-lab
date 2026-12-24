@@ -5,7 +5,7 @@ import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, quietly, range } from '../state.ts';
 import { chain } from '../events.ts';
 import { clipMid, hideTip, openRoot, Parts, RootLink, ticks, tip } from '../ui.tsx';
-import { blocks, hidden, lane, mixed, model, moments, whole, type Block, type Row } from '../request.ts';
+import { blocks, hidden, inexact, lane, mixed, model, moments, whole, type Block, type Row } from '../request.ts';
 import { darkFrom } from '../overview.tsx';
 import { usedThreads } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
@@ -78,9 +78,10 @@ function Canvas(p: { i: Id }) {
     <Show when={hidden(b.seg)}>{h => <div>Up to {ms(h().stall)} of it can be a queue: {nameOf(h().root)} ran for {ms(h().us)}.</div>}</Show>
     <Show when={Object.keys(b.totals).length > 1}><Parts totals={b.totals} /></Show>
     <Show when={b.est > 0}><div class="sub">Hatched: {ms(b.est)} of it is an estimate.</div></Show>
+    <Show when={b.loose > (b.t1 - b.t0) * 0.3}><div class="sub">{ms(b.loose)} of it is short waits added up. They lay between {ms(b.of[0] - L().t0)} and {ms(b.of[1] - L().t0)}.</div></Show>
     <Show when={b.root >= 0 && b.root !== p.i}><div class="sub">Double-click opens #{b.root}.</div></Show></>;
   const events = (b: Block) => ({ onPointerMove: (e: PointerEvent) => !drag() && tip(e, blockTip(b), 280), onPointerLeave: hideTip, onClick: () => pick(b.t0, b.t1), onDblClick: () => { const r = b.root >= 0 && b.root !== p.i ? b.root : b.at; if (r !== p.i) openRoot(r); } });
-  const Hatch = (q: { b: Block; x: number; w: number; y: number; h: number }) => <Show when={q.b.est > (q.b.t1 - q.b.t0) * 0.3}><rect x={q.x} width={q.w} y={q.y} height={q.h} fill="url(#est)" pointer-events="none" /></Show>;
+  const Hatch = (q: { b: Block; x: number; w: number; y: number; h: number }) => <Show when={inexact(q.b)}><rect x={q.x} width={q.w} y={q.y} height={q.h} fill="url(#est)" pointer-events="none" /></Show>;
 
   /* ---------- drag to zoom ---------- */
   const down = (e: PointerEvent) => {
@@ -171,7 +172,7 @@ function Canvas(p: { i: Id }) {
         <Shades h={H()} />
       </svg>
     </div>
-    <div class="reqkey line1"><For each={GROUPS}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><svg class="dot" width="8" height="8"><rect width="8" height="8" fill={P().blocked} /><rect width="8" height="8" fill="url(#est)" /></svg>Estimated</span><span><i class="dot pale" />Open, not on the path</span><span class="sub cut">Drag to zoom. Arrow keys step through the blocks.</span></div>
+    <div class="reqkey line1"><For each={GROUPS}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><svg class="dot" width="8" height="8"><rect width="8" height="8" fill={P().blocked} /><rect width="8" height="8" fill="url(#est)" /></svg>Estimated time or place</span><span><i class="dot pale" />Open, not on the path</span><span class="sub cut">Drag to zoom. Arrow keys step through the blocks.</span></div>
     <Story L={L()} pick={pick} on={isOn} rowOf={b => m().rowOf(b.seg)} who={who} about={about} />
   </div>;
 }

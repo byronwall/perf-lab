@@ -152,3 +152,8 @@ kbd { min-width: 22px; padding: 1px 6px; border: 1px solid var(--strong); border
 @media (hover: hover) { .overplot:hover, .lanes:hover { box-shadow: inset 0 0 0 1px var(--line); } input[type="checkbox"]:hover { box-shadow: 0 0 0 3px var(--press); border-radius: 3px; } }
 .overplot:active, .lanes:active { box-shadow: inset 0 0 0 1px var(--strong); } input[type="checkbox"]:active, input[type="checkbox"]:focus-visible { box-shadow: 0 0 0 3px var(--strong); border-radius: 3px; }
 .icon, .tab, .seg, .link, .row, .chip, .sort, .cellname { transition: background-color 120ms, color 120ms; }
+
+.partbar { height: 12px; margin: 2px 0 6px; }
+
+.nid { display: flex; gap: 5px; min-width: 0; }
+.fix label { min-height: 24px; }

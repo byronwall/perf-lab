@@ -3,7 +3,7 @@ import { createMemo, For, Show, type JSX } from 'solid-js';
 import { arrival, CAUSE_TEXT, type Cause, type Deep, type Finding, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
 import { a, count, data, elapsed, ms, noun, targetOf, threadName, type Totals } from './data.ts';
-import { blocks, lane, mixed as isMix, model, whole } from './request.ts';
+import { blocks, guess, inexact, lane, loose, mixed as isMix, model, whole } from './request.ts';
 import { bareName, events, mixed, type Event } from './events.ts';
 import { colorOf, inkOn, mix, P } from './look.ts';
 import { Head, hideTip, openRoot, Parts, RootCard, ticks, tip } from './ui.tsx';
@@ -13,7 +13,7 @@ export type PRow = { label: string; sub?: string; root?: Id; bars: Bar[]; value?
 export const fit = (t: string, w: number) => { const n = Math.floor((w - 8) / 6.1); return n < 3 ? '' : t.length <= n ? t : n < 7 ? '' : t.slice(0, n - 1) + '…'; };
 
 /** The part of a wait that can be time in a queue: the end of the I/O is known only as an interval, or estimated. */
-export const guessed = (s: Seg) => (s.est ?? 0) > 1;
+export const guessed = (s: Seg) => guess(s) || loose(s);
 /** Neighbours of one cause as one piece. What is under `least` joins the piece before it. */
 export function pieces(segs: (Seg | Deep)[], t0: number, t1: number, least: number, apart?: (s: Seg) => unknown) {
   // What a piece is called: the cause that has the most of it, not the one that it starts with.
@@ -27,7 +27,7 @@ export function pieces(segs: (Seg | Deep)[], t0: number, t1: number, least: numb
   return out;
 }
 const stack = (t?: Totals) => { let at = 0; const all = Object.values(t ?? {}).reduce((x, y) => x + y, 0) || 1; return (Object.entries(t ?? {}) as [Cause, number][]).sort((x, y) => y[1] - x[1]).map(([c, us]) => { const r = { c, y: at, h: us / all }; at += r.h; return r; }); };
-export const causeBars = (segs: (Seg | Deep)[], t0: number, t1: number, least: number, pale?: (s: Seg) => boolean): Bar[] => pieces(segs, t0, t1, least, pale).map(x => ({ t0: x.t0, t1: x.t1, color: colorOf(x.cause), est: x.est, pale: pale?.(x.seg), text: CAUSE_TEXT[x.cause], parts: (x.sum.get(x.cause) ?? 0) < (x.t1 - x.t0) * 0.75 ? Object.fromEntries(x.sum) : undefined, tip: () => <><b>{CAUSE_TEXT[x.cause]} <span class="right">{x.est ? 'about ' : ''}{ms(x.t1 - x.t0)}</span></b><Show when={x.sum.size > 1}><Parts totals={Object.fromEntries(x.sum)} /></Show><Show when={x.est}><div class="sub">Hatched: when the answer was there is an estimate.</div></Show></> }));
+export const causeBars = (segs: (Seg | Deep)[], t0: number, t1: number, least: number, pale?: (s: Seg) => boolean): Bar[] => pieces(segs, t0, t1, least, pale).map(x => ({ t0: x.t0, t1: x.t1, color: colorOf(x.cause), est: x.est, pale: pale?.(x.seg), text: CAUSE_TEXT[x.cause], parts: (x.sum.get(x.cause) ?? 0) < (x.t1 - x.t0) * 0.75 ? Object.fromEntries(x.sum) : undefined, tip: () => <><b>{CAUSE_TEXT[x.cause]} <span class="right">{x.est ? 'about ' : ''}{ms(x.t1 - x.t0)}</span></b><Show when={x.sum.size > 1}><Parts totals={Object.fromEntries(x.sum)} /></Show><Show when={x.est}><div class="sub">{loose(x.seg) ? 'Hatched: short waits added up. Their exact places are not shown.' : 'Hatched: when the answer was there is an estimate.'}</div></Show></> }));
 
 const ROW = 24, AXIS = 20;
 export function Picture(p: { win: [number, number]; /** The time that the axis calls 0. */ zero?: number; width: number; left?: number; rows: PRow[]; /** A span to mark through all rows, and times to name. */ band?: [number, number]; marks?: { t: number; text: string }[]; /** Keep the place of this many rows. */ keep?: number; label: string }) {
@@ -94,7 +94,7 @@ export function Proof(p: { f: Finding; width: number }) {
       if (e && mine(e) > took * 0.3) { const m = eventRows(e, held ? 3 : 5); return { ...m, rows: m.rows.slice(0, KEEP), zero: held ? m.win[0] : e.t0, band: held ? undefined : [e.t0, e.t1], what: held ? 'who had it, and who waited' : 'one run, and who waited for it' }; }
     }
     const t0 = r.t0, end = t0 + (elapsed(ex) || 1), L = whole(ex), least = (end - t0) / 260, name = (i: Id) => ({ label: data.rec.roots[i].name, sub: `#${i}`, root: i });
-    const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: b.est * 2 > b.t1 - b.t0, text: CAUSE_TEXT[b.cause], parts: isMix(b) ? b.totals : undefined, tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b><Show when={isMix(b)}><Parts totals={b.totals} /></Show></> })) });
+    const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: inexact(b), text: CAUSE_TEXT[b.cause], parts: isMix(b) ? b.totals : undefined, tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b><Show when={isMix(b)}><Parts totals={b.totals} /></Show></> })) });
     const zero = t0, win: [number, number] = [t0, end];
     const call = f.kind === 'arrival' && r.parent !== undefined && r.parent >= 0 ? a.ledger(r.parent).segs.find(s => s.inside === ex) : undefined;
     if (call) {

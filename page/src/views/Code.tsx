@@ -26,7 +26,7 @@ export default function Code() {
   const worst = createMemo(() => [...table()].sort((x, y) => y.cost - x.cost)[0]), idle = createMemo(() => [...table()].filter(f => f.all > all() * 0.03 && delayOf(f) < f.all * 0.05).sort((x, y) => y.all - x.all)[0]);
   const about = () => chosenFn() ?? worst()?.f;
   return <div class="codeview"><div class="cl">
-    <p class="lead"><Show when={all()} fallback="The recording has no CPU samples here."><Show when={worst()?.cost > 1000} fallback="No function made another one wait."><span class="mono">{fnName(worst().f)}</span> ran for <b class="num">{ms(worst().all)}</b> and made others wait <b class="num">{ms(worst().cost)}</b>.</Show><Show when={idle()}>{i => <> Leave <span class="mono">{fnName(i().f)}</span> alone: <span class="num">{ms(i().all)}</span> of CPU, and nobody waited for it.</>}</Show></Show></p>
+    <p class="lead"><Show when={all()} fallback="The recording has no CPU samples here."><Show when={worst()?.cost > 1000} fallback={worst()?.cost > 0 ? `No function made another ${noun(1)} wait for 1 ms or more.` : `No function made another ${noun(1)} wait.`}><span class="mono">{fnName(worst().f)}</span> ran for <b class="num">{ms(worst().all)}</b> and made others wait <b class="num">{ms(worst().cost)}</b>.</Show><Show when={idle()}>{i => <> Leave <span class="mono">{fnName(i().f)}</span> alone: <span class="num">{ms(i().all)}</span> of CPU, and nobody waited for it.</>}</Show></Show></p>
     <Head t="Your functions" n={list().length} sub="each with the library code it calls" />
     <div class="fns"><div class="kh"><span>Function</span><For each={COLS}>{([k, t, tipText]) => <button class="sort r" classList={{ on: sort() === k }} aria-pressed={sort() === k} onClick={() => setSort(k)} onPointerMove={e => tip(e, () => <>{tipText}</>, 250)} onPointerLeave={hideTip}>{t}</button>}</For></div>
       <Some of={list()} most={18}>{f => <button class="row fn" classList={{ on: at('s') === `n:${f.f}` }} aria-pressed={at('s') === `n:${f.f}`} onClick={() => go({ s: `n:${f.f}` })} onDblClick={() => { const e = runsOf(f.f)[0]; if (e) go({ v: 'who', s: `b:${e.i}`, p: undefined }); }}><span class="name"><span class="mono cut">{fnName(f.f)}</span><span class="sub mono cut">{fileOf(data.rec.frames[f.f])}:{data.rec.frames[f.f].line}</span></span>
@@ -67,8 +67,8 @@ export function FrameInfo(p: { f: Id }) {
 }
 /** With nothing chosen: the function that delayed others the most. */
 function Start() {
-  const best = createMemo(() => functions(weights()).filter(f => linesAt(data.rec.frames[f.f])).sort((x, y) => y.cost - x.cost || delayOf(y) - delayOf(x)).slice(0, 5));
-  return <><div class="kick">Start here</div><h3>{best()[0]?.cost ? `${fnText(best()[0].f)} made other ${noun()} wait the longest.` : 'Choose a function.'}</h3>
+  const best = createMemo(() => [...table()].sort((x, y) => y.cost - x.cost || delayOf(y) - delayOf(x)).slice(0, 5));
+  return <><div class="kick">Start here</div><h3>{best()[0]?.cost > 1000 ? `${fnText(best()[0].f)} made other ${noun()} wait the longest.` : 'Choose a function.'}</h3>
     <For each={best()}>{f => <button class="row fline" onClick={() => go({ s: `n:${f.f}` })}><span class="mono">{fnText(f.f)}</span><span class="num sub">{ms(f.cost)}</span></button>}</For>
-    <Show when={best()[0]}><Head t="Code" sub={<Place f={best()[0].f} />} /><Lines f={best()[0].f} /></Show></>;
+    <Show when={best()[0] && linesAt(data.rec.frames[best()[0].f])}><Head t="Code" sub={<Place f={best()[0].f} />} /><Lines f={best()[0].f} /></Show></>;
 }

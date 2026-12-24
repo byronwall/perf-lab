@@ -6,7 +6,7 @@ import { a, callName, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, t
 import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
-export type Block = { t0: number; t1: number; cause: Cause; totals: Totals; /** The root it blames most, or -1. */ root: Id; /** How many roots it blames. */ roots: number; /** Its largest segment of that cause. */ seg: Seg; /** The request in which the time passed: this one, or one that it asked. */ at: Id; /** How much of it is an estimate. */ est: number };
+export type Block = { t0: number; t1: number; cause: Cause; totals: Totals; /** The root it blames most, or -1. */ root: Id; /** How many roots it blames. */ roots: number; /** Its largest segment of that cause. */ seg: Seg; /** The request in which the time passed: this one, or one that it asked. */ at: Id; /** How much of it is an estimate. */ est: number; /** How much of it is short waits added up, and the time in which they lay. */ loose: number; of: [number, number] };
 type Line = { t0: number; t1: number; cause: Cause; node: Id; segs: Seg[]; totals: Totals };
 /** A line of many short pieces, cut where the time goes to another request. A cut shorter than `min` stays with the one before it. */
 function apart(x: Line, min: number): Line[] {
@@ -30,12 +30,12 @@ function make(L: Ledger, min: number): Block[] {
   for (const x of lines(L, min / (L.t1 - L.t0 || 1)).flatMap(x => apart(x, min))) {
     const by = new Map<Id, number>(); let seg = x.segs[0], best = -1;
     for (const s of x.segs) { if (s.cause !== x.cause) continue; if (s.node === x.node && s.t1 - s.t0 > best) { best = s.t1 - s.t0; seg = s; } const b = blamed(s); if (b >= 0) by.set(b, (by.get(b) ?? 0) + s.t1 - s.t0); }
-    let root = -1, est = 0; for (const s of x.segs) if (guess(s)) est += s.t1 - s.t0;
+    let root = -1, est = 0, less = 0; const of: [number, number] = [x.t0, x.t1]; for (const s of x.segs) { if (guess(s)) est += s.t1 - s.t0; if (loose(s)) { less += s.t1 - s.t0; of[0] = Math.min(of[0], s.span![0]); of[1] = Math.max(of[1], s.span![1]); } }
     const at = (seg as Deep).in?.at(-1) ?? L.root; for (const [r, us] of by) if (root < 0 || us > by.get(root)!) root = r;
     // One wait after another for the same root, such as the turns of one holder of a pool, is one block.
     const l = out[out.length - 1];
-    if (l && l.cause === x.cause && root >= 0 && l.root === root && l.roots === 1 && by.size === 1 && l.at === at) { l.t1 = x.t1; l.est += est; addTotals(l.totals, x.totals); if (seg.t1 - seg.t0 > l.seg.t1 - l.seg.t0) l.seg = seg; }
-    else out.push({ t0: x.t0, t1: x.t1, cause: x.cause, totals: { ...x.totals }, root, roots: by.size, seg, at, est });
+    if (l && l.cause === x.cause && root >= 0 && l.root === root && l.roots === 1 && by.size === 1 && l.at === at) { l.t1 = x.t1; l.est += est; l.loose += less; l.of = [Math.min(l.of[0], of[0]), Math.max(l.of[1], of[1])]; addTotals(l.totals, x.totals); if (seg.t1 - seg.t0 > l.seg.t1 - l.seg.t0) l.seg = seg; }
+    else out.push({ t0: x.t0, t1: x.t1, cause: x.cause, totals: { ...x.totals }, root, roots: by.size, seg, at, est, loose: less, of });
   }
   return out;
 }
@@ -45,6 +45,10 @@ export const share = (b: Block) => (b.totals[b.cause] ?? 0) / (b.t1 - b.t0 || 1)
 export const mixed = (b: Block) => share(b) < 0.75;
 /** The time is an estimate: the answer of an I/O had no recorded time. */
 export const guess = (s: Seg) => (s.est ?? 0) > 1;
+/** Many short waits as one: the length is exact, the place is only somewhere in `span`. */
+export const loose = (s: Seg) => !!s.span && s.span[1] - s.span[0] > (s.t1 - s.t0) * 1.1 + 20;
+/** Drawn hatched: the length or the place is not exact. */
+export const inexact = (b: Block) => Math.max(b.est, b.loose) > (b.t1 - b.t0) * 0.3;
 /** The ledger with each call that another recorded process answered opened: each instant is at the deepest request that explains it. */
 const opened = new Map<Id, Ledger>();
 export const whole = (i: Id): Ledger => { let L = opened.get(i); if (!L) { const g = darkFrom(i), segs = g !== undefined && blind(i) ? a.deep(i).flatMap((s): Deep[] => s.t1 <= g ? [s] : [...(s.t0 < g ? [{ ...s, t1: g }] : []), { ...s, t0: Math.max(s.t0, g), cause: 'unknown', by: { root: -1, resource: -1, node: -1, stack: -1 }, via: undefined, est: undefined, stall: 0, known: 'none' }]) : a.deep(i), totals: Totals = {}; for (const s of segs) totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0; opened.set(i, L = { ...a.ledger(i), segs, totals }); if (opened.size > 60) opened.delete(opened.keys().next().value!); } return L; };
@@ -69,7 +73,7 @@ const union = (list: [number, number][], gap: number): [number, number][] => {
   for (const [x, y] of list.sort((p, q) => p[0] - q[0])) { const l = out[out.length - 1]; if (l && x <= l[1] + gap) l[1] = Math.max(l[1], y); else out.push([x, y]); }
   return out;
 };
-const pushPiece = (row: Row, s: Seg) => { const l = row.path[row.path.length - 1], est = guess(s); row.onUs += s.t1 - s.t0; if (l && l.cause === s.cause && l.est === est && s.t0 - l.t1 < 1) l.t1 = s.t1; else row.path.push({ t0: s.t0, t1: s.t1, cause: s.cause, est }); };
+const pushPiece = (row: Row, s: Seg) => { const l = row.path[row.path.length - 1], est = guess(s) || loose(s); row.onUs += s.t1 - s.t0; if (l && l.cause === s.cause && l.est === est && s.t0 - l.t1 < 1) l.t1 = s.t1; else row.path.push({ t0: s.t0, t1: s.t1, cause: s.cause, est }); };
 /** When a step began, when what it waited for was there (between `lo` and `hi`), and when its code ran. */
 export function moments(n: Id): { start: number; lo: number; hi: number; ran: number; est: boolean } | undefined {
   const g = a.graph, x = g.nrAt[n]; if (n < 0 || x >= g.nrAt[n + 1]) return undefined;
@@ -203,7 +207,7 @@ function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, dee
   };
   // Path time of the rows that are left out goes to the row above them, so that the column still sums to the elapsed time.
   const lost = new Map<Row, Piece[]>();
-  for (const s of segs) { const o = segFn(s) as Row & { joined?: Row }, r = rowOf(s); if (r !== o && r !== o.joined) { if (!lost.has(r)) lost.set(r, []); lost.get(r)!.push({ t0: s.t0, t1: s.t1, cause: s.cause, est: guess(s) }); } }
+  for (const s of segs) { const o = segFn(s) as Row & { joined?: Row }, r = rowOf(s); if (r !== o && r !== o.joined) { if (!lost.has(r)) lost.set(r, []); lost.get(r)!.push({ t0: s.t0, t1: s.t1, cause: s.cause, est: guess(s) || loose(s) }); } }
   for (const [r, ps] of lost) { r.path = merge(r.path, ps); r.onUs += ps.reduce((x, p) => x + p.t1 - p.t0, 0); }
   return { rows, hidden, rowOf };
 }

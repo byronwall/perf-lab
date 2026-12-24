@@ -3,7 +3,7 @@
 import { createMemo, createRoot } from 'solid-js';
 import { fnsIn, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, data, named, noun, once, S, threadName } from './data.ts';
+import { a, data, ms, named, noun, once, S, threadName } from './data.ts';
 import { at, view } from './state.ts';
 import { lane } from './request.ts';
 
@@ -60,7 +60,10 @@ export const eventOf = (s?: string): Event | undefined => { const m = /^b:(\d+)$
 /** The user's function that ran the most in an event. */
 export const frameOf = (e: Event): Id => e.resource >= 0 ? a.resources[e.resource].site : fnsIn(a.graph, e.thread, [[e.t0, e.t1]])[0]?.frame ?? -1;
 export const bareName = (e: Event) => e.name.replace(/ \(\(?[^()\s]*\)?:\d+\)$/, '');
-export const whoRan = (e: Event) => e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : mixed(e) ? `many short runs` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
+/** No function is half of it, so the event has the name of the request, or of code of no request. */
+export const byRequest = (e: Event) => e.resource < 0 && (e.root >= 0 ? bareName(e) === data.rec.roots[e.root].name : bareName(e) === `code of no ${noun(1)}`);
+const most = (e: Event) => { const x = e.parts.find(p => p.text !== 'no sample'); return x && x.us > (e.t1 - e.t0) * 0.2 ? `${x.text.replace(/ \([^()\s]*:\d+\)$/, '')} ${ms(x.us)}` : ''; };
+export const whoRan = (e: Event) => byRequest(e) && !mixed(e) ? [e.root >= 0 ? `#${e.root}` : '', most(e)].filter(Boolean).join(', ') : e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : mixed(e) ? `many short runs` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
 /** No one request ran in most of it. */
 export const mixed = (e: Event) => e.share < 0.6;
 export const placeText = (e: Event) => e.resource >= 0 ? '' : /\(([^()\s]*:\d+)\)$/.exec(e.name)?.[1] ?? '';
