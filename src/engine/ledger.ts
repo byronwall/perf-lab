@@ -184,7 +184,13 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       const hd = g.holds[h], a = Math.max(Math.min(hd.request, nd.init), stop);
       if (nd.io) wait(Math.min(Math.max(hd.grant < 0 ? a : hd.grant, a), t), n, run.thread, lo);
       held(a, n, h);
-    } else if (nd.kind === 'timer' || nd.kind === 'io') wait(floor, n, run.thread, lo);
+    } else if (nd.kind === 'timer' || nd.kind === 'io') {
+      // A later callback of a timer or an I/O call of a root (a timer that repeats, more data, the close of a pipe): the wait began
+      // when the callback before it ended. That callback is code on the path, and so is the wait before it.
+      const q = nd.root >= 0 && g.nr[g.nrAt[n]] !== r ? runBefore(g, n, run.t0) : -1;
+      if (q >= 0 && runs[q].t1 > floor) { wait(Math.min(runs[q].t1, t), n, run.thread, lo); seen.delete(n); continue; }
+      wait(floor, n, run.thread, lo);
+    }
     else if (nd.kind === 'reaction' && t > floor) {
       // The promise settled after the wait began. Its cause is the run that settled it, back to when the wait began.
       const p = nd.trigger, s = p < 0 ? -1 : nodes[p].settler;

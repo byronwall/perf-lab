@@ -178,6 +178,8 @@ function turnAt(g: Graph, th: Id, turn: number): number {
 export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
   const { nodes, runs } = g.rec, nd = nodes[n], run = runs[r], t = run.t0;
   const at = g.nrAt[n], prev = g.nr[at] === r ? -1 : runBefore(g, n, t), floor = Math.max(nd.init, prev >= 0 ? runs[prev].t1 : -INF);
+  // A timer that repeats is due one delay after its last callback began, and not before that callback ended.
+  if (prev >= 0 && nd.kind === 'timer' && nd.delay >= 0) { const due = Math.min(t, Math.max(runs[prev].t0 + nd.delay, runs[prev].t1)); return [due, due]; }
   if (prev >= 0 && nd.kind !== 'io') return [t, t];
   let lo: number, hi: number;
   const h = g.nodeHold[n];

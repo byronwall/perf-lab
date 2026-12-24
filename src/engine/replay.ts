@@ -140,7 +140,9 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   const known = new Float64Array(M), waited = new Uint8Array(M);
   for (let r = 0; r < M; r++) {
     const run = runs[r], n = run.node;
-    known[r] = arrAt.size && arrAt.has(r) ? arrAt.get(r)! : ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
+    // A timer that repeats is due one delay after its last callback began. That callback may still run then.
+    const rep = nodes[n].kind === 'timer' && nodes[n].delay >= 0 && nodes[n].root >= 0 && g.nr[g.nrAt[n]] !== r ? runBefore(g, n, run.t0) : -1;
+    known[r] = rep >= 0 ? Math.min(run.t0, runs[rep].t0 + nodes[n].delay) : arrAt.size && arrAt.has(r) ? arrAt.get(r)! : ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
     // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
     // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
     let lo = g.trAt[run.thread], up = r;
@@ -170,6 +172,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       // But a later callback of one I/O call or timer (more data, the close of a pipe) is part of that call: it moves with the call.
       const later = j > g.nrAt[n];
       if (nd.kind === 'entry' || (later && (nd.root < 0 || (nd.kind !== 'io' && nd.kind !== 'timer')))) continue;
+      // The next tick of a timer that repeats follows the start of the tick before it.
+      if (later && nd.kind === 'timer' && nd.delay >= 0) { const q = g.nr[j - 1]; P.pred[r] = q; P.off[r] = 0; P.wait[r] = Math.max(0, hi - runs[q].t0); continue; }
       if (!later && h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;

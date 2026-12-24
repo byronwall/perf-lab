@@ -222,6 +222,17 @@ test('a recorded lock of the SDK, with no node that says who waited: the grant i
   near(a.replay([{ capacity: 0, n: 2 }]).of(B).now, ms(43), 100, 'B with room for two');
 });
 
+test('a timer that repeats: the ticks before the last are code on the path, and faster ticks come at the interval', () => {
+  // A sets an interval of 10 at 1. Each tick takes 40, so the next one is due while it runs: 11-51, 51-91, 91-131. A ends at 131.
+  const b = builder(), A = b.root('A', 0, 131), a1 = b.entry(A, 0), T = b.timer(A, 1, 10, a1);
+  b.run(a1, 0, 1); b.run(T, 11, 51); b.run(T, 51, 91); b.run(T, 91, 131);
+  Object.assign(b.rec.roots[A], { first: a1, last: T });
+  const a = analyze(b.done()), L = a.ledger(A);
+  assert.deepEqual([sum(L.segs, s => s.cause === 'run'), sum(L.segs, s => s.cause === 'timer')], [121, 10]);
+  // Ticks of 4: 11-15, then one each 10 after the start of the one before: 21-25, 31-35. A takes 35.
+  near(a.replay([{ speed: { code: T }, k: 10 }]).of(A).now, ms(35), 1, 'A with ticks of 4 ms');
+});
+
 test('GC inside a run, and a wait whose end is only an interval', () => {
   const make = (hog: number) => {
     const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);
