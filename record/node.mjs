@@ -150,7 +150,13 @@ function hooks() {
 let session, marks = [];
 const post = (m, p) => { let r, e; session.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(e.message); return r; };
 function perfLabMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
-function profile() { session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
+/** With these settings Node loads certificates on threads of its own while the program starts. If the profiler's signals come at the same
+ *  time, macOS can lose the wake-up of a lock in OpenSSL, and the program hangs for ever (19 of 400 starts on a busy Mac). So that load ends first. */
+function certificates() {
+  if (!process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_EXTRA_CA_CERTS && !/--use-(system|openssl)-ca/.test(`${process.execArgv} ${process.env.NODE_OPTIONS}`)) return;
+  const tls = process.getBuiltinModule('tls'); for (const k of ['bundled', 'system', 'extra']) try { tls.getCACertificates?.(k); } catch {}
+}
+function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 

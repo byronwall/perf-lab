@@ -44,7 +44,15 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false;
   const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (stopped ? 0 : s!)); }); });
-  const stop = () => { stopped = true; if (!over) try { process.kill(alone ? -p.pid! : p.pid!, 'SIGTERM'); } catch {} };
+  const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
+  const send = (signal: NodeJS.Signals) => { try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
+  const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
+  const stop = () => {
+    if (over || stopped) return;
+    stopped = true; send('SIGTERM');
+    later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
+    later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
+  };
   const ignore = () => { if (alone) stop(); stopped = true; }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
   process.on('SIGINT', ignore);
   try {
@@ -57,9 +65,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
-    const later = (s: number, signal: NodeJS.Signals, text: string) => setTimeout(() => { console.error(text); try { process.kill(-p.pid!, signal); } catch {} }, s * 1000);
-    const timers = alone ? [later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.'), later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.')] : [];
-    const code = await done; timers.forEach(clearTimeout);
+    const code = await done;
     return failed ? 1 : code;
   } finally { process.off('SIGINT', ignore); paced(); }
 }
