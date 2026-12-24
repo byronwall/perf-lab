@@ -1,7 +1,7 @@
 /** Small shared parts. One floating layer for the whole page: a tip on a mark, or a card on a link. */
 import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { a, blamed, count, data, elapsed, fileOf, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
+import { a, blamed, count, data, elapsed, fileOf, fnName, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
 import { CAUSE_TEXT } from '../../src/engine/index.ts';
 import { colorOf, GROUP_OF, theme } from './look.ts';
 import { go } from './state.ts';
@@ -64,6 +64,8 @@ export function CauseTable(p: { totals: Totals; known?: Partial<Record<Cause, 'm
   </div>;
 }
 
+export const Cross = () => <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-label="Remove"><path d="M3 3l6 6M9 3l-6 6" /></svg>;
+
 /* ---------- entities ---------- */
 export const openRoot = (i: Id, more: Parameters<typeof go>[0] = {}) => { hideTip(); go({ v: 'request', r: i, s: undefined, z: undefined, ...more }); };
 export function RootCard(p: { i: Id }) {
@@ -94,7 +96,7 @@ export function RootRow(p: { i: Id; max: number; value?: number; label?: string;
 }
 export function Place(p: { f: Id; bare?: boolean }) {
   const f = () => data.rec.frames[p.f];
-  return <Show when={f()}><button class="link code" {...card(() => <><div class="sub mono wrap">{f().file}:{f().line}</div><b class="mono">{f().name}</b><Code f={p.f} around={3} /></>, 520)} onClick={e => { e.stopPropagation(); hideTip(); go({ s: `n:${p.f}` }); }}><Show when={!p.bare}>{f().name} </Show><span class={p.bare ? '' : 'sub'}>{fileOf(f())}{f().line > 0 ? `:${f().line}` : ''}</span></button></Show>;
+  return <Show when={f()}><button class="link code" {...card(() => <><div class="sub mono wrap">{f().file}:{f().line}</div><b class="mono">{fnName(p.f)}</b><Code f={p.f} around={3} /></>, 520)} onClick={e => { e.stopPropagation(); hideTip(); go({ s: `n:${p.f}` }); }}><Show when={!p.bare}>{fnName(p.f)} </Show><span class={p.bare ? '' : 'sub'}>{fileOf(f())}{f().line > 0 ? `:${f().line}` : ''}</span></button></Show>;
 }
 /** The lines around a place, with the line marked. */
 export function Code(p: { f: Id; around?: number }) {

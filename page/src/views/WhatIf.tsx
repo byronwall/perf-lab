@@ -1,12 +1,11 @@
 import { createEffect, createMemo, createRoot, createSignal, For, Show } from 'solid-js';
-import { a, count, data, elapsed, many, ms, noun, pct, quantile, replay, S, stuck, type Answer, type Change, type Finding } from '../data.ts';
+import { a, count, data, elapsed, fnText, many, ms, noun, pct, quantile, replay, S, stuck, type Answer, type Change, type Finding } from '../data.ts';
 import { P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Dot, Head, hideTip, Num, RootRow, Some, tip } from '../ui.tsx';
 import { CAUSE_OF } from './Findings.tsx';
 import { functions, weigh } from '../flame.tsx';
 import { Curves } from './Slow.tsx';
-import { frameText } from '../../../src/engine/index.ts';
 import type { Id } from '../../../src/recording.ts';
 
 /** Findings whose change the engine can replay. */
@@ -27,7 +26,7 @@ function changes(f: Fix): Change[] {
   if (f.id.startsWith('res')) return [{ capacity: +f.id.slice(3), n: f.v }];
   const name = names()[+f.id.slice(1)]; return data.rec.roots.flatMap((r, i) => r.name === name ? [{ speed: { root: i }, k: speed(f.v) }] : []);
 }
-const title = (id: string) => id[0] === 'F' ? findingOf(id)?.title ?? id : id.startsWith('fn') ? data.rec.frames[+id.slice(2)] ? frameText(data.rec, +id.slice(2)) : id : id.startsWith('res') ? a.resources[+id.slice(3)]?.name ?? id : `All code of ${names()[+id.slice(1)]}`;
+const title = (id: string) => id[0] === 'F' ? findingOf(id)?.title ?? id : id.startsWith('fn') ? fnText(+id.slice(2)) || id : id.startsWith('res') ? a.resources[+id.slice(3)]?.name ?? id : `All code of ${names()[+id.slice(1)]}`;
 
 const st = (() => { let m: ReturnType<typeof make> | undefined; return () => m ??= createRoot(make); })();
 function make() {
@@ -48,7 +47,7 @@ function make() {
 export default function WhatIf() {
   const s = st(), on = (id: string) => s.on().find(f => f.id === id), set = (id: string, v?: number, how: 'push' | 'replace' = 'push') => go({ w: write(v === undefined ? s.on().filter(f => f.id !== id) : on(id) ? s.on().map(f => f.id === id ? { id, v } : f) : [...s.on(), { id, v }]) }, how);
   const [text, setText] = createSignal('');
-  const others = createMemo(() => { const t = text().trim().toLowerCase(), all = [...functions(weigh()).sort((x, y) => y.all - x.all).map(f => ({ id: `fn${f.f}`, name: frameText(data.rec, f.f), note: `function, ${ms(f.all)} of CPU`, v: 50 })), ...a.resources.flatMap((r, i) => r.site >= 0 ? [] : [{ id: `res${i}`, name: r.name, note: `${r.kind}, size ${r.capacity}`, v: r.capacity * 2 }]), ...names().map((n, i) => ({ id: `k${i}`, name: `All code of ${n}`, note: noun(1), v: 50 }))]; return all.filter(x => !on(x.id) && (!t || x.name.toLowerCase().includes(t))); });
+  const others = createMemo(() => { const t = text().trim().toLowerCase(), all = [...functions(weigh()).sort((x, y) => y.all - x.all).map(f => ({ id: `fn${f.f}`, name: fnText(f.f), note: `function, ${ms(f.all)} of CPU`, v: 50 })), ...a.resources.flatMap((r, i) => r.site >= 0 ? [] : [{ id: `res${i}`, name: r.name, note: `${r.kind}, size ${r.capacity}`, v: r.capacity * 2 }]), ...names().map((n, i) => ({ id: `k${i}`, name: `All code of ${n}`, note: noun(1), v: 50 }))]; return all.filter(x => !on(x.id) && (!t || x.name.toLowerCase().includes(t))); });
   const extra = () => s.on().filter(f => f.id[0] !== 'F');
   const kinds = createMemo(() => S.kinds().filter(k => S.scope().kind === undefined || k.name === S.scope().kind));
   const after = (ids: Id[]) => { const r = s.res(); return ids.filter(i => data.rec.roots[i].t1 >= 0).map(i => r ? r.now[i] : elapsed(i)).sort((x, y) => x - y); };

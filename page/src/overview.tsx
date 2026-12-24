@@ -2,7 +2,7 @@
  *  The five events that made others wait the longest go through every lane, with the function that ran. */
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { a, count, data, elapsed, main, ms, noun, once, pct, S, threadName } from './data.ts';
-import { bareName, eventOf, events, lit, runs, whoRan, type Event } from './events.ts';
+import { bareName, eventOf, lit, runs, whoRan, type Event } from './events.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, P } from './look.ts';
 import { at, go, range, view } from './state.ts';
 import { Canvas, hideTip, openRoot, RootCard, ticks, tip } from './ui.tsx';
@@ -140,4 +140,3 @@ export function Overview() {
 }
 /** An event in a tip: who ran, for how long, and who waited. */
 export const EventTip = (p: { e: Event }) => <><b>{p.e.name} <span class="right">{ms(p.e.t1 - p.e.t0)}</span></b><div class="sub">{whoRan(p.e)} · at {ms(p.e.t0)}</div><div>{count(p.e.victims.length)} {noun(p.e.victims.length)} waited {ms(p.e.waited)} in all.</div></>;
-export { events };

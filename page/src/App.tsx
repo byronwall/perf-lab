@@ -2,13 +2,15 @@ import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import { count, data, many, ms, noun, S } from './data.ts';
 import { flipTheme, theme } from './look.ts';
 import { go, view, VIEWS, type View } from './state.ts';
-import { FloatLayer } from './ui.tsx';
+import { Cross, FloatLayer } from './ui.tsx';
 import { Overview } from './overview.tsx';
 import { Inspector } from './inspector.tsx';
+import { events } from './events.ts';
+import { Marks } from './picture.tsx';
 import Findings from './views/Findings.tsx';
 import Request from './views/Request.tsx';
 import Threads, { usedThreads } from './views/Threads.tsx';
-import Who, { whoCells } from './views/Who.tsx';
+import Who, { listed } from './views/Who.tsx';
 import Slow, { comparable } from './views/Slow.tsx';
 import WhatIf, { fixes } from './views/WhatIf.tsx';
 import Code from './views/Code.tsx';
@@ -20,7 +22,7 @@ export default function App() {
     findings: { text: 'Findings', n: () => S.rows().length, most: data.findings.length },
     request: { text: one[0].toUpperCase() + one.slice(1), n: () => S.scope().ids.length, most: data.rec.roots.length },
     threads: { text: 'Threads', n: () => usedThreads().length },
-    who: { text: 'Who delays whom', n: () => whoCells(), most: 100 },
+    who: { text: 'Who delays whom', n: () => listed().length, most: events().length },
     slow: { text: 'Slow against normal', n: () => comparable().length },
     whatif: { text: 'What if', n: () => fixes().length, most: data.findings.length },
     code: { text: 'Code', n: () => undefined },
@@ -36,8 +38,8 @@ export default function App() {
       <span class="grow" />
       <Show when={!sc().all || sc().range || sc().kind !== undefined} fallback={<span class="sub">No filter</span>}>
         <span class="sub">Showing <b class="num" style={{ 'min-width': `${digits()}ch`, display: 'inline-block', 'text-align': 'right' }}>{count(sc().ids.length)}</b> of {count(data.rec.roots.length)}</span>
-        <Show when={sc().kind !== undefined}><button class="chip" onClick={() => go({ k: undefined })}><span class="cut">{sc().kind}</span><X /></button></Show>
-        <Show when={sc().range}>{r => <button class="chip num" onClick={() => go({ t: undefined })}>{ms(r()[0])} to {ms(r()[1])}<X /></button>}</Show>
+        <Show when={sc().kind !== undefined}><button class="chip" onClick={() => go({ k: undefined })}><span class="cut">{sc().kind}</span><Cross /></button></Show>
+        <Show when={sc().range}>{r => <button class="chip num" onClick={() => go({ t: undefined })}>{ms(r()[0])} to {ms(r()[1])}<Cross /></button>}</Show>
       </Show>
       <button class="icon" aria-label={theme() === 'dark' ? 'Use light colors' : 'Use dark colors'} onClick={flipTheme}><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" /></svg></button>
     </header>
@@ -48,7 +50,6 @@ export default function App() {
         <Match when={view() === 'findings'}><Findings /></Match><Match when={view() === 'request'}><Request /></Match><Match when={view() === 'threads'}><Threads /></Match>
         <Match when={view() === 'who'}><Who /></Match><Match when={view() === 'slow'}><Slow /></Match><Match when={view() === 'whatif'}><WhatIf /></Match><Match when={view() === 'code'}><Code /></Match>
       </Switch></div><Inspector /></main>
-    <FloatLayer />
+    <FloatLayer /><Marks />
   </div>;
 }
-const X = () => <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-label="Remove"><path d="M3 3l6 6M9 3l-6 6" /></svg>;

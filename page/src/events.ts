@@ -3,8 +3,9 @@
 import { createMemo, createRoot } from 'solid-js';
 import { fnsIn, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, data, fnText, named, noun, once, S, threadName } from './data.ts';
+import { a, data, named, noun, once, S, threadName } from './data.ts';
 import { at, view } from './state.ts';
+import { lane } from './request.ts';
 
 export type Event = {
   i: number; thread: Id; /** A lock or a pool, or -1. */ resource: Id;
@@ -15,6 +16,7 @@ export type Event = {
   /** When the queue was empty again. -1: not known. */ drained: number;
   /** Waiting after the end that would not be there without it: an estimate. -1: none. */ after: number;
   /** The function that ran, or the name of the lock or pool. */ name: string;
+  /** The part of the stretch in which that one request ran. A low share: many short runs, one after the other. */ share: number;
 };
 const HELD = (s: Seg) => s.by.resource >= 0 && (s.cause === 'lock' || s.cause === 'pool' || s.cause === 'threadpool');
 
@@ -23,7 +25,7 @@ export const events = once((): Event[] => {
   // One long run can be in the list more than once, cut by a pause. It is one event.
   for (const s of [...a.stalls()].sort((x, y) => x.t0 - y.t0 || y.t1 - x.t1)) {
     const k = `${s.thread}|${s.root}|${s.node < 0}`; let had = open.get(k);
-    if (!had || s.t0 > had.e.t1 + 50) { had = { e: { thread: s.thread, resource: -1, root: s.root, node: s.node, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: s.site }, per: new Map(), top: 0 }; open.set(k, had); all.push(had); }
+    if (!had || s.t0 > had.e.t1 + 50) { had = { e: { thread: s.thread, resource: -1, root: s.root, node: s.node, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: s.site, share: 1 }, per: new Map(), top: 0 }; open.set(k, had); all.push(had); }
     for (const v of s.victims) had.per.set(v.root, (had.per.get(v.root) ?? 0) + v.us);
     had.e.t1 = Math.max(had.e.t1, s.t1); had.e.drained = Math.max(had.e.drained, s.drained); had.e.after = Math.max(had.e.after, s.after);
     if (s.waited > had.top) { had.top = s.waited; had.e.node = s.node; had.e.name = s.site; }
@@ -32,6 +34,7 @@ export const events = once((): Event[] => {
     e.victims = [...per].filter(([r]) => r !== e.root).map(([root, us]) => ({ root, us })).sort((x, y) => y.us - x.us);
     e.waited = e.victims.reduce((s, v) => s + v.us, 0); e.name = named(e.name) || (e.node < 0 ? 'nothing recorded ran' : e.root >= 0 ? data.rec.roots[e.root].name : `code of no ${noun(1)}`);
     if (e.drained < e.t1) e.drained = -1;
+    if (e.t1 - e.t0 > 5000) e.share = lane(e.thread, e.t0, e.t1, 0).reduce((s, b) => s + (b.root === e.root ? b.us : 0), 0) / (e.t1 - e.t0);
     out.push(e);
   }
   const by = new Map<Id, { t0: number; t1: number; root: Id }[]>();
@@ -40,7 +43,7 @@ export const events = once((): Event[] => {
     let e: Omit<Event, 'i'> | undefined, per = new Map<Id, number>();
     const end = () => { if (e) { e.victims = [...per].map(([root, us]) => ({ root, us })).sort((x, y) => y.us - x.us); out.push(e); } };
     for (const s of list.sort((x, y) => x.t0 - y.t0)) {
-      if (!e || s.t0 > e.t1 + 200) { end(); per = new Map(); e = { thread: -1, resource: r, root: -1, node: -1, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: a.resources[r].name }; }
+      if (!e || s.t0 > e.t1 + 200) { end(); per = new Map(); e = { thread: -1, resource: r, root: -1, node: -1, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: a.resources[r].name, share: 1 }; }
       e.t1 = Math.max(e.t1, s.t1); e.drained = e.t1; e.waited += s.t1 - s.t0; per.set(s.root, (per.get(s.root) ?? 0) + s.t1 - s.t0);
     }
     end();
@@ -53,7 +56,9 @@ export const eventOf = (s?: string): Event | undefined => { const m = /^b:(\d+)$
 /** The user's function that ran the most in an event. */
 export const frameOf = (e: Event): Id => e.resource >= 0 ? a.resources[e.resource].site : fnsIn(a.graph, e.thread, [[e.t0, e.t1]])[0]?.frame ?? -1;
 export const bareName = (e: Event) => e.name.replace(/ \([^()\s]*:\d+\)$/, '');
-export const whoRan = (e: Event) => e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
+export const whoRan = (e: Event) => e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : mixed(e) ? `many short runs` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
+/** No one request ran in most of it. */
+export const mixed = (e: Event) => e.share < 0.6;
 export const placeText = (e: Event) => e.resource >= 0 ? '' : /\(([^()\s]*:\d+)\)$/.exec(e.name)?.[1] ?? '';
 export const threadText = (e: Event) => e.resource >= 0 ? '' : threadName(e.thread);
 
@@ -79,4 +84,3 @@ export const lit = (() => { let m: (() => { ids: Set<Id>; what: string } | undef
 })))(); })();
 /** Views add what their own selections light up. */
 export const extra: ((s: string) => { ids: Iterable<Id>; what: string } | undefined)[] = [];
-export { fnText };

@@ -1,9 +1,15 @@
 import { createMemo, createRoot, For, Show } from 'solid-js';
-import { a, count, threadName, data, many, ms, noun, once, quantile, S, sum } from '../data.ts';
-import { CAUSE_TEXT, type BlameRow, type Cause } from '../../../src/engine/index.ts';
+import { a, count, threadName, data, many, ms, noun, once, pct, quantile, S, sum } from '../data.ts';
+import { CAUSE_TEXT, fnsIn, type BlameRow, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, inkOn, mix, P } from '../look.ts';
-import { at, go } from '../state.ts';
-import { Canvas, Dot, Head, hideTip, Place, RootLink, Some, tip } from '../ui.tsx';
+import { at, go, range, view } from '../state.ts';
+import { bareName, eventOf, events, extra, frameOf, mixed, whoRan, type Event } from '../events.ts';
+import { EventPicture } from '../picture.tsx';
+import { EventTip } from '../overview.tsx';
+import { Flame, weigh } from '../flame.tsx';
+import { useWidth } from './Code.tsx';
+import { CAUSE_OF } from './Findings.tsx';
+import { Canvas, Cross, Dot, Head, hideTip, Place, RootLink, Some, tip } from '../ui.tsx';
 import { drawSteps, loopQueue, queue, usedThreads, type Steps } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
 import { placeOf } from '../data.ts';
@@ -21,28 +27,44 @@ const M = (() => { let m: (() => { groups: { name: string; how: BlameRow['how'];
   const list = [...groups.values()].sort((x, y) => y.us - x.us); for (const g of list) g.lines.sort((x, y) => y.us - x.us);
   return { groups: list, victims: [...vs].sort((x, y) => y[1] - x[1]).map(x => x[0]), max: Math.max(0, ...[...by.values()].flatMap(l => [...l.cells.values()])), total };
 })))(); })();
-export const whoCells = () => M().groups.reduce((s, g) => s + g.lines.reduce((t, l) => t + l.cells.size, 0), 0);
-export const pairKey = (l: Line, v?: string) => `p:${JSON.stringify([l.how, l.res, l.culprit, v ?? null])}`;
+/** A cell of the index filters the events: [how, resource, culprit, victim or null]. */
+type Pair = [BlameRow['how'], Id, string, string | null];
+export const pairOf = (t?: string): Pair | undefined => { try { return t ? JSON.parse(t) as Pair : undefined; } catch { return undefined; } };
+const pairKey = (l: Line, v?: string) => JSON.stringify([l.how, l.res, l.culprit, v ?? null]);
+/** The events in scope, and in the pair that filters them. */
+export const listed = (() => { let m: (() => Event[]) | undefined; return () => (m ??= createRoot(() => createMemo(() => { const k = pairOf(at('p')), has = S.scope().has; return events().filter(e => e.victims.some(v => has[v.root] && (!k || k[3] === null || nameOf(v.root) === k[3])) && (!k || (e.resource >= 0 ? e.resource === k[1] : k[0] === 'loop' && nameOf(e.root) === k[2]))); })))(); })();
+/** The event on show: the chosen one, else the first of the list. */
+export const eventShown = () => eventOf(at('s')) ?? listed()[0];
 
 /** Wait segments of each resource, as a queue over time. */
 const resQueue = once(() => a.resources.map((_, r) => queue(s => s.by.resource === r && (s.cause === 'lock' || s.cause === 'pool' || s.cause === 'threadpool'))));
 
 export default function Who() {
-  const m = M, shownV = createMemo(() => m().victims.slice(0, 10));
-  const top = () => m().groups[0]?.lines[0];
-  const fill = (how: BlameRow['how'], us: number) => mix(P().panel, colorOf(CAUSE[how]), 0.1 + 0.85 * Math.sqrt(us / (m().max || 1)));
+  const m = M, X = useWidth(), shownV = createMemo(() => m().victims.slice(0, Math.max(3, Math.min(12, Math.floor((X.w() - 330) / 118))))), W = useWidth(), most = () => listed()[0]?.waited || 1, pair = () => pairOf(at('p')), total = createMemo(() => listed().reduce((s, e) => s + e.waited, 0));
+  const fill = (how: BlameRow['how'], us: number) => mix(P().panel, colorOf(CAUSE[how]), 0.1 + 0.85 * Math.sqrt(us / (m().max || 1))), filter = (k: string) => go({ p: at('p') === k ? undefined : k, s: undefined });
+  const few = createMemo(() => { let s = 0, n = 0; for (const e of listed()) { if (s >= total() * 0.5) break; s += e.waited; n++; } return n; });
   return <div class="who">
-    <section><Show when={top()} fallback={<p class="lead">No {noun(1)} in this selection waited for another.</p>}>{l => <p class="lead"><b>{l().culprit}</b> delayed others the most: <b class="num">{ms(l().us)}</b> of <span class="num">{ms(m().total)}</span>, {l().how === 'loop' ? 'on the event loop' : `through ${m().groups[0].name}`}.</p>}</Show>
-      <Show when={m().groups.length}><div class="scrollx"><table class="matrix"><thead><tr><th class="l">Who made others wait</th><For each={shownV()}>{v => <th><span class="cut">{v}</span></th>}</For><th>All</th></tr></thead>
+    <p class="lead"><Show when={listed().length} fallback={`No ${noun(1)} in this selection waited for another.`}><Show when={listed().length > 1} fallback="One event made others wait.">{count(few())} of {count(listed().length)} events {few() === 1 ? 'makes' : 'make'} half of the waiting{pair() ? ' here' : ''}: <b class="num">{ms(total())}</b> in all.</Show> {listed()[0].resource < 0 ? 'First' : 'The first is'} <b class="mono">{bareName(listed()[0])}</b>{listed()[0].resource < 0 ? <> {mixed(listed()[0]) ? 'and other code' : ''} kept thread {threadName(listed()[0].thread)} for <span class="num">{ms(listed()[0].t1 - listed()[0].t0)}</span></> : ''}, and <span class="num">{many(listed()[0].victims.length, noun(1))}</span> waited <b class="num">{ms(listed()[0].waited)}</b>.</Show></p>
+    <Show when={listed().length}><div class="events"><section>
+      <div class="kh evh"><span>What others waited behind</span><span class="r">It took</span><span class="r">Others waited</span><span class="r">{noun()[0].toUpperCase() + noun().slice(1)}</span></div>
+      <Some of={listed()} most={9} word="events">{e => <button class="row evt" classList={{ on: eventShown() === e }} aria-pressed={eventShown() === e} onPointerMove={x => tip(x, () => <EventTip e={e} />, 320)} onPointerLeave={hideTip} onClick={() => { hideTip(); go({ s: `b:${e.i}` }); }}>
+        <span class="evn"><span class="mono cut">{bareName(e)}</span><span class="sub cut">{whoRan(e)} · at {ms(e.t0)}</span></span><span class="num r">{ms(e.t1 - e.t0)}</span><span class="fcost"><span class="num">{ms(e.waited)}</span><i class="meter"><i style={{ width: `${e.waited / most() * 100}%`, background: e.resource < 0 ? colorOf('queued') : colorOf('pool') }} /></i></span><span class="num r">{count(e.victims.length)}</span></button>}</Some>
+    </section><section ref={W.ref} class="evp"><Show when={eventShown()} keyed>{e => <><Head t={bareName(e)} sub={`${ms(e.t1 - e.t0)}${e.resource < 0 ? ' on the thread' : ', from the first wait to the last'}; ${many(e.victims.length, noun(1))} waited ${ms(e.waited)} in all`}><span class="grow" /><Show when={e.resource < 0}><button class="btn" onClick={() => go({ v: 'threads', z: range(Math.max(0, e.t0 - (e.t1 - e.t0) * 0.3), e.t1 + (e.t1 - e.t0) * 0.6), q: range(e.t0, e.t1), s: undefined })}>See it on the thread</button></Show></Head>
+      <EventPicture e={e} width={Math.min(1100, W.w())} keep={11} />
+      <Show when={e.resource < 0}><Head t="What ran in it" sub={seen(e)} /><Flame ws={weigh([e.t0, e.t1], e.thread)} mode="all" width={Math.min(1100, W.w())} /></Show></>}</Show></section></div></Show>
+    <Show when={m().groups.length}><section class="index" ref={X.ref}><Head t="Who made whom wait" sub="time in all; a cell filters the events above"><Show when={pair()}><button class="chip" onClick={() => go({ p: undefined })}><span class="cut">{pair()![2]}{pair()![3] ? ` → ${pair()![3]}` : ''}</span><Cross /></button></Show></Head>
+      <div class="scrollx"><table class="matrix"><thead><tr><th class="l">Who made others wait</th><For each={shownV()}>{v => <th><span class="cut">{v}</span></th>}</For><th>All</th></tr></thead>
         <For each={m().groups}>{g => <tbody><tr class="grp"><td colspan={shownV().length + 2}><Dot c={CAUSE[g.how]} /><Show when={g.res >= 0} fallback={<b>{g.name}</b>}><button class="link" onClick={() => go({ s: `x:${g.res}` })}>{g.name}</button> <span class="sub">{a.resources[g.res].kind}, size {a.resources[g.res].capacity}</span></Show> <span class="sub num">{ms(g.us)}</span></td></tr>
-          <Some of={g.lines} most={8}>{l => <tr><td class="l"><button class="cellname" classList={{ on: at('s') === pairKey(l) }} onClick={() => go({ s: pairKey(l) })}><span class="cut">{l.culprit}</span></button></td><For each={shownV()}>{v => { const us = () => l.cells.get(v) ?? 0; return <td><Show when={us() > 0} fallback={<span class="nil">·</span>}><button class="cell num" classList={{ on: at('s') === pairKey(l, v) }} style={{ background: fill(l.how, us()), color: inkOn(fill(l.how, us())) }} onPointerMove={e => tip(e, () => <><b>{l.culprit} delayed {v}</b><div class="kv"><span>In all</span><span>{ms(us())}</span><span>Pairs of {noun()}</span><span>{count(l.rows.filter(r => nameOf(r.victim) === v).length)}</span></div></>, 280)} onPointerLeave={hideTip} onClick={() => go({ s: pairKey(l, v) })}>{ms(us())}</button></Show></td>; }}</For><td class="num tot">{ms(l.us)}</td></tr>}</Some></tbody>}</For></table></div>
-        <Show when={m().victims.length > shownV().length}><p class="sub">{many(m().victims.length - shownV().length, 'more kind')} waited less. The column All counts them.</p></Show></Show>
-    </section>
+          <Some of={g.lines} most={5}>{l => <tr><td class="l"><button class="cellname" classList={{ on: at('p') === pairKey(l) }} aria-pressed={at('p') === pairKey(l)} onClick={() => filter(pairKey(l))}><span class="cut">{l.culprit}</span></button></td><For each={shownV()}>{v => { const us = () => l.cells.get(v) ?? 0; return <td><Show when={us() > 0} fallback={<span class="nil">·</span>}><button class="cell num" classList={{ on: at('p') === pairKey(l, v) }} aria-pressed={at('p') === pairKey(l, v)} style={{ background: fill(l.how, us()), color: inkOn(fill(l.how, us())) }} onPointerMove={e => tip(e, () => <><b>{l.culprit} delayed {v}</b><div class="kv"><span>In all</span><span>{ms(us())}</span><span>Pairs of {noun()}</span><span>{count(l.rows.filter(r => nameOf(r.victim) === v).length)}</span></div></>, 280)} onPointerLeave={hideTip} onClick={() => filter(pairKey(l, v))}>{ms(us())}</button></Show></td>; }}</For><td class="num tot">{ms(l.us)}</td></tr>}</Some></tbody>}</For></table></div>
+        <Show when={m().victims.length > shownV().length}><p class="sub pnote">{many(m().victims.length - shownV().length, 'more kind')} waited less. The column All counts them.</p></Show>
+    </section></Show>
     <section class="res"><Head t="Queues" n={usedThreads().length + a.resources.length} sub="how many waited, over the whole recording" />
       <For each={usedThreads()}>{th => <QueueRow name={`Loop of ${threadName(th)}`} q={loopQueue(th)} cause="queued" note="One thing runs at a time." />}</For>
       <For each={a.resources}>{(r, i) => <QueueRow name={r.name} q={resQueue()[i()]} cause={r.kind === 'lock' ? 'lock' : r.kind === 'pool' ? 'pool' : 'threadpool'} note={`${r.kind}, size ${r.capacity}${r.inferred ? ', inferred' : ''}`} pick={() => go({ s: `x:${i()}` })} on={at('s') === `x:${i()}`} />}</For>
     </section></div>;
 }
+/** How much of an event the samples cover: a process start or a native call can hold the thread with no sample. */
+const seen = (e: Event) => { let s = 0; for (const w of weigh([e.t0, e.t1], e.thread).values()) s += w.all; return s > (e.t1 - e.t0) * 0.7 ? 'from samples' : `samples cover only ${ms(s)} of ${ms(e.t1 - e.t0)}: the rest held the thread off the CPU, or in a native call`; };
 function QueueRow(p: { name: string; q: Steps; cause: Cause; note: string; pick?: () => void; on?: boolean }) {
   const total = createMemo(() => { let s = 0; for (let i = 0; i + 1 < p.q.t.length; i++) s += p.q.n[i] * (p.q.t[i + 1] - p.q.t[i]); return s; });
   const body = <><span class="qn"><span class="cut mono">{p.name}</span><span class="sub cut">{p.note}</span></span><Canvas h={36} label={`Queue of ${p.name}`} draw={(c, w, h) => { const r = S.scope().range, end = data.rec.meta.end; c.fillStyle = P().grid; c.fillRect(0, h - 1, w, 1); drawSteps(c, p.q, 0, end, 0, 0, w, h - 1, colorOf(p.cause)); if (r) { c.fillStyle = P().panel; c.globalAlpha = 0.7; c.fillRect(0, 0, r[0] / end * w, h); c.fillRect(r[1] / end * w, 0, w, h); } }} /><Show when={p.q.max} fallback={<span class="sub r two-col">nobody waited</span>}><span class="num r">up to {p.q.max}</span><span class="num r">{ms(total())}</span></Show></>;
@@ -50,7 +72,7 @@ function QueueRow(p: { name: string; q: Steps; cause: Cause; note: string; pick?
 }
 
 export function PairInfo(p: { pair: string }) {
-  const key = createMemo(() => { try { return JSON.parse(p.pair) as [string, number, string, string | null]; } catch { return undefined; } });
+  const key = createMemo(() => pairOf(p.pair));
   const rows = createMemo(() => { const k = key(); if (!k) return []; const l = M().groups.flatMap(g => g.lines).find(l => l.how === k[0] && l.res === k[1] && l.culprit === k[2]); return (l?.rows ?? []).filter(r => k[3] === null || nameOf(r.victim) === k[3]).sort((x, y) => y.us - x.us); });
   const worst = createMemo(() => { const m = new Map<Id, number>(); for (const r of rows()) if (r.culprit >= 0) m.set(r.culprit, (m.get(r.culprit) ?? 0) + r.us); return [...m].sort((x, y) => y[1] - x[1]); }), all = () => rows().reduce((s, r) => s + r.us, 0);
   const place = createMemo(() => { const r = rows()[0]; if (!r || r.node < 0) return -1; const st = data.rec.nodes[r.node].stack; return st < 0 ? -1 : placeOf(st); });
@@ -73,5 +95,20 @@ export function ResourceInfo(p: { r: Id }) {
     <Show when={who().length}><Head t="Kept others waiting" n={who().length} /><Some of={who()} most={6}>{([i, us]) => <div class="line"><RootLink i={i} /><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></Show>
     <Show when={!r().inferred}><div class="acts"><button class="btn" onClick={() => go({ v: 'whatif', w: `res${p.r}:${r().capacity * 2}`, s: undefined })}>Try twice the size</button></div></Show></>;
 }
-/** With nothing chosen: the worst pair. */
-export const whoStart = () => { const l = M().groups[0]?.lines[0]; if (!l) return <p class="sub">Nobody waited for another here.</p>; const v = [...l.cells].sort((x, y) => y[1] - x[1])[0][0]; return <PairInfo pair={pairKey(l, v).slice(2)} />; };
+/** An event: who ran, who paid for it, and what ran in it. */
+export function EventInfo(p: { e: Event }) {
+  const e = () => p.e, th = () => e().resource < 0, f = createMemo(() => frameOf(e())), fns = createMemo(() => th() ? fnsIn(a.graph, e().thread, [[e().t0, e().t1]]).slice(0, 5) : []);
+  const paid = createMemo(() => { const m = new Map<string, { us: number; n: number }>(); for (const v of e().victims) { const x = m.get(nameOf(v.root)) ?? m.set(nameOf(v.root), { us: 0, n: 0 }).get(nameOf(v.root))!; x.us += v.us; x.n++; } return [...m].sort((x, y) => y[1].us - x[1].us); });
+  const why = createMemo(() => data.findings.filter(x => th() ? x.kind === 'loop-blocked' && f() >= 0 && x.evidence.some(v => v.frame === f()) : x.evidence.some(v => v.resource === e().resource)));
+  return <><div class="kick"><Dot c={th() ? 'queued' : 'pool'} />{th() ? `Thread ${threadName(e().thread)}` : whoRan(e())}, at {ms(e().t0)}</div>
+    <h3><span class="mono wrap">{bareName(e())}</span>{th() ? `${mixed(e()) ? ' and other short runs kept the thread' : ' ran'} for ${ms(e().t1 - e().t0)}. ` : ' had a queue. '}{many(e().victims.length, noun(1))} waited {ms(e().waited)} in all.</h3>
+    <dl class="kv2"><Show when={th()}><dt>Ran for</dt><dd><RootLink i={e().root} /><Show when={mixed(e())}> <span class="sub">had {pct(e().share)} of it</span></Show></dd></Show><dt>Longest</dt><dd><RootLink i={e().victims[0].root} /> <span class="num">{ms(e().victims[0].us)}</span></dd>
+      <Show when={e().drained >= 0 && th()}><dt>Then</dt><dd class="num">{e().drained - e().t1 < 100 ? 'The queue was empty when it ended.' : `The thread was busy for ${ms(e().drained - e().t1)} more.`}{e().after > 1000 ? ` That added about ${ms(e().after)} of waiting (an estimate).` : ''}</dd></Show></dl>
+    <div class="acts"><Show when={th() && f() >= 0}><button class="btn" onClick={() => go({ v: 'whatif', w: `fn${f()}:50`, s: undefined, p: undefined })}>Try it 2 times faster</button></Show><Show when={!th()}><button class="btn" onClick={() => go({ s: `x:${e().resource}` })}>About this {a.resources[e().resource].kind}</button></Show></div>
+    <Head t="Who paid" n={paid().length} sub="by kind" /><Some of={paid()} most={6}>{([k, x]) => <div class="line"><span class="cut">{k}</span><span class="sub num">{count(x.n)}</span><span class="grow" /><span class="num">{ms(x.us)}</span></div>}</Some>
+    <Show when={fns().length > 1}><Head t="Functions in it" sub="from samples" /><For each={fns()}>{x => <div class="line"><Place f={x.frame} /><span class="grow" /><span class="num">{ms(x.us)}</span></div>}</For></Show>
+    <Show when={f() >= 0}><Head t="Code" sub={<Place f={f()} />} /><Lines f={f()} /></Show>
+    <Show when={why().length}><Head t="Findings" n={why().length} /><Some of={why()} most={4}>{x => <button class="row fline" onClick={() => go({ v: 'findings', f: x.id, s: 'f', r: undefined, p: undefined })}><span class="num sub">{x.id}</span><Dot c={CAUSE_OF[x.kind]} /><span>{x.title}</span></button>}</Some></Show></>;
+}
+export const WhoStart = () => <Show when={at('p')} fallback={<Show when={eventShown()} fallback={<p class="sub">Nobody waited for another here.</p>}>{e => <EventInfo e={e()} />}</Show>}>{k => <PairInfo pair={k()} />}</Show>;
+extra.push(s => { const k = view() === 'who' && !s ? pairOf(at('p')) : undefined; if (!k) return undefined; const l = M().groups.flatMap(g => g.lines).find(l => l.how === k[0] && l.res === k[1] && l.culprit === k[2]); return l && { ids: l.rows.filter(r => k[3] === null || nameOf(r.victim) === k[3]).map(r => r.victim), what: `${k[3] ?? noun()} that waited for ${k[2]}` }; });

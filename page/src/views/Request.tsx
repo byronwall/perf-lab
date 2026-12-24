@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, count, culprit, data, elapsed, many, ms, noun, S, threadName } from '../data.ts';
+import { a, count, culprit, data, elapsed, fnName, fnText, many, ms, noun, S, threadName } from '../data.ts';
 import { CAUSE_TEXT, type Seg as LSeg } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
@@ -192,9 +192,9 @@ function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: numbe
   const list = createMemo(() => blocks(p.L, E() * 0.005)), big = createMemo(() => new Set([...list()].sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, MOST)));
   const shown = createMemo(() => all() ? list() : list().filter(b => big().has(b))), rest = () => list().length - big().size, left = () => list().filter(b => !big().has(b)).reduce((s, b) => s + b.t1 - b.t0, 0), max = () => Math.max(...list().map(b => b.t1 - b.t0));
   return <section class="story"><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>Step</span></div>
-    <For each={shown()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, inside = b.seg.inside, says = () => { const t = p.who(b); return f() && b.root < 0 && t === `${f()!.name} (${f()!.file.split('/').pop()}:${f()!.line})` ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = inside ?? b.root; if (r >= 0 && r !== p.L.root) openRoot(r); }}>
+    <For each={shown()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, inside = b.seg.inside, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = inside ?? b.root; if (r >= 0 && r !== p.L.root) openRoot(r); }}>
       <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r">{ms(b.t1 - b.t0)}</span><span class="stbar"><i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} /></span>
-      <span>{CAUSE_TEXT[b.cause]}</span><span class="cut">{inside !== undefined ? <>{data.rec.roots[inside].name} <span class="num sub">#{inside}</span> answered</> : says()}<Show when={hidden(b.seg)}>{h => <span>{says() || inside !== undefined ? '; ' : ''}{h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} kept the thread busy</span>}</Show></span><span class="cut mono">{row.kind === 'wait' && f() ? f()!.name : row.label || row.sub}<Show when={f()}> <span class="sub">{f()!.file.split('/').pop()}:{f()!.line}</span></Show></span></button>; }}</For>
+      <span>{CAUSE_TEXT[b.cause]}</span><span class="cut">{inside !== undefined ? <>{data.rec.roots[inside].name} <span class="num sub">#{inside}</span> answered</> : says()}<Show when={hidden(b.seg)}>{h => <span>{says() || inside !== undefined ? '; ' : ''}{h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} kept the thread busy</span>}</Show></span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{f()!.file.split('/').pop()}:{f()!.line}</span></Show></span></button>; }}</For>
     <Show when={rest() > 0}><button class="btn quiet more" onClick={() => setAll(!all())}>{all() ? `Show the ${MOST} longest` : `Show ${count(rest())} shorter, ${ms(left())} in all`}</button></Show></section>;
 }
 
@@ -205,7 +205,7 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
   const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 7); return name().length > n ? name().slice(0, n - 1) + '…' : name(); };
   const left = () => { const n = Math.floor((room() - cut().length * 7 - 8) / 5.9); return extra() && n > 4 ? extra().length > n ? extra().slice(0, n - 1) + '…' : extra() : ''; };
   const childBlocks = createMemo(() => w().child !== undefined ? blocks(a.ledger(w().child!), p.px * 3) : []);
-  const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${place()!.name}:${place()!.line}`}</div></Show>
+  const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${fnText(w().place)}`}</div></Show>
     <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times.` : ''}</div><Show when={w().child !== undefined}><div class="sub">Click opens #{w().child}.</div></Show></>;
   const click = () => { hideTip(); if (w().child !== undefined) openRoot(w().child!); else if (w().path.length) { const l = w().path.reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x); p.pick(l.t0, l.t1); } else p.pick(w().t0, w().t1); };
   const mid = () => p.y + ROW / 2;

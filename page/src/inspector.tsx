@@ -9,10 +9,11 @@ import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink,
 import { hidden, sampled, steps } from './request.ts';
 import { CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
 import { FrameInfo } from './views/Code.tsx';
-import { PairInfo, ResourceInfo, whoStart } from './views/Who.tsx';
+import { EventInfo, PairInfo, ResourceInfo, WhoStart } from './views/Who.tsx';
 import { CauseInfo, SlowStart } from './views/Slow.tsx';
 import { first, WhatIfInfo } from './views/WhatIf.tsx';
 import { RangeInfo } from './views/Threads.tsx';
+import { eventOf } from './events.ts';
 import type { Id } from '../../src/recording.ts';
 
 export function Inspector() {
@@ -25,7 +26,7 @@ export function Inspector() {
       <Match when={view() === 'findings' && shown()}>{f => <FindingInfo f={f()} />}</Match>
       <Match when={view() === 'request' && S.root() >= 0}><RootInfo i={S.root()} /></Match>
       <Match when={view() === 'threads'}><RangeInfo /></Match>
-      <Match when={view() === 'who'}>{whoStart()}</Match>
+      <Match when={view() === 'who'}><WhoStart /></Match>
       <Match when={view() === 'slow'}><SlowStart /></Match>
       <Match when={view() === 'whatif'}><WhatIfInfo /></Match>
       <Match when={view() === 'code'}><FrameInfo f={-1} /></Match>
@@ -34,7 +35,7 @@ export function Inspector() {
       <Match when={is('s') && view() === 'request' && S.root() >= 0}><BlockInfo i={S.root()} /></Match>
       <Match when={is('k')}><KindInfo name={what()![1]} /></Match>
       <Match when={is('n') && data.rec.frames[+what()![1]]}><FrameInfo f={+what()![1]} /></Match>
-      <Match when={is('p')}><PairInfo pair={what()![1]} /></Match>
+      <Match when={is('b') && eventOf(at('s'))}>{e => <EventInfo e={e()} />}</Match>
       <Match when={is('x') && a.resources[+what()![1]]}><ResourceInfo r={+what()![1]} /></Match>
       <Match when={is('c') && view() === 'slow'}><CauseInfo c={what()![1] as Cause} /></Match>
     </Switch>

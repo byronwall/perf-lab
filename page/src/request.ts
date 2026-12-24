@@ -1,7 +1,7 @@
 /** The model of the Request view: the ledger as blocks that can be read, and the async steps as a tree of the user's own functions. */
 import { CAUSE_TEXT, stackOf, steps as lines, type Cause, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, addTotals, blamed, data, fileOf, isOwn, placeOf, type Totals } from './data.ts';
+import { a, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, type Totals } from './data.ts';
 import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
@@ -62,7 +62,7 @@ export function steps(L: Ledger, least = 0.006): Steps {
       let next = at.kids.get(k);
       // V8 cuts an async stack where the caller has no await yet. The rest of the stack still names the step: join it there.
       if (!next && at === top && seen.has(k)) next = seen.get(k)!;
-      if (!next) at.kids.set(k, next = { key: `${at.key}>${k}`, name: named ? fr.name : `(anonymous)`, place: f, kids: new Map(), nodes: [], waits: [], depth: 0 });
+      if (!next) at.kids.set(k, next = { key: `${at.key}>${k}`, name: fnName(f), place: f, kids: new Map(), nodes: [], waits: [], depth: 0 });
       if (!seen.has(k)) seen.set(k, next);
       at = next;
     }

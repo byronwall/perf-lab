@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { count, data, elapsed, many, ms, noun, pct, placeOf, S, slowest, sum, type Kind, type Row } from '../data.ts';
+import { count, data, elapsed, fnName, many, ms, noun, pct, placeOf, S, slowest, sum, type Kind, type Row } from '../data.ts';
 import { CAUSE_TEXT } from '../../../src/engine/index.ts';
 import type { Cause, Finding } from '../../../src/engine/index.ts';
 import { colorOf, P } from '../look.ts';
@@ -67,7 +67,7 @@ function FindingRow(p: { r: Row | { f: Finding; ids: Id[]; cost: number }; top: 
   const known = () => f().saving.verdict === 'replay' && f().saving.replayed ? f().known === 'inferred' ? 'inferred' as const : undefined : 'bound' as const;
   return <button class="finding row" classList={{ on: shown() === f() }} aria-pressed={shown() === f()} onClick={() => pickFinding(f())} onDblClick={() => f().exemplar >= 0 && openFinding(f())}>
     <span class="fid num">{f().id}</span><Dot c={CAUSE_OF[f().kind]} />
-    <span class="ftext"><span class="ftitle">{f().title}</span><span class="fsub sub"><Show when={f().exemplar >= 0} fallback="No request waits for it"><span>{many(p.r.ids.length, noun(1))}{whole() ? '' : ` of ${count(f().roots.length)}`}</span></Show><Show when={place() >= 0}><span class="mono">{data.rec.frames[place()].name} <span class="num">{data.rec.frames[place()].file.split('/').pop()}:{data.rec.frames[place()].line}</span></span></Show></span></span>
+    <span class="ftext"><span class="ftitle">{f().title}</span><span class="fsub sub"><Show when={f().exemplar >= 0} fallback="No request waits for it"><span>{many(p.r.ids.length, noun(1))}{whole() ? '' : ` of ${count(f().roots.length)}`}</span></Show><Show when={place() >= 0}><span class="mono">{fnName(place())} <span class="num">{data.rec.frames[place()].file.split('/').pop()}:{data.rec.frames[place()].line}</span></span></Show></span></span>
     <span class="fcost"><span class="num">{p.r.cost >= 1000 ? ms(p.r.cost) : p.r.cost ? '< 1 ms' : '–'}</span><i class="meter"><i style={{ width: `${p.top ? p.r.cost / p.top * 100 : 0}%`, background: colorOf(CAUSE_OF[f().kind]) }} /></i></span>
     <span class="fsave"><Show when={whole()} fallback={<Partial f={f()} ids={p.r.ids} cost={p.r.cost} />}><Show when={f().saving.us > 0} fallback={<span class="sub">{f().kind === 'unknown' ? 'not known' : 'nothing'}</span>}><Num us={f().saving.us} known={known()} why={known() === 'bound' ? f().saving.replayed ? f().limits : 'Not replayed. This is the time in the ledgers.' : f().how} /></Show></Show></span>
   </button>;

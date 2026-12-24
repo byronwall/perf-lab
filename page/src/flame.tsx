@@ -1,6 +1,6 @@
 /** Samples as a flame graph. One tree per set of weights; functions are joined over their lines. */
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { a, data, fileOf, isOwn, ms, S } from './data.ts';
+import { a, data, fileOf, fnName, isOwn, ms, S } from './data.ts';
 import { colorOf, inkOn, mix, P } from './look.ts';
 import { at, go } from './state.ts';
 import { hideTip, Seg, tip } from './ui.tsx';
@@ -74,10 +74,10 @@ export function Flame(p: { ws: Map<Id, Weight>; /** Width: all CPU, or only the 
   return <div class="flame">
     <Show when={root().all > 0} fallback={<p class="empty">No CPU samples here. {data.rec.samples.length ? 'Choose a wider range.' : 'The recording has none.'}</p>}>
       <svg width={p.width} height={depth() * ROW + 2} role="img" aria-label="Flame graph">
-        <For each={cells()}>{c => <g class="hit" opacity={c.up ? 0.55 : 1} onPointerMove={e => tip(e, () => <><b class="mono wrap">{data.rec.frames[c.n.f].name}</b><div class="sub mono wrap">{fileOf(data.rec.frames[c.n.f])}{data.rec.frames[c.n.f].line > 0 ? `:${data.rec.frames[c.n.f].line}` : ''}</div>
+        <For each={cells()}>{c => <g class="hit" opacity={c.up ? 0.55 : 1} onPointerMove={e => tip(e, () => <><b class="mono wrap">{fnName(c.n.f)}</b><div class="sub mono wrap">{fileOf(data.rec.frames[c.n.f])}{data.rec.frames[c.n.f].line > 0 ? `:${data.rec.frames[c.n.f].line}` : ''}</div>
           <div class="kv"><span>CPU, with what it calls</span><span>{ms(c.n.all)}</span><span>On its own path</span><span>{ms(c.n.own)}</span><span>Made others wait</span><span>{ms(c.n.other)}</span></div></>, 290)} onPointerLeave={hideTip} onClick={() => { hideTip(); go({ s: `n:${c.n.f}` }); }} onDblClick={() => { hideTip(); setZoom(c.up ? c.path.slice(0, -1) : c.path); }}>
           <rect x={c.x} y={(c.n.depth - 1) * ROW} width={Math.max(0.6, c.w - 0.8)} height={ROW - 1} fill={fill(c.n)} rx={c.w > 5 ? 2 : 0} stroke={on() === c.n.key ? P().accent : 'none'} stroke-width="2" />
-          <Show when={c.w > 34}><text x={c.x + 5} y={(c.n.depth - 1) * ROW + ROW / 2} class="on mono" dominant-baseline="middle" fill={inkOn(fill(c.n))}>{cut(data.rec.frames[c.n.f].name, c.w)}</text></Show></g>}</For>
+          <Show when={c.w > 34}><text x={c.x + 5} y={(c.n.depth - 1) * ROW + ROW / 2} class="on mono" dominant-baseline="middle" fill={inkOn(fill(c.n))}>{cut(fnName(c.n.f), c.w)}</text></Show></g>}</For>
       </svg></Show>
   </div>;
 }

@@ -57,7 +57,7 @@ export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) &&
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
 export const fileOf = (f: Frame) => f.file.split('/').pop() ?? '';
 /** What to call a function. One with no name is called by what it is given to. */
-export const fnName = (f: Id): string => data.names[f] ?? data.rec.frames[f]?.name ?? '';
+export const fnName = (f: Id): string => { const n = data.names[f] ?? data.rec.frames[f]?.name ?? ''; return n === '(anonymous)' || !n && data.rec.frames[f] ? `code in ${fileOf(data.rec.frames[f]) || 'the runtime'}` : n; };
 export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : x.file && x.line > 0 ? `${fnName(f)} (${fileOf(x)}:${x.line})` : fnName(f); };
 let places: Map<string, string> | undefined;
 /** The engine's words with each "(anonymous) (file:line)" named. */
