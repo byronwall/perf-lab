@@ -10,7 +10,7 @@ import { stalls, type Stall } from './stalls.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger, steps, deep } from './ledger.ts';
+export { ledger, steps, deep, arrival } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';
@@ -78,7 +78,7 @@ export function analyze(rec: Recording) {
     if (!top) return [];
     const n = top.roots.length, out: { text: string; finding?: string }[] = [], parts = new Map<string, { us: number; text: string; cause: Cause; at: Set<Id> }>(), touched = new Set<Id>(top.roots);
     const mid = (t: string) => t.length <= 80 ? t : `${t.slice(0, 45)} … ${t.slice(-30)}`;
-    for (const i of top.roots) for (const x of deep(of(i), of)) {
+    for (const i of top.roots) for (const x of deep(of(i), of, [], g)) {
       for (const k of x.in) touched.add(k);
       const c = mid(culprit(x)), who = x.in.length ? rec.roots[x.in[x.in.length - 1]].name : '', by = x.cause;
       const what = x.wire ? 'time between the two processes' : by === 'run' ? 'its own code' : by === 'self' ? 'its own code, one piece in the queue behind another' : by === 'queued' ? `time in the queue of the loop, behind ${c}`
@@ -128,7 +128,7 @@ export function analyze(rec: Recording) {
     resources: g.resources, holds: g.holds,
     ledger: of, ledgers, culprit, groups,
     /** The ledger of a root with each call that another recorded process answered opened: that root's own segments in its place. */
-    deep: (i: Id): Deep[] => deep(of(i), r => of(r)),
+    deep: (i: Id): Deep[] => deep(of(i), r => of(r), [], g),
     blame: () => bl ??= blame(g, ledgers()),
     /** Each stretch in which one culprit held a thread while others were ready, by time waited. Their sum is the loop part of `blame()`. */
     stalls: (): Stall[] => st ??= stalls(g, ledgers()),
@@ -142,7 +142,7 @@ export function analyze(rec: Recording) {
         if (s.inside === undefined) continue;
         // The call was answered by a recorded root: its ledger says where the time went. Time on the wire stays with this cause.
         const q = inner[s.cause] ??= {};
-        for (const x of deep({ ...L, segs: [s] }, of)) { if (!x.in.length && !x.wire) continue; const key = x.wire ? '\ntransit' : `${rec.roots[x.in[x.in.length - 1]].name}\n${x.cause}`; q[key] = (q[key] ?? 0) + x.t1 - x.t0; }
+        for (const x of deep({ ...L, segs: [s] }, of, [], g)) { if (!x.in.length && !x.wire) continue; const key = x.wire ? '\ntransit' : `${rec.roots[x.in[x.in.length - 1]].name}\n${x.cause}`; q[key] = (q[key] ?? 0) + x.t1 - x.t0; }
       }
       return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals, parts, inner, attrs: r.attrs }];
     })),

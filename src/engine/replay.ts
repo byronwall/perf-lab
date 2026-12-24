@@ -114,7 +114,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   }
   // A call that a recorded root of another process answered. The run that took the answer follows the end of that root, and that
   // root's first code follows the call. So a change in one process moves the other, also over a socket that many requests share.
-  const calls: { kid: Id; run: Id; callRun: Id; at: Us }[] = [], ansAt = new Map<Id, Us>();
+  const calls: { kid: Id; run: Id; callRun: Id; at: Us }[] = [], ansAt = new Map<Id, Us>(), arrAt = new Map<Id, Us>();
   for (const i of g.kids.keys()) {
     if (roots[i].t1 < 0) continue;
     const segs = ledgerOf(i).segs;
@@ -126,6 +126,9 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       const run = e < segs.length && segs[e].node === s.node ? runHolding(g, s.node, segs[e].t1) : -1, callRun = runOfRoot(g, i, s.t0);
       if (run < 0 || callRun < 0 || runs[run].t0 < K.t1 || ansAt.has(run)) continue;
       calls.push({ kid: s.inside!, run, callRun, at: s.t0 }); ansAt.set(run, K.t1);
+      // The call was at the server when it was sent. The run that first saw it there was ready then, if the loop's turns allow.
+      const kf = K.first, kr = kf >= 0 ? firstRun(g, kf) : -1, cr = kf >= 0 ? runHolding(g, nodes[kf].creator, nodes[kf].init) : -1, seen = cr >= 0 && kr >= 0 && runs[cr].thread === runs[kr].thread ? cr : kr;
+      if (seen >= 0 && runs[seen].t0 >= s.t0 && !ansAt.has(seen) && !arrAt.has(seen) && runs[seen].thread !== runs[callRun].thread) arrAt.set(seen, s.t0);
       const l = P.answered.get(s.node); if (l) l.push(s.inside!); else P.answered.set(s.node, [s.inside!]);
     }
   }
@@ -133,7 +136,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   const known = new Float64Array(M), waited = new Uint8Array(M);
   for (let r = 0; r < M; r++) {
     const run = runs[r], n = run.node;
-    known[r] = ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
+    known[r] = arrAt.size && arrAt.has(r) ? arrAt.get(r)! : ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
     // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
     // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
     let lo = g.trAt[run.thread], up = r;

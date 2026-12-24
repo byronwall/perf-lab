@@ -2,11 +2,11 @@
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
 import { frameText, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
-import { waitCause, type Ledger, type Seg } from './ledger.ts';
+import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn } from './stalls.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 
-export type Kind = 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
+export type Kind = 'arrival' | 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
 /** One line of proof. The ids say what to select on the page. */
 export type Evidence = { text: string; root?: Id; node?: Id; t0?: Us; t1?: Us; resource?: Id; frame?: Id };
 export type Finding = {
@@ -235,7 +235,26 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
   }
 
-  const out: Finding[] = [], tenth = new Set<Finding>();
+  // A request that was at the server before the server could read it: its caller is recorded, and the server's loop ran other code
+  // between the call and the start of the request. The server's own time for the request does not show this.
+  for (const L of ledgers) for (const s of L.segs) {
+    const k = s.inside;
+    if (k === undefined || L.open || roots[k].t1 < 0) continue;
+    const q = arrival(g, k, s.t0), us = q.reduce((a, y) => a + y.t1 - y.t0, 0);
+    if (us < Math.max(5000, 0.1 * elapsed(k))) continue;
+    const top = q.reduce((a, y) => y.t1 - y.t0 > a.t1 - a.t0 ? y : a), by = nodes[top.node];
+    const x = hit('arrival', roots[k].name, k, { ...s, t0: q[0].t0, t1: roots[k].t0, cause: 'queued', node: roots[k].first, thread: top.thread, root: k, by: { root: by.root, node: top.node, stack: by.stack, resource: -1 }, known: 'inferred', stall: 0, inside: undefined }, us);
+    x.num.set(k, [L.root, roots[k].t0 - s.t0, s.t1 - s.t0]); x.wins.set(k, q.map(y => [y.thread, y.t0, y.t1]));
+    for (const y of q) if (nodes[y.node].root >= 0) x.set.add(nodes[y.node].root); else x.codes.add(y.node);
+  }
+  // With no recorded caller, some recorders give the most that a request can have waited in the kernel before the server read it.
+  rec.roots.forEach((R, i) => {
+    const most = +(R.attrs?.kernel_wait_max_us ?? 0);
+    if (R.t1 < 0 || (R.parent ?? -1) >= 0 || !(most >= Math.max(5000, 0.1 * elapsed(i)))) return;
+    hit('arrival', `${R.name}|kernel`, i, { t0: R.t0, t1: R.t0 + 1, cause: 'queued', node: R.first, thread: -1, root: i, by: { root: -1, node: -1, stack: -1, resource: -1 }, known: 'bound', stall: 0 }, most).num.set(i, [-1, most, 0]);
+  });
+
+  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(); // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
     if (x.total < 500 || (x.kind === 'unknown' && !list.some(([r, p]) => p.us >= 0.1 * elapsed(r)))) continue;
@@ -249,6 +268,29 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const ev = (text: string, more: Partial<Evidence> = {}) => { if (text) f.evidence.push({ text, ...more }); };
     const res = s.by.resource >= 0 ? g.resources[s.by.resource] : undefined;
     switch (x.kind) {
+      case 'arrival': {
+        const [from, lead, seen] = x.num.get(ex)!;
+        if (from < 0) {
+          f.title = `${name} may have waited up to ${ms(top.us)} before the server could read it.`;
+          ev(`${label(ex)} took ${ms(E)} by the server's own clock. Its thread was busy for up to ${ms(lead)} just before, so the request can have been there that long.`, { root: ex });
+          ev(many);
+          f.known = 'bound'; f.how = 'The recorder timed how long the thread was busy before it read the request. The caller is not recorded.';
+          f.saving = { us: 0, worst: 0, verdict: 'bound', replayed: false, text: `Up to ${ms(top.us)} for the caller, if the thread reads the request at once.` };
+          f.next = 'Record the caller with the server to see the true wait.';
+          break;
+        }
+        const wins = x.wins.get(ex) ?? [], fns = fnsIn(g, s.thread, wins.map(w => [w[1], w[2]])).slice(0, 3), who = s.by.root;
+        f.title = `${name} waited ${ms(top.us)} before the server could read it.`;
+        ev(`${label(from)} sent the request ${ms(lead)} before ${label(ex)} began. For ${ms(top.us)} of that, the server's loop ran other code: mostly ${label(who)}${fns.length ? ` (${fns.map(y => `${y.text} ${ms(y.us)}`).join(', ')})` : ''}.`, { root: who, node: s.by.node, t0: s.t0, t1: s.t1, frame: fns[0]?.frame });
+        ev(`By the server's own clock the request took ${ms(E)}. The caller waited ${ms(seen)}.`, { root: from });
+        ev(many);
+        f.known = 'inferred'; f.how = 'The caller recorded when it sent the request. Both processes are on one machine, so the two clocks agree to about 0.1 ms.';
+        f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
+        f.saving.text = `${ms(top.us)} for the caller, if that code leaves the loop.`;
+        judge.set(f, { ex: from, roots: [...new Set([...x.num.values()].map(v => v[0]))] });
+        f.next = `Move ${fns[0] ? rec.frames[fns[0].frame].name : 'that code'} off the loop, so that the server can take new requests.`;
+        break;
+      }
       case 'loop-blocked': {
         // The whole wait in the queue, also when GC or other runs cut it into pieces.
         const [a, b] = f.at = stretch(ex, s, y => y.node === s.node && !y.via && (y.cause === 'queued' || y.cause === 'self' || y.cause === 'gc'));
@@ -469,11 +511,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   const t0 = Date.now();
   for (const f of out) {
     if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 2000)) continue;
-    const r = replay(f.change), o = r.of(f.exemplar);
+    const on = judge.get(f) ?? { ex: f.exemplar, roots: f.roots }, r = replay(f.change), o = r.of(on.ex);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
     let us = 0;
-    for (const i of f.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
+    for (const i of on.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
     // A bound: the time lies between two replays. "Up to" names the better one.
     const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
     const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
@@ -482,7 +524,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
     f.weight = Math.max(0, (tenth.has(f) ? 5 * f.saving.us : f.saving.us) - (about ? o.off : 0));
     if (o.verdict === 'bound') f.limits = o.why;
-    else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
+    else if (runs.length <= 200_000) { const lim = r.limit(on.ex); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }
   out.sort(rank);
   out.forEach((f, i) => f.id = `F${i + 1}`);

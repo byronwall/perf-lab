@@ -302,6 +302,34 @@ test('a call over a shared socket that another recorded process answered: a chan
   near(a.replay([{ speed: { node: kt }, k: Infinity }]).of(A).now, ms(56.2), 1, 'A with no sleep in K');
 });
 
+test('a request that was at the server before the server could read it: the wait is a queue behind the code that held the loop', () => {
+  // Thread 0: A runs 1-10 and sends its call at 10. Thread 1, the server: B holds the loop 5-40, so K, the root that A began, begins
+  // at 40.1 and ends at 42.1. By the server's clock K took 2. The answer comes on a socket of no root at 42.4 and A ends at 44.
+  const b = builder(2), A = b.root('A', 1, 44), B = b.root('B', 5, 40), K = b.root('K', 40.1, 42.1);
+  b.rec.roots[K].parent = A;
+  const S = b.io(-1, 'net', 0, -1, -1), a1 = b.entry(A, 1), p = b.promise(A, 9.5, a1), ra = b.reaction(A, 10, a1, p), b1 = b.entry(B, 5), k1 = b.entry(K, 40.1);
+  const T = b.node('tick', -1, 42.6, S);
+  b.settle(p, 43.3, T);
+  b.run(S, 0, 0.1); b.run(a1, 1, 10); b.run(S, 42.4, 43); b.run(T, 43, 43.5); b.run(ra, 43.5, 44);
+  b.run(b1, 5, 40, 1); b.run(k1, 40.1, 42.1, 1);
+  Object.assign(b.rec.roots[A], { first: a1, last: ra }); Object.assign(b.rec.roots[B], { first: b1, last: b1 }); Object.assign(b.rec.roots[K], { first: k1, last: k1 });
+  // The caller of B is not recorded. Its recorder says that the thread was busy for 8 just before it read B.
+  b.rec.roots[B].attrs = { ...b.rec.roots[B].attrs, kernel_wait_max_us: 8000 };
+  const a = analyze(b.done()), D = a.deep(A);
+  // From the call at 10 to the start of K at 40.1, the server ran B for 30: K was in the queue behind B. 0.1 is left for the wire.
+  const q = D.filter(x => x.cause === 'queued' && x.by.root === B);
+  assert.deepEqual(q.map(x => [x.t0, x.t1, x.in, x.by.node]), [[ms(10), ms(40), [K], b1]]);
+  assert.deepEqual(D.filter(x => x.wire && x.t1 <= ms(40.1)).map(x => [x.t0, x.t1]), [[ms(40), ms(40.1)]]);
+  assert.equal(sum(D, () => true), 43, 'the parts still tile A');
+  const fs = a.findings().filter(x => x.kind === 'arrival'), f = fs.find(x => x.exemplar === K)!;
+  assert.deepEqual(fs.map(x => x.title).sort(), ['B may have waited up to 8 ms before the server could read it.', 'K waited 30 ms before the server could read it.']);
+  assert.equal(f.exemplar, K);
+  // With B gone, K begins when the call is there: at 10, or up to 0.1 later for the wire, and not at 40.1. K, the answer and A follow,
+  // 30 to 30.1 sooner: A takes 12.9 to 13.
+  near(a.replay([{ speed: { root: B }, k: Infinity }]).of(A).now, ms(12.95), 60, 'A without B');
+  near(f.saving.us, ms(30.05), 60, 'the saving of the finding');
+});
+
 test('broken links: the engine ends on any recording, and each ledger still tiles its root', () => {
   // Generated worlds with links set at random: a node that is its own creator, rings of creators and settlers, roots that end in any
   // node, times that go back. Nothing of the answer is checked but that there is one.

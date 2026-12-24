@@ -259,16 +259,31 @@ export function steps(L: Ledger, dust = 0.005): Step[] {
 }
 
 /** A segment of a ledger with the calls into other processes opened. `in` lists the roots entered, outermost first.
- *  `wire` marks the part of a call outside the root that answered it: the network, or the start and exit of a process. */
+ *  `wire` marks the part of a call outside the root that answered it: the network, or the start and exit of a process.
+ *  Between the call and the start of the answering root, the time in which that root's thread ran other code is `queued` behind that
+ *  code: the request was there, and the server could not read it. The server's own times do not show this. */
 export type Deep = Seg & { in: Id[]; wire?: boolean };
+/** What the thread of root k did between `from` (when its caller sent the call) and its start: the runs that held it. */
+export function arrival(g: Graph, k: Id, from: Us): { t0: Us; t1: Us; node: Id; thread: Id }[] {
+  const { roots, runs } = g.rec, K = roots[k], r = K.first >= 0 ? firstRun(g, K.first) : -1;
+  if (r < 0 || K.t0 <= from) return [];
+  return pieces(g, runs[r].thread, from, K.t0).flatMap(p => p.kind === 1 && p.id >= 0 && p.t1 - p.t0 > 0 ? [{ t0: p.t0, t1: p.t1, node: runs[p.id].node, thread: runs[r].thread }] : []);
+}
 /** The ledger of a root, and in place of each wait that another recorded root answered, the ledger of that root. */
-export function deep(L: Ledger, of: (root: Id) => Ledger, into: Id[] = []): Deep[] {
+export function deep(L: Ledger, of: (root: Id) => Ledger, into: Id[] = [], g?: Graph): Deep[] {
   const out: Deep[] = [];
   for (const s of L.segs) {
     if (s.inside === undefined || into.includes(s.inside) || s.inside === L.root) { out.push({ ...s, in: into }); continue; }
     const K = of(s.inside), a = Math.max(K.t0, s.t0), b = Math.min(K.t1, s.t1), path = [...into, s.inside];
-    if (a > s.t0) out.push({ ...s, t1: a, in: into, wire: true });
-    for (const x of deep(K, of, path)) if (x.t1 > a && x.t0 < b) out.push({ ...x, t0: Math.max(x.t0, a), t1: Math.min(x.t1, b) });
+    let t = s.t0;
+    if (g) for (const q of arrival(g, s.inside, s.t0)) {
+      const nd = g.rec.nodes[q.node];
+      if (q.t0 > t) out.push({ ...s, t0: t, t1: q.t0, in: into, wire: true });
+      out.push({ ...s, t0: q.t0, t1: q.t1, cause: 'queued', node: K.segs[0]?.node ?? q.node, thread: q.thread, root: s.inside, by: { root: nd.root, node: q.node, stack: nd.stack, resource: -1 }, known: 'inferred', stall: 0, inside: undefined, in: path });
+      t = q.t1;
+    }
+    if (a > t) out.push({ ...s, t0: t, t1: a, in: into, wire: true });
+    for (const x of deep(K, of, path, g)) if (x.t1 > a && x.t0 < b) out.push({ ...x, t0: Math.max(x.t0, a), t1: Math.min(x.t1, b) });
     if (b < s.t1) out.push({ ...s, t0: b, in: into, wire: true });
   }
   return out;
