@@ -358,6 +358,23 @@ test('a request that was at the server before the server could read it: the wait
   near(f.saving.us, ms(30.05), 60, 'the saving of the finding');
 });
 
+test('an answer on a socket that the caller opened, from a root that ends later: a faster callee still saves the caller its wait', () => {
+  // Thread 0: A runs 1-10, opens a socket N at 9 and sends its call. Thread 1: K, the root that A began, runs 10.1-11.1, sleeps 30,
+  // sends the answer in its run 41-42, and closes at 45. N reads the answer 42.4-43, and A ends at 44: 43 in all.
+  const b = builder(2), A = b.root('A', 1, 44), K = b.root('K', 10.1, 45);
+  b.rec.roots[K].parent = A;
+  const a1 = b.entry(A, 1), N = b.io(A, 'net', 9, -1, a1), p = b.promise(A, 9.5, a1), ra = b.reaction(A, 10, a1, p), k1 = b.entry(K, 10.1), kt = b.timer(K, 11, 30, k1);
+  const T = b.node('tick', A, 42.6, N), kc = b.node('tick', K, 41.5, kt);
+  b.settle(p, 43.3, T);
+  b.run(a1, 1, 10); b.run(N, 42.4, 43); b.run(T, 43, 43.5); b.run(ra, 43.5, 44);
+  b.run(k1, 10.1, 11.1, 1); b.run(kt, 41, 42, 1); b.run(kc, 44.5, 45, 1);
+  Object.assign(b.rec.roots[A], { first: a1, last: ra }); Object.assign(b.rec.roots[K], { first: k1, last: kc });
+  const a = analyze(b.done());
+  assert.equal(a.ledger(A).segs.find(s => s.cause === 'net')?.inside, K);
+  // K sleeps 3 and not 30: its answer goes out at 15 and not at 42. N reads it at 15.4 and A ends at 17: 16 in all.
+  near(a.replay([{ speed: { node: kt }, k: 10 }]).of(A).now, ms(16), 1, 'A with a faster K');
+});
+
 test('broken links: the engine ends on any recording, and each ledger still tiles its root', () => {
   // Generated worlds with links set at random: a node that is its own creator, rings of creators and settlers, roots that end in any
   // node, times that go back. Nothing of the answer is checked but that there is one.

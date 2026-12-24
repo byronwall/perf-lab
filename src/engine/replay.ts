@@ -128,8 +128,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       let e = k + 1;
       while (e < segs.length && segs[e].node === s.node && !(segs[e].cause === 'run' && !segs[e].via)) e++;
       const run = e < segs.length && segs[e].node === s.node ? runHolding(g, s.node, segs[e].t1) : -1, callRun = runOfRoot(g, i, s.t0);
-      if (run < 0 || callRun < 0 || runs[run].t0 < K.t1 || ansAt.has(run)) continue;
-      calls.push({ kid: s.inside!, run, callRun, at: s.t0 }); ansAt.set(run, K.t1);
+      if (run < 0 || callRun < 0 || ansAt.has(run)) continue;
+      calls.push({ kid: s.inside!, run, callRun, at: s.t0 }); ansAt.set(run, Math.min(K.t1, runs[run].t0));
       // The call was at the server when it was sent. The run that first saw it there was ready then, if the loop's turns allow.
       const kf = K.first, kr = kf >= 0 ? firstRun(g, kf) : -1, cr = kf >= 0 ? runHolding(g, nodes[kf].creator, nodes[kf].init) : -1, seen = cr >= 0 && kr >= 0 && runs[cr].thread === runs[kr].thread ? cr : kr;
       if (seen >= 0 && runs[seen].t0 >= s.t0 && !ansAt.has(seen) && !arrAt.has(seen) && runs[seen].thread !== runs[callRun].thread) arrAt.set(seen, s.t0);
@@ -191,9 +191,22 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   });
   const outside = (r: Id) => P.pred[r] < 0 && P.runHold[r] < 0;
   for (const c of calls) {
-    const K = roots[c.kid], e = P.r1[c.kid];
-    // The answer: after the end of the root that made it, then the way back.
-    if (e >= 0 && outside(c.run)) { P.pred[c.run] = e; P.off[c.run] = P.r1Off[c.kid]; P.wait[c.run] = Math.max(0, P.hi[c.run] - K.t1) + P.r1Tail[c.kid]; }
+    const K = roots[c.kid], T = runs[c.run].t0;
+    // The answer: after the end of the root that made it, then the way back. A root that ended after its answer was read (it had more
+    // to do, or it closed later): the answer came from its last run before that.
+    let e = P.r1[c.kid], eOff = P.r1Off[c.kid], eTail = P.r1Tail[c.kid], sentAt = K.t1;
+    if (K.t1 > T) {
+      e = -1;
+      for (let i = g.rnAt[c.kid]; i < g.rnAt[c.kid + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = g.nr[j]; if (runs[r].t0 <= T && (e < 0 || runs[r].t0 > runs[e].t0)) e = r; }
+      if (e >= 0) { eOff = Math.min(runs[e].t1, T) - runs[e].t0; eTail = 0; sentAt = runs[e].t0 + eOff; }
+    }
+    // A run that already follows a run of its own process (a new socket follows the code that opened it) waited for the answer all
+    // the same. It keeps the old link as its second one, if that place is free: the answer does not come before the call.
+    if (e >= 0 && P.runHold[c.run] < 0 && runs[e].t0 < runs[c.run].t0) {
+      const old = P.pred[c.run];
+      if (old >= 0 && P.pred2[c.run] < 0 && old !== e) { P.pred2[c.run] = old; P.off2[c.run] = P.off[c.run]; }
+      P.pred[c.run] = e; P.off[c.run] = eOff; P.wait[c.run] = Math.max(0, P.hi[c.run] - sentAt) + eTail;
+    }
     // The call: the first run of the answering root, or the run from outside that led to it (data came in on its socket).
     let a = K.first >= 0 ? firstRun(g, K.first) : -1;
     for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
