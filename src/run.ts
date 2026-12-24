@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -35,31 +35,34 @@ export function empty(out: string) { mkdirSync(out, { recursive: true }); for (c
 
 export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
-/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that ended by a signal that we sent returns 0. */
+/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
-  let over = false, failed = false, stopped = false;
-  const ours = new Set<NodeJS.Signals>(); // Ctrl-C and a kill from outside are not ours: the caller must see them
-  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (ours.has(s!) ? 0 : s!)); }); });
+  let over = false, failed = false, stopped = false, interrupted = false;
+  const sent = new Set<NodeJS.Signals>();
+  // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
+  const byUs = (s: NodeJS.Signals) => stopped && (sent.has(s) || (s === 'SIGKILL' && sent.has('SIGUSR2') && existsSync(join(o.out, `proc-${p.pid}.json`))));
+  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (byUs(s!) ? 0 : s!)); }); });
   const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
-  const send = (signal: NodeJS.Signals) => { ours.add(signal === 'SIGUSR2' ? 'SIGKILL' : signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
+  const send = (signal: NodeJS.Signals) => { sent.add(signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
   const stop = () => {
-    if (over || stopped) return;
+    if (over || stopped || interrupted) return;
     stopped = true; send('SIGTERM');
     later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
     later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
   };
-  const ignore = () => { if (alone) stop(); }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
-  process.on('SIGINT', ignore);
+  // Ctrl-C reaches the program itself, or we pass it on to its own group. Then the program ends as it wants to, and we stay to read what it wrote.
+  const ctrlC = () => { if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };
+  process.on('SIGINT', ctrlC);
   try {
     if (o.drive) {
       const end = Date.now() + 60_000;
-      if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
+      if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { interrupted = false; stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
       if (over) throw new Error('the program ended before the requests could start');
       // A drive that fails still leaves a recording worth reading, so the server stops as usual.
       const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perf-lab: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
@@ -68,5 +71,5 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done;
     return failed ? 1 : code;
-  } finally { process.off('SIGINT', ignore); paced(); }
+  } finally { process.off('SIGINT', ctrlC); paced(); }
 }
