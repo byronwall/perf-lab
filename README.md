@@ -24,10 +24,12 @@ perf-lab attach :3000 --seconds 10                               # a Node server
 
 - `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
 - `perf-lab root DIR N` prints where the time of one request went.
-- `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two.
+- `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two. `perf-lab page AFTER --before BEFORE` shows the same as a page.
 - `perf-lab explain DIR --json` is for a program or an agent.
 
 Each number says how it is known. **measured**: the recorder saw it. **inferred**: it follows from what the recorder saw. **bound**: the true value is at most this. What nothing explains is `unknown`; it is never spread over the other causes.
+
+A saving is a prediction from a replay of the recording. In a test on the demo shop with real fixes and three recordings of each, the prediction for the code that was fixed was 1 to 25% higher than the measured saving. Side effects on other requests were not reliable. The size of a pool was not proven: those recordings were too noisy.
 
 ## Name what only you know
 
@@ -48,7 +50,7 @@ With facts, the page can say "the slow 5% are the cache misses".
 
 - Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
 - A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
-- Not seen: who holds Python's GIL, time in the kernel before a server reads a request, other languages, and services on other machines.
+- Not seen: who holds Python's GIL, time in the kernel before a server reads a request (unless the caller is recorded too), other languages, and services on other machines.
 
 ## How it is built
 
