@@ -8,7 +8,7 @@ import { cohort, type Cohort, type CohortItem } from './cohort.ts';
 import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
 import { stalls, type Stall } from './stalls.ts';
 
-export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
+export { graph, site, frameText, fnName, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
 export { ledger, steps, deep, arrival } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';

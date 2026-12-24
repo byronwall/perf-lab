@@ -546,8 +546,8 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
       else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') {
         runsOf(node, r => wf()[r] *= inv);
-        // A recorded root answered the call: all that it did is as much faster.
-        for (const k of P.answered.get(node) ?? []) if (nodes[node].root >= 0) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { f()[r] *= inv; wf()[r] *= inv; });
+        // A recorded root answered the call: all that it did is as much faster. A socket that many requests share: each call on it.
+        for (const k of new Set(P.answered.get(node) ?? [])) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { f()[r] *= inv; wf()[r] *= inv; });
       } else runsOf(node, r => f()[r] *= inv); }
       else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => f()[r] *= inv); }
       else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => f()[r] *= inv); }
