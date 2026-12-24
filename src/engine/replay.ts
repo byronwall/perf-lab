@@ -90,8 +90,10 @@ type Plan = {
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
   /** For each root: the races that the recording shows, as [run of a loser, run of the winner]. Reactions made side by side in one
-   *  run, where one settled a promise of that run and another ran after that: only a race (or `any`) looks so. With `all`, the last
-   *  one settles it. If a loser now runs before the winner, the code takes the other branch. */
+   *  run, where one settled a promise of that run, and another ran after that and did nothing (it made no node and settled no other
+   *  promise): only the loser of a race (or of `any`) looks so. With `all`, the last one settles the promise. The next step of an
+   *  async function makes a node or settles its function's promise. If a loser now runs before the winner, the code takes the other
+   *  branch. */
   races: Map<Id, [Id, Id][]>;
 };
 type Mods = { f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
@@ -285,11 +287,12 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   {
     const made = (n: Id) => nodes[n].creator * 2 ** 21 + (runHolding(g, nodes[n].creator, nodes[n].init) & (2 ** 21 - 1)), side = new Map<number, Id[]>();
     const isR = (n: Id) => nodes[n].kind === 'reaction' && nodes[n].trigger >= 0 && nodes[n].creator >= 0 && firstRun(g, n) >= 0;
-    nodes.forEach((nd, n) => { if (isR(n)) { const k = made(n), l = side.get(k); if (l) l.push(n); else side.set(k, [n]); } });
+    const busy = new Uint8Array(nodes.length); // the node made a node, or settled a promise that is not its own
+    nodes.forEach((nd, n) => { if (nd.creator >= 0) busy[nd.creator] = 1; if (nd.settler >= 0 && nd.settler !== n) busy[nd.settler] = 1; if (isR(n)) { const k = made(n), l = side.get(k); if (l) l.push(n); else side.set(k, [n]); } });
     nodes.forEach((nd, p) => {
       const w = nd.settler;
       if (w < 0 || w === p || nd.settled < 0 || nd.root < 0 || !isR(w) || nodes[w].creator !== nd.creator || made(w) !== made(p)) return;
-      for (const b of side.get(made(w))!) if (b !== w && b !== p && runs[firstRun(g, b)].t0 > nd.settled) { const l = P.races.get(nd.root), x: [Id, Id] = [firstRun(g, b), firstRun(g, w)]; if (l) l.push(x); else P.races.set(nd.root, [x]); }
+      for (const b of side.get(made(w))!) if (b !== w && b !== p && !busy[b] && runs[firstRun(g, b)].t0 > nd.settled) { const l = P.races.get(nd.root), x: [Id, Id] = [firstRun(g, b), firstRun(g, w)]; if (l) l.push(x); else P.races.set(nd.root, [x]); }
     });
   }
   roots.forEach((R, i) => {
@@ -492,6 +495,8 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     let roomy: Set<Id> | undefined, freeAll: Sim | undefined;
     const f = () => m.f ??= new Float64Array(M).fill(1), wf = () => m.wf ??= new Float64Array(M).fill(1);
     const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
+    // No change takes time away from a request: each makes something faster, or gives room.
+    const faster = changes.every(c => 'capacity' in c ? c.n >= (g.resources[c.capacity]?.capacity ?? Infinity) : 'speed' in c ? c.k >= 1 : true);
     for (const c of changes) {
       if ('capacity' in c) { if (!g.resources[c.capacity] || !(c.n >= 1)) invalid = 'There is no such resource or size.'; else if (g.resources[c.capacity].site < 0) { m.cap[c.capacity] = c.n; capacity = true; }
         // A home-made lock or pool has no holds to replay. With more room, the time lies between no change and no wait for it at all.
@@ -579,6 +584,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       // A wait that is a small part of the root: the answer stands, as a bound.
       if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This request waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
       if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);
+      // Slower, where the change only made things faster: other requests now come first to a lock, a pool or the loop. The replay
+      // takes one order of them. A real run may keep the old one.
+      if (faster && now > was + Math.max(1000, 0.02 * was)) return out('bound', 'With this change, other requests come first to a lock, a pool or the loop, and this request waits longer. In a real run the order can stay as it was.', now, Math.min(low, was));
       if (est) return out('bound', 'An I/O call on the path of this request has no recorded end. If it ended when the estimate says, its callback waited in the queue of the loop: the lower time. If it ended later: the higher.', now, low);
       if (took && low < now - EPS) return out('bound', 'This request now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
