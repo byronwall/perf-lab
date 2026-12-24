@@ -254,6 +254,28 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     hit('arrival', `${R.name}|kernel`, i, { t0: R.t0, t1: R.t0 + 1, cause: 'queued', node: R.first, thread: -1, root: i, by: { root: -1, node: -1, stack: -1, resource: -1 }, known: 'bound', stall: 0 }, most).num.set(i, [-1, most, 0]);
   });
 
+  // An I/O call that began and ended inside one run of a loop is synchronous (readFileSync, a DatabaseSync statement): the run did
+  // not give the loop back, so all that was ready waited behind the call itself.
+  const syncs = rec.spans.flatMap(sp => {
+    if (!sp.attrs?.io || sp.t1 - sp.t0 < 5000) return [];
+    const r = runHolding(g, sp.node, sp.t0);
+    return r >= 0 && runs[r].t0 <= sp.t0 && sp.t1 <= runs[r].t1 && rec.threads[runs[r].thread]?.loop !== false ? [{ thread: runs[r].thread, t0: sp.t0, t1: sp.t1, name: sp.name, node: sp.node }] : [];
+  }).sort((a, b) => a.t0 - b.t0);
+  /** The synchronous call that takes the most of these waits on a thread: its name, the time in the waits, and the number of calls. */
+  const syncIn = (thread: Id, wins: number[][]) => {
+    if (!syncs.length) return undefined;
+    const m = new Map<string, { name: string; us: Us; n: number; node: Id; t0: Us; t1: Us }>();
+    for (const c of syncs) {
+      if (c.thread !== thread) continue;
+      let us = 0;
+      for (const w of wins) if (w[0] === thread) us += Math.max(0, Math.min(c.t1, w[2]) - Math.max(c.t0, w[1]));
+      if (!us) continue;
+      const v = m.get(c.name);
+      if (v) { v.us += us; v.n++; } else m.set(c.name, { name: c.name, us, n: 1, node: c.node, t0: c.t0, t1: c.t1 });
+    }
+    return [...m.values()].sort((a, b) => b.us - a.us)[0];
+  };
+
   const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(); // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
@@ -299,12 +321,15 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const fns = fnsIn(g, s.thread, wins.filter(w => w[0] === s.thread).map(w => [w[1], w[2]])).slice(0, 3), fn = fns[0];
         const shown = fns.length ? `Samples of all ${wins.length > 1 ? 'these waits' : 'of it'} show ${fns.map(y => `${y.text} ${ms(y.us)}`).join(', ')}.` : '';
         const others = [...(x.who.get(ex) ?? [])].sort((p, q) => q[1] - p[1]), crowd = others.length >= 3 && others[0][1] < 0.5 * top.us;
+        const sync = syncIn(s.thread, wins);
+        const itself = () => { if (sync) ev(`${mid(sync.name)} blocks the loop itself: ${ms(sync.us)} of ${wins.length > 1 ? 'these waits' : 'this wait'}${sync.n > 1 ? `, in ${plural(sync.n, 'call')}` : ''}. A synchronous call does not give the loop back before it ends.`, { node: sync.node, t0: sync.t0, t1: sync.t1 }); };
         f.title = crowd ? `The loop was busy with ${others.length} other requests for ${ms(top.us)} of ${name} (${ms(E)}).`
           : `${who < 0 ? 'Code of no request' : roots[who].name === name ? `Another ${name}` : roots[who].name} blocked the loop for ${ms(top.us)} of ${name} (${ms(E)})${wins.length > 1 ? `, in ${plural(wins.length, 'piece')}` : ''}.`;
         if (crowd) {
           ev(`${label(ex)} waited in the queue of the loop ${ms(top.us)} in all. The longest wait is ${ms(b - a)}.`, { root: ex, t0: a, t1: b });
           ev(`No one request is most of it. The largest is ${label(others[0][0])}: ${ms(others[0][1])}.`, { root: others[0][0] });
           ev(shown, { frame: fn?.frame });
+          itself();
           ev(many);
           f.how = 'The recorder timed each run on the thread.';
           f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
@@ -320,11 +345,12 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         if (s.est === 1) ev(`The ${io} answer was there ${ms(b - a)} before its callback ran: the process that sent it had ended.`, { node: s.node });
         if (s.est === 2) ev(`The same ${io} call takes ${g.ioTypical[s.node] < 100 ? 'under 0.1 ms' : ms(g.ioTypical[s.node])} when the loop is free, in ${plural(g.ioCount[s.node], 'call')}. Here its callback came ${ms(b - nodes[s.node].init)} after the call.`, { node: s.node });
         if (s.est === 3) ev(`One run held the loop for the whole ${io} call. The call took between 0 ms and ${ms(b - nodes[s.node].init)}.`, { node: s.node });
+        itself();
         ev(many);
         f.how = s.est === 1 ? 'The runs on the thread are timed. The end of the answering process is recorded.' : s.est ? 'The runs on the thread are timed. When the I/O ended is an estimate.' : s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
         f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
         f.saving.text = `${ms(top.us)} on this request, if that code leaves the loop.`;
-        f.next = `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
+        f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.` : `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
         break;
       }
       case 'many-waits': {

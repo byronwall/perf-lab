@@ -239,6 +239,14 @@ test('I/O that ends inside a long run of another request: the wait is the loop, 
   assert.deepEqual([f.exemplar, f.roots, f.known], [6, [6], 'inferred']);
   near(f.saving.worst / 1000, 75.7, 0.5, 'saving with the hog off the loop');
   near(a.blame().inflicted[7] / 1000, 75.7, 0.5, 'the hog is blamed for it');
+  // The hog (201 to 281 ms) reads a file with a synchronous call from 210 to 270 ms, inside its one run. The seventh request waited
+  // behind all 60 ms of it. With no such span, nothing says so.
+  const said = (x: typeof f) => x.evidence.map(e => e.text).filter(t => t.includes('blocks the loop itself'));
+  assert.deepEqual(said(f), []);
+  const hog = r.rec.nodes.findIndex(n => n.root === 7 && n.kind === 'entry');
+  const f2 = analyze({ ...r.rec, spans: [{ name: 'readFileSync big.json', root: 7, parent: -1, node: hog, t0: 210_000, t1: 270_000, attrs: { io: 'fs' } }] }).findings().find(f => f.kind === 'loop-blocked')!;
+  assert.deepEqual(said(f2), ['readFileSync big.json blocks the loop itself: 60 ms of this wait. A synchronous call does not give the loop back before it ends.']);
+  assert.equal(f2.next, 'Use the asynchronous form of readFileSync, or move the call to a worker thread.');
 });
 
 test('a root that had not ended: the ledger says what it waited for when the recording stopped', () => {
