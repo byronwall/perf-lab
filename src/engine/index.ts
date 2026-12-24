@@ -5,7 +5,7 @@ import { ledger, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem } from './cohort.ts';
-import { findings, RUNTIME, type Finding } from './findings.ts';
+import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
 import { stalls, type Stall } from './stalls.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
@@ -63,7 +63,44 @@ export function analyze(rec: Recording) {
     }
     return gs = [...by.values()].sort((a, b) => b.p95 - a.p95);
   };
+  /** The story for the top of the page, in at most 3 sentences: the kind of request that people waited for longest in all, where
+   *  most of that time went (also inside the requests that it called), and the first finding that touches it. */
+  const headline = (): { text: string; finding?: string }[] => {
+    const server = new Set(rec.roots.flatMap((r, i) => r.kind !== 'command' ? [rec.threads[rec.runs[g.nrAt[r.first] < g.nrAt[r.first + 1] ? g.nr[g.nrAt[r.first]] : 0]?.thread ?? 0]?.pid] : []));
+    let top: RootGroup | undefined, most = 0;
+    for (const x of groups()) {
+      // What a person waits for: a root that no other root began. Not the command of a server that has requests.
+      const ids = x.roots.filter(i => { const r = rec.roots[i]; return r.t1 >= 0 && (r.parent ?? -1) < 0 && !(r.kind === 'command' && server.size > 0); });
+      const sum = ids.reduce((a, i) => a + rec.roots[i].t1 - rec.roots[i].t0, 0);
+      if (sum > most) { most = sum; top = { ...x, roots: ids }; }
+    }
+    if (!top) return [];
+    const n = top.roots.length, out: { text: string; finding?: string }[] = [], parts = new Map<string, { us: number; text: string; cause: Cause; at: Set<Id> }>(), touched = new Set<Id>(top.roots);
+    const mid = (t: string) => t.length <= 80 ? t : `${t.slice(0, 45)} … ${t.slice(-30)}`;
+    for (const i of top.roots) for (const x of deep(of(i), of)) {
+      for (const k of x.in) touched.add(k);
+      const c = mid(culprit(x)), who = x.in.length ? rec.roots[x.in[x.in.length - 1]].name : '', by = x.cause;
+      const what = x.wire ? 'time between the two processes' : by === 'run' ? 'its own code' : by === 'self' ? 'its own code, one piece in the queue behind another' : by === 'queued' ? `time in the queue of the loop, behind ${c}`
+        : by === 'gc' ? 'garbage collection' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
+        : by === 'shared' || by === 'request' || by === 'process' ? `a wait for work of ${c}` : `a wait for ${CAUSE_TEXT[by]}${c ? ` (${c})` : ''}`;
+      const text = who ? `inside ${who}, which it calls: ${what}` : what, e = parts.get(text);
+      const at = x.in.length ? x.in[x.in.length - 1] : i;
+      if (e) { e.us += x.t1 - x.t0; e.at.add(at); } else parts.set(text, { us: x.t1 - x.t0, text, cause: by, at: new Set([at]) });
+    }
+    out.push({ text: n === 1 ? `${top.name} took ${ms(most)}.` : `${top.name} ran ${n.toLocaleString('en-US')} times and took ${ms(most)} in all: ${ms(top.p50)} at the middle, ${ms(top.p95)} for the slowest 5%.` });
+    const big = [...parts.values()].sort((a, b) => b.us - a.us)[0];
+    if (big) out.push({ text: `${ms(big.us)} of that (${Math.round(100 * big.us / most)}%) is ${big.text}.` });
+    // The finding that is about that part, if there is one. Else the first that touches these requests.
+    const kinds = !big ? '' : big.cause === 'run' ? 'own-code' : big.cause === 'queued' || big.cause === 'self' ? 'loop-blocked' : big.cause === 'lock' || big.cause === 'pool' ? `${big.cause}-wait` : big.cause === 'threadpool' ? 'threadpool-queue'
+      : big.cause === 'gc' || big.cause === 'unknown' ? big.cause : big.cause === 'shared' || big.cause === 'request' ? 'other-root' : big.cause === 'process' ? 'workers' : 'slow-wait many-waits serial-awaits slow-branch';
+    const ok = (x: Finding) => !x.minor && x.kind !== 'off-path-cpu';
+    const f = fnd().find(x => ok(x) && kinds.split(' ').includes(x.kind) && x.roots.some(r => big!.at.has(r))) ?? fnd().find(x => ok(x) && x.roots.some(r => touched.has(r)));
+    if (f) out.push({ text: `${f.title} Saving: ${f.saving.text}`, finding: f.id });
+    return out;
+  };
+  const fnd = (): Finding[] => fs ??= findings(g, ledgers(), R.replay);
   return {
+    headline,
     rec, graph: g,
     /** Recorded resources and holds, then the inferred ones. Segments and changes index these. */
     resources: g.resources, holds: g.holds,

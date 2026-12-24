@@ -31,6 +31,9 @@ test('oracle: the ledger, the slack, the blame and the replay table of the 100 m
     [o.B, ms(10), ms(50), ms(20), [{ root: o.A, us: ms(20) }], ms(55), ms(1)], [o.A, ms(50), ms(51), ms(1), [{ root: o.A, us: ms(1) }], ms(55), 0],
   ]);
 
+  // A is the longest of the three. Its largest part is the 28 ms on the network.
+  assert.deepEqual(a.headline().slice(0, 2).map(h => h.text), ['A took 100 ms.', '28 ms of that (28%) is a wait for network.']);
+
   const fastB: Change = { speed: { root: o.B }, k: 2 }, fastQuery: Change = { speed: { node: o.n.cq }, k: 2 };
   for (const [changes, now] of [[[], 100], [[fastB], 100], [[fastQuery], 81], [[fastB, fastQuery], 67.5]] as [Change[], number][]) {
     const out = a.replay(changes).of(o.A);
