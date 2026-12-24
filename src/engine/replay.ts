@@ -1,7 +1,7 @@
 /** What a change would save: a discrete-event replay of the whole recording.
  *  A thread runs one thing at a time. A run is let go when its cause is done: the run that made it or settled its promise (at the same
  *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
- *  recorded order). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
+ *  order of arrival). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
 import { graph, ready, runHolding, firstRun, runOfRoot, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
@@ -41,7 +41,9 @@ export type Replay = {
 
 type Plan = {
   g: Graph;
-  dur: Float64Array; lat: Float64Array; cls: Uint8Array;
+  dur: Float64Array; lat: Float64Array; cls: Uint8Array; front: Uint8Array;
+  /** When each run was ready in the recording. */
+  hi: Float64Array;
   /** The run this run follows (-1: a fixed time, in `off`), where in that run, and the wait after it. */
   pred: Int32Array; off: Float64Array; wait: Float64Array;
   /** A reaction follows the run that settled its promise (`pred`) and the run that made the reaction (`pred2`), whichever is later. */
@@ -76,7 +78,7 @@ function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
 function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   const { nodes, runs, roots } = g.rec, M = runs.length, H = g.holds.length;
   const P: Plan = {
-    g, dur: new Float64Array(M), lat: new Float64Array(M), cls: new Uint8Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
+    g, dur: new Float64Array(M), front: new Uint8Array(M), hi: new Float64Array(M), lat: new Float64Array(M), cls: new Uint8Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
     pred2: new Int32Array(M).fill(-1), off2: new Float64Array(M), dep2At: new Int32Array(0), dep2: new Int32Array(0), cross: [], stock: new Set(),
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
@@ -90,9 +92,9 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       P.dur[r] = run.t1 - run.t0;
       P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
       P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
-      P.off[r] = hi;
+      P.off[r] = P.hi[r] = hi;
       // A later run of a node, and a run with no cause, come from outside: they keep their time.
-      if (j > g.nrAt[n] || nd.kind === 'entry') continue;
+      if (j > g.nrAt[n] || nd.kind === 'entry') { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
       if (h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
@@ -158,14 +160,15 @@ class Heap {
 function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
   const g = P.g, { runs, roots } = g.rec, M = runs.length, H = g.holds.length, T = g.rec.threads.length;
   const start = new Float64Array(M).fill(NaN), end = new Float64Array(M).fill(NaN), rdy = new Float64Array(M), rc = new Float64Array(M).fill(-Infinity);
-  // A run from outside (a new request) with no recorded arrival was ready at the latest when it ran: it goes first.
-  const key = new Float64Array(M);
+  // A run from outside with no recorded arrival, which began as the thread came free, was ready at some time before: it goes first.
+  const key = new Float64Array(M), ord = new Int32Array(M);
+  let came = 0;
   const need = new Int32Array(M), softBy = new Map<Id, Id>(), over = new Set<Id>(), st = new Float64Array(useSoft ? M : 0).fill(-Infinity), sb = new Int32Array(useSoft ? M : 0);
   const G = new Float64Array(H).fill(NaN), reqT = new Float64Array(H).fill(NaN), relT = new Float64Array(H).fill(NaN), early = new Uint8Array(H), gone = new Uint8Array(H);
   const et: number[] = [], ek: number[] = [], ei: number[] = [];
   const events = new Heap((a, b) => et[a] < et[b] || (et[a] === et[b] && (ek[a] < ek[b] || (ek[a] === ek[b] && a < b))));
   const push = (t: number, kind: number, id: number) => { et.push(t); ek.push(kind); ei.push(id); events.push(et.length - 1); };
-  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (key[a] < key[b] || (key[a] === key[b] && a < b)))));
+  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (key[a] < key[b] || (key[a] === key[b] && (P.hi[a] === P.hi[b] ? a < b : ord[a] < ord[b]))))));
   const busy = new Float64Array(T).fill(-Infinity), idle = new Uint8Array(T).fill(1);
   const inUse = new Int32Array(g.resources.length), waitq: Id[][] = g.resources.map(() => []), head = new Int32Array(g.resources.length);
   const F = (r: Id) => m.f ? m.f[r] : 1, WF = (r: Id) => m.wf ? m.wf[r] : 1;
@@ -174,7 +177,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
     if (--need[r]) return;
     rdy[r] = rc[r];
     if (useSoft && st[r] > rc[r]) { rdy[r] = st[r]; softBy.set(r, sb[r]); }
-    key[r] = P.pred[r] < 0 && P.runHold[r] < 0 && P.off[r] === runs[r].t0 ? -Infinity : rdy[r];
+    key[r] = P.front[r] ? -Infinity : rdy[r];
     push(rdy[r], 2, r);
   };
   const grant = (h: Id, now: number) => {
@@ -206,6 +209,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
       }
       case 2: { // a run is ready
         const th = runs[id].thread;
+        ord[id] = came++; // equal ready times: the recorded order if they were equal in the recording too, else first come, first run
         queue[th].push(id);
         if (idle[th]) { idle[th] = 0; push(now, 3, th); }
         break;
@@ -329,8 +333,10 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       if (Number.isNaN(base!.el[i])) return out('invalid', 'No recorded run holds the start and the end of this root.');
       if (Number.isNaN(A.el[i])) return out('invalid', 'The replay does not reach the end of this root.');
       // The difference of two replays, so that an error of the model that is in both cancels.
-      const now = Math.max(0, was - (base!.el[i] - A.el[i])), low = Math.max(0, was - (base!.el[i] - B.el[i]));
-      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return out('replay', '');
+      // With and without the inferred needs of the joins: the true time lies between the two.
+      const a = Math.max(0, was - (base!.el[i] - A.el[i])), b = Math.max(0, was - (base!.el[i] - B.el[i])), now = Math.max(a, b), low = Math.min(a, b);
+      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
+      if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this root.');
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
       for (const [n, r] of P.losers.get(i) ?? []) {
         const c = r >= 0 ? -1 : runHolding(g, nodes[n].creator, nodes[n].init);
@@ -338,10 +344,10 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this root now ends before it. The flow of the code may change.');
       }
       if (flipped.has(i)) return out('invalid', 'This root waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
-      if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, Math.min(low, now));
-      if (P.stock.has(i)) return out('bound', 'This root uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, Math.min(low, now));
-      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, Math.min(low, now));
-      if (low < now - EPS) return out('bound', 'A branch that the path did not wait for now ends last. It may be needed.', now, low);
+      if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
+      if (P.stock.has(i)) return out('bound', 'This root uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
+      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, low);
+      if (low < now - EPS) return out('bound', 'Work that no path waited for now ends at another time. A join may need it.', now, low);
       if (pooled.has(i)) return out('bound', 'A lock or pool between these steps may make them wait in turn.', now, low);
       if (capacity) return out('bound', 'More work at one time can make each piece of work slower.', now, low);
       return out('replay', '', now, low);
