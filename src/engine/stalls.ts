@@ -1,7 +1,7 @@
 /** Stalls: each stretch in which one culprit held a thread while others were ready to run on it. They are the loop part of blame(),
  *  cut by time in place of by victim. */
 import type { Id, Us } from '../recording.ts';
-import { offCpu, runAfter, spot, where, frameText, type Graph } from './graph.ts';
+import { DUST, offCpu, runAfter, spot, where, frameText, type Graph } from './graph.ts';
 import type { Ledger } from './ledger.ts';
 
 export type Stall = {
@@ -31,7 +31,6 @@ export type Stall = {
   after: Us;
 };
 
-const DUST = 50;
 type Fn = { frame: Id; text: string; us: Us };
 const index = new WeakMap<Graph, Int32Array>();
 /** The user's functions that samples show on a thread in the windows (they must not overlap), by time, largest first. */

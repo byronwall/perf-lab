@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -55,7 +55,6 @@ export type Ledger = {
 type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
 const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;
 export const waitCause = (g: Graph, n: Id): Cause => { const nd = g.rec.nodes[n]; return nd.kind === 'timer' ? 'timer' : nd.io ? ioCause(nd.io.kind) : 'unknown'; };
-const DUST = 50;
 const heldCause = (kind: string): Cause => kind === 'lock' ? 'lock' : kind === 'pool' ? 'pool' : 'threadpool';
 
 export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
@@ -81,6 +80,10 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     const mark = rev.length, top = t;
     // Time in the queue after an estimate of when the I/O ended is itself an estimate.
     const ps = pieces(g, th, a, t), how = forced || (self < 0 && nd.kind === 'io' ? g.ioHow[node] : 0), guess = how > 1;
+    // The end of the I/O is an estimate, and the loop was idle after it: the callback was not ready then, for a loop runs what is
+    // ready. So the time behind other code is at most the time in the queue.
+    let woke = -1;
+    if (how > 0 && self < 0 && !inQueue(ps.reduce((x, p) => x + (p.kind === 0 ? p.t1 - p.t0 : 0), 0), t - a)) for (let i = ps.length - 1; i >= 0 && woke < 0; i--) if (ps[i].kind === 0 && ps[i].t1 - ps[i].t0 >= DUST) woke = i;
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i], who = p.id >= 0 ? runs[p.id].node : -1, c = own(who);
       if (p.kind === 0 && self < 0) {
@@ -95,9 +98,9 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
         else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');
       } else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
-      else if (p.kind === 3) put(p.t0, 'queued', node, th, c, 'inferred');
+      else if (p.kind === 3) put(p.t0, 'queued', node, th, c, i < woke ? 'bound' : 'inferred');
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
-      else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }
+      else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, i < woke ? 'bound' : who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }
     }
     // A queue behind hundreds of runs. One segment for each would make the ledger of a loaded server too large to hold. So the time is
     // cut into 16 windows. In each, every culprit root gets one segment with the sum of what its runs took there, and names its

@@ -6,7 +6,7 @@
  *  so the keys of a thread rise in the recorded order. With no change, each thread so takes its runs in the recorded order and at
  *  the recorded times: the unchanged replay is the recording. A change moves a run in the order only as far as it moves its ready time. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -84,6 +84,9 @@ type Plan = {
   answered: Map<Id, Id[]>;
   /** For each root: the recorded roots that it waited for, with the time of each wait. */
   inside: Map<Id, [Id, Us][]>;
+  /** An I/O call with no recorded end, whose callback came after idle time of its loop: how much sooner the estimate of its end is
+   *  than the time that the replay takes (the end of that idle time). The ledger calls the busy part of that time a queue. */
+  slack: Float64Array; slackRoots: Set<Id>;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
   /** For each root: the races that the recording shows, as [run of a loser, run of the winner]. Reactions made side by side in one
@@ -111,7 +114,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -155,17 +158,19 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     let lo = g.trAt[run.thread], up = r;
     while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t1 <= known[r]) lo = k + 1; else up = k; }
     const idle = idleSum[r] - idleSum[lo] + Math.max(0, Math.min(runs[lo].t0, run.t0) - Math.max(known[r], lo > g.trAt[run.thread] ? runs[lo - 1].t1 : -Infinity));
-    waited[r] = +(known[r] >= run.t0 || (idle < 1000 && idle <= 0.02 * (run.t0 - known[r])));
+    waited[r] = +(known[r] >= run.t0 || inQueue(idle, run.t0 - known[r]));
   }
   // A gap between two runs is idle time only if no later run of the thread was ready before the gap ended. Else the thread did work
   // that is not recorded, and the gap goes with the run before it. After idle time, a run that did not wait in the queue was ready
   // when the thread woke up at the earliest: as late as the recorded order allows.
   for (let th = 0; th < g.trAt.length - 1; th++) {
     const a = g.trAt[th], b = g.trAt[th + 1], first = new Float64Array(b - a + 1).fill(Infinity);
-    for (let r = b - 1; r >= a; r--) first[r - a] = Math.min(first[r - a + 1], waited[r] ? known[r] : Infinity);
+    const any = new Float64Array(b - a + 1).fill(Infinity);
+    for (let r = b - 1; r >= a; r--) { first[r - a] = Math.min(first[r - a + 1], waited[r] ? known[r] : Infinity); any[r - a] = Math.min(any[r - a + 1], known[r]); }
     let woke = a < b ? runs[a].t0 : 0;
     for (let r = a; r < b; r++) {
-      if (r > a) { if (first[r - a] < runs[r].t0) P.tail[r - 1] = runs[r].t0 - runs[r - 1].t1; else woke = runs[r].t0; }
+      // A gap under 50 us before a callback that may have been ready is the loop's own cost: the loop did not sleep and wake in it.
+      if (r > a) { if (first[r - a] < runs[r].t0 || (runs[r].t0 - runs[r - 1].t1 < DUST && any[r - a] < runs[r].t0)) P.tail[r - 1] = runs[r].t0 - runs[r - 1].t1; else woke = runs[r].t0; }
       P.hi[r] = waited[r] ? known[r] : Math.max(known[r], woke);
     }
   }
@@ -182,13 +187,17 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       // The next tick of a timer that repeats follows the start of the tick before it.
       if (later && nd.kind === 'timer' && nd.delay >= 0) { const q = g.nr[j - 1]; P.pred[r] = q; P.off[r] = 0; P.wait[r] = Math.max(0, hi - runs[q].t0); continue; }
       if (!later && h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
-      const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
+      // The code that made the node. When no run holds that moment, but the last run of the maker ended just before it with no other
+      // run between (the thread went on with code that is not recorded), the node follows the end of that run.
+      let c = runHolding(g, nd.creator, nd.init), cAt = nd.init;
+      if (c < 0 && !later && nd.creator >= 0) { const b = runBefore(g, nd.creator, nd.init); if (b >= 0 && b !== r && runs[b].thread === run.thread && runs[b].t1 <= nd.init && (b + 1 >= M || runs[b + 1].thread !== run.thread || runs[b + 1].t0 >= nd.init)) { c = b; cAt = runs[b].t1; } }
+      const p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
       if (q >= 0 && q !== r) {
         P.pred[r] = q; P.off[r] = p!.settled - runs[q].t0; if (late > 0) P.wait[r] = hi - p!.settled;
-        if (c >= 0 && c !== r) { P.pred2[r] = c; P.off2[r] = nd.init - runs[c].t0; }
+        if (c >= 0 && c !== r) { P.pred2[r] = c; P.off2[r] = cAt - runs[c].t0; }
         if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root && p!.type !== 'message') { P.cross.push(r); if (c >= 0 && c !== r) P.hand[r] = g.handover.get(nd.trigger) ?? -1; }
-      } else if (c >= 0 && c !== r) { P.pred[r] = c; P.off[r] = nd.init - runs[c].t0; P.wait[r] = Math.max(0, hi - nd.init); }
+      } else if (c >= 0 && c !== r) { P.pred[r] = c; P.off[r] = cAt - runs[c].t0; P.wait[r] = Math.max(0, hi - cAt); }
     }
   }
   roots.forEach((R, i) => {
@@ -229,6 +238,14 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     let a = K.first >= 0 ? firstRun(g, K.first) : -1;
     for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
     if (a >= 0 && outside(a) && a !== c.run && runs[a].t0 >= c.at && runs[a].thread !== runs[c.callRun].thread) { P.pred[a] = c.callRun; P.off[a] = c.at - runs[c.callRun].t0; P.wait[a] = Math.max(0, P.hi[a] - c.at); }
+  }
+  // A callback of I/O with no recorded end, or of an answer from a recorded process, that came after idle time of its loop: the
+  // replay takes it as ready when that idle time ended. The estimate of its end is sooner, and the ledger goes by the estimate.
+  for (let r = 0; r < M; r++) {
+    const nd = nodes[runs[r].node];
+    if (nd.kind !== 'io' || waited[r] || P.pred[r] < 0 || P.runHold[r] >= 0 || (nd.io?.done != null && nd.io.done >= 0 && !ansAt.has(r)) || (g.nr[g.nrAt[runs[r].node]] !== r && !ansAt.has(r))) continue;
+    const sl = Math.min(P.hi[r] - known[r], P.wait[r]);
+    if (sl >= 100) P.slack[r] = sl;
   }
   // The keys. A tick or a reaction that a run of its thread let go at once is a microtask: it sorts with that run.
   const K0 = new Float64Array(M), nat = new Float64Array(M);
@@ -278,6 +295,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   roots.forEach((R, i) => {
     if (R.t1 < 0 || R.last < 0) return;
     const L = ledgerOf(i), on = new Set(L.path);
+    // The ledger says where the time in a queue is only a bound: a callback after an estimated end, with idle time before it.
+    if (L.segs.some(x => x.est && x.known === 'bound' && (x.cause === 'queued' || x.cause === 'self'))) P.slackRoots.add(i);
     // A timer that never ran and was due before the root ended was cancelled: it is no contender.
     for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' && nodes[o.node].init + nodes[o.node].delay > L.t1 : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
@@ -404,7 +423,9 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
   const g = P.g, rec = g.rec, { runs } = rec, R = Math.round;
   const at = (q: Id, x: Us, keep: Us) => q >= 0 && !Number.isNaN(s.start[q]) ? R(s.start[q] + (x - runs[q].t0) * (m.f ? m.f[q] : 1)) : keep;
   const nodes = rec.nodes.map((nd, n) => {
-    const out = { ...nd, init: at(runHolding(g, nd.creator, nd.init), nd.init, nd.init) };
+    // Made just after the last run of its maker, in code that is not recorded: it moves with the end of that run.
+    const mk = runHolding(g, nd.creator, nd.init), b = mk < 0 && nd.creator >= 0 ? runBefore(g, nd.creator, nd.init) : -1;
+    const out = { ...nd, init: b >= 0 && !Number.isNaN(s.end[b]) && runs[b].t1 <= nd.init && (b + 1 >= runs.length || runs[b + 1].thread !== runs[b].thread || runs[b + 1].t0 >= nd.init) ? R(s.end[b] + nd.init - runs[b].t1) : at(mk, nd.init, nd.init) };
     if (nd.settled >= 0) out.settled = at(runHolding(g, nd.settler, nd.settled), nd.settled, nd.settled);
     const r = firstRun(g, n);
     if (r >= 0 && !Number.isNaN(s.rc[r])) {
@@ -439,6 +460,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
   const g = graph(rec), { nodes, runs, roots } = rec;
   let P: Plan | undefined, base: Sim | undefined;
   const none = (): Mods => ({ f: null, wf: null, aw: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
+  let baseSoon: Sim | undefined;
   const init = () => { P ??= plan(g, ledgerOf); base ??= simulate(P, none(), true); return P; };
   const gate = (i: Id) => { init(); const was = roots[i].t1 - roots[i].t0, off = roots[i].t1 < 0 || Number.isNaN(base!.el[i]) ? NaN : base!.el[i] - was; return { off, share: Math.abs(off) / was }; };
   let shares: Map<Id, Float64Array> | undefined;
@@ -511,6 +533,10 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     const A = invalid ? base! : simulate(P, m, true), B = invalid || (!A.softBy.size && !roomy) ? A : simulate(P, { ...m, free: roomy }, false);
     // For a root that uses a home-made lock or pool: the same with no wait for any of them. It may now take one with no wait.
     const free = () => freeAll ??= simulate(P, { ...m, free: 'all' }, false);
+    // The same with each estimated I/O end taken as true: that callback was ready then, and waited in the queue of its loop.
+    const early = (x: Mods): Mods => { const wf = x.wf ? x.wf.slice() : new Float64Array(M).fill(1); for (let r = 0; r < M; r++) if (P.slack[r] > 0) wf[r] *= (P.wait[r] - P.slack[r]) / P.wait[r]; return { ...x, wf }; };
+    let soonA: Sim | undefined;
+    const soon = () => { baseSoon ??= simulate(P, early(none()), true); soonA ??= simulate(P, early(m), true); return [baseSoon, soonA]; };
     const asks = new Map<Id, Id[]>();
     if (!invalid) for (const r of P.cross) if (P.hand[r] >= 0) { const i = nodes[runs[r].node].root, l = asks.get(i); if (l) l.push(r); else asks.set(i, [r]); }
     const moved = (i: Id) => (asks.get(i) ?? []).some(r => { const c = P.pred2[r]; return Math.abs(A.start[c] + P.off2[r] * F(c) - base!.start[c] - P.off2[r]) > 1; });
@@ -531,6 +557,8 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       const a = Math.max(0, was - (base!.el[i] - A.el[i])), b = Math.max(0, was - (base!.el[i] - B.el[i])), now = Math.max(a, b);
       let low = Math.min(a, b);
       const took = !roomy && moved(i);
+      let est = false;
+      if (P.slackRoots.has(i) && !invalid) { const [b0, a0] = soon(); if (!Number.isNaN(b0.el[i]) && !Number.isNaN(a0.el[i])) { const l = Math.max(0, was - (b0.el[i] - a0.el[i])); if (l < low - Math.max(EPS, 0.01 * (was - low))) { low = l; est = true; } } }
       if (took && !Number.isNaN(free().el[i])) low = Math.min(low, Math.max(0, was - (base!.el[i] - free().el[i])));
       // A race: the loser may now win, also when nothing on the path of this request moved.
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
@@ -551,6 +579,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       // A wait that is a small part of the root: the answer stands, as a bound.
       if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This request waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
       if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);
+      if (est) return out('bound', 'An I/O call on the path of this request has no recorded end. If it ended when the estimate says, its callback waited in the queue of the loop: the lower time. If it ended later: the higher.', now, low);
       if (took && low < now - EPS) return out('bound', 'This request now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
       if (roomy) return out('bound', 'The lock or pool is inferred from who waited for whom. The time lies between no change and no wait for it at all.', now, low);

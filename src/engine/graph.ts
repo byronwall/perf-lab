@@ -107,9 +107,16 @@ export function site(rec: Recording, stack: Id): Id {
   if (s) for (let i = s.length - 1; i >= 0; i--) if (rec.frames[s[i]].kind === 'own') return s[i];
   return -1;
 }
+/** The last part of a file's path. The script of a page is "(page)": with no brackets, since the text puts its own around it. */
+const base = (file: string) => file.split('/').pop()!.replace(/^\((.*)\)$/, '$1');
 export function frameText(rec: Recording, f: Id): string {
   const fr = rec.frames[f];
-  return !fr ? '' : fr.file ? `${fr.name} (${fr.file.split('/').pop()}:${fr.line})` : fr.name;
+  return !fr ? '' : fr.file ? `${fr.name} (${base(fr.file)}:${fr.line})` : fr.name;
+}
+/** A name for a function in a sentence. One with no name is known by its place. */
+export function fnName(rec: Recording, f: Id): string {
+  const fr = rec.frames[f];
+  return !fr ? '' : !/^\(?anonymous\)?$|^$/.test(fr.name) ? fr.name : fr.file ? `the function at ${base(fr.file)}:${fr.line}` : 'a function with no name';
 }
 /** A frame by name and file, with no line number. */
 export const frameKey = (rec: Recording, f: Id): string => { const fr = rec.frames[f]; return !fr ? '' : fr.file ? `${fr.name} ${fr.file.split('/').pop()}` : fr.name; };
@@ -135,7 +142,7 @@ export function spot(g: Graph, stack: Id, wait = false): { frame: Id; text: stri
   const n = g.callers.get(fn[s[i]])?.size ?? 0, tiny = wait && n === 1 && !g.calls.has(fn[s[i]]) && j >= 0 && !NO_NAME.test(rec.frames[s[j]].name);
   if (j < 0 || (n < 2 && !tiny)) return { frame: fn[s[i]], text: frameText(rec, fn[s[i]]), key: frameKey(rec, s[i]) };
   const c = rec.frames[fn[s[j]]];
-  return { frame: fn[s[j]], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
+  return { frame: fn[s[j]], text: `${c.name} → ${rec.frames[s[i]].name} (${base(c.file)}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
 }
 /** Where in the user's code a node was made, in words. '' when no frame of the user's code is known. */
 export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n), g.rec.nodes[n].kind === 'timer' || g.rec.nodes[n].kind === 'io')?.text ?? '';
@@ -173,6 +180,13 @@ function turnAt(g: Graph, th: Id, turn: number): number {
   while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].turn < turn) lo = m + 1; else hi = m; }
   return lo;
 }
+
+/** Did a callback that was ready for `span` sit in the queue of its loop all that time, if the loop was idle for `idle` of it? A loop
+ *  does not leave a ready callback while it sits idle. Short pauses between callbacks are the loop's own cost. The ledger and the
+ *  replay both ask here, so that they say the same. */
+/** A gap this short between two callbacks is the loop's own cost, not idle time. */
+export const DUST = 50;
+export const inQueue = (idle: Us, span: Us): boolean => idle < 1000 && idle <= 0.02 * span;
 
 /** When run r of node n could first have run: between lo and hi. Both lie between the node's start and the run's start. */
 export function ready(g: Graph, n: Id, r: Id): [Us, Us] {

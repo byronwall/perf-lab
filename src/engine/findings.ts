@@ -1,7 +1,7 @@
 /** Ranked findings over the whole recording. Each one says what happened, how it is known, what a fix would save and what then
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
-import { frameText, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
+import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
@@ -355,7 +355,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.how = 'The recorder timed each run on the thread.';
           f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
           f.saving.text = `${ms(top.us)} on this request, with the loop to itself.`;
-          f.next = gcTop ? 'Make these requests allocate less: most of that time is garbage collection.' : fn ? `Make ${rec.frames[fn.frame].name} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
+          f.next = gcTop ? 'Make these requests allocate less: most of that time is garbage collection.' : fn ? `Make ${fnName(rec, fn.frame)} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
           break;
         }
         if (count > 1) ev(`${label(ex)} waited in the queue of the loop ${count.toLocaleString('en-US')} times, behind ${who < 0 ? 'code that belongs to no request' : plural(new Set([...x.set].filter(r => x.who.get(ex)?.has(r))).size, 'request')}. The longest wait is ${ms(long)}. The others add up to ${ms(top.us - long)}.`, { root: ex, t0: a, t1: b });
@@ -374,7 +374,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         if (gcTop) ev(`Garbage collection is the largest part: ${ms(mx.gc)} of the ${ms(mx.total)}. Code that allocates less is the fix, more than code that runs elsewhere.`);
         f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.`
           : gcTop ? `Make ${who < 0 ? 'that code' : roots[who].name} allocate less: most of its time on the loop is garbage collection.`
-          : `Move ${fn ? rec.frames[fn.frame].name : who < 0 ? 'that code' : `the code of ${roots[who].name}`} off the loop: a worker thread, or smaller pieces.`;
+          : `Move ${fn ? fnName(rec, fn.frame) : who < 0 ? 'that code' : `the code of ${roots[who].name}`} off the loop: a worker thread, or smaller pieces.`;
         break;
       }
       case 'many-waits': {
@@ -393,7 +393,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       case 'own-code': {
         const split = x.num.get(ex);
         if (split) {
-          const [fr, deep, ownUs] = split, fname = rec.frames[fr].name;
+          const [fr, deep, ownUs] = split, fname = fnName(rec, fr);
           f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
@@ -417,7 +417,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.change = rootIds.map(root => ({ speed: { root }, k: 10 / 9 }));
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-        f.next = fn ? `Profile ${rec.frames[fn.frame].name}. CPU is the path here.` : 'Take a CPU profile of this request. CPU is the path here.';
+        f.next = fn && fn.us >= 0.5 * (b - a) ? `Profile ${fnName(rec, fn.frame)}. CPU is the path here.` : 'Take a CPU profile of this request. CPU is the path here.';
         break;
       }
       case 'serial-awaits': {
@@ -575,7 +575,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
     // The unchanged replay of this request is a little off: the saving is good to about that much.
     const about = o.verdict === 'replay' && o.off > 0.01 * o.was;
-    f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
+    // The replay can show no gain for the example request, or a small loss: other work takes the time that is free.
+    if (best <= 0) f.saving = { us: Math.max(us, 0), worst: 0, verdict: o.verdict, replayed: true, text: us > 0 ? `None on this request in the replay: other work takes the free time. ${ms(us)} over all requests.` : 'None in the replay: other work takes the free time.' };
+    else f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
     f.weight = Math.max(0, (tenth.has(f) ? 5 * f.saving.us : f.saving.us) - (about ? o.off : 0));
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(on.ex); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
@@ -608,12 +610,12 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   let best = -1;
   for (const [fn, us] of total) if (us >= 0.05 * all && us >= 5000 && on.get(fn)! <= 0.02 * us && (best < 0 || us > total.get(best)!)) best = fn;
   if (best < 0 || !n) return undefined;
-  const us = total.get(best)!, name = rec.frames[best].name;
+  const us = total.get(best)!, name = fnName(rec, best);
   return {
-    id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: 0, inferred: total.get(best)! - on.get(best)!, bound: 0 }, roots: [], exemplar: -1, at: [0, 0], cost: [], weight: 0,
+    id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: samples.length ? 0 : total.get(best)!, inferred: samples.length ? total.get(best)! : 0, bound: 0 }, roots: [], exemplar: -1, at: [0, 0], cost: [], weight: 0,
     title: `Do not optimize ${name}. It is ${Math.round(100 * us / all)}% of CPU and on no critical path.`,
     evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'request')}.` }],
-    known: 'measured', how: samples.length ? 'Samples are joined to the runs of each ledger.' : 'Runs are joined to each ledger.', minor: false,
+    known: samples.length ? 'inferred' : 'measured', how: samples.length ? 'Samples are joined to the runs of each ledger.' : 'Runs are joined to each ledger.', minor: false,
     saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: '0 ms for every recorded request, at any speed-up.' },
     limits: 'No request waits for this code.', next: 'None. Ignore its rank in the flame graph.',
   };
