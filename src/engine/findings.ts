@@ -349,8 +349,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const [a, b] = f.at = stretch(ex, s, y => y.node === s.node && !y.via && (y.cause === 'queued' || y.cause === 'self' || y.cause === 'gc'));
         // The waits are the victim's late callbacks. The culprit's run pieces say only who ran, and what.
         const who = s.by.root, wins = uniq(x.wins.get(ex) ?? []), chain = x.delays.get(ex) ?? new Map<Id, Us>();
-        let long = 0; for (const v of chain.values()) if (v > long) long = v;
-        const count = chain.size;
+        // A wait under 50 us is the loop's own cost between two callbacks, not a wait to count.
+        let long = 0, count = 0; for (const v of chain.values()) { if (v > long) long = v; if (v >= 50) count++; }
         // The functions that samples show over all the waits, not in the one example.
         // A function is named as the thing to move only if it, with what it calls, is at least half of that code. Else the parts say what it was.
         const mx = mix(g, s.thread, wins.filter(w => w[0] === s.thread).map(w => [w[1], w[2]])), fn = mx.name, gcTop = mx.parts[0]?.text === 'garbage collection';
@@ -596,6 +596,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(on.ex); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }
+  // With no replay, a time is the time in the ledgers: the most that a fix can save. Say so.
+  for (const f of out) if (!f.saving.replayed && f.saving.us > 0 && /^[\d,.]+ ms/.test(f.saving.text)) { f.saving.text = `Up to ${f.saving.text}`; f.saving.verdict = 'bound'; }
   out.sort(rank);
   out.forEach((f, i) => f.id = `F${i + 1}`);
   return out;

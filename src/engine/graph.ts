@@ -116,7 +116,7 @@ export function frameText(rec: Recording, f: Id): string {
 /** A name for a function in a sentence. One with no name is known by its place. */
 export function fnName(rec: Recording, f: Id): string {
   const fr = rec.frames[f];
-  return !fr ? '' : !/^\(?anonymous\)?$|^$/.test(fr.name) ? fr.name : fr.file ? `the function at ${base(fr.file)}:${fr.line}` : 'a function with no name';
+  return !fr ? '' : !/^\(?anonymous\)?$|^$|<anonymous>/.test(fr.name) ? fr.name : fr.file ? `the function at ${base(fr.file)}:${fr.line}` : 'a function with no name';
 }
 /** A frame by name and file, with no line number. */
 export const frameKey = (rec: Recording, f: Id): string => { const fr = rec.frames[f]; return !fr ? '' : fr.file ? `${fr.name} ${fr.file.split('/').pop()}` : fr.name; };
