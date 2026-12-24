@@ -239,6 +239,11 @@ test('I/O that ends inside a long run of another request: the wait is the loop, 
   assert.deepEqual([f.exemplar, f.roots, f.known], [6, [6], 'inferred']);
   near(f.saving.worst / 1000, 75.7, 0.5, 'saving with the hog off the loop');
   near(a.blame().inflicted[7] / 1000, 75.7, 0.5, 'the hog is blamed for it');
+  // The hog's code moved off the loop: the hog still takes its 80 ms, and the seventh request does not wait for it.
+  const off = a.replay([{ away: { root: 7 } }]);
+  near(off.of(7).now / 1000, 80, 0.5, 'the hog takes what it took');
+  near(off.of(6).saves / 1000, 75.7, 0.5, 'the request behind it');
+  assert.deepEqual(f.change, [{ away: { root: 7 } }]);
   // The hog (201 to 281 ms) reads a file with a synchronous call from 210 to 270 ms, inside its one run. The seventh request waited
   // behind all 60 ms of it. With no such span, nothing says so.
   const said = (x: typeof f) => x.evidence.map(e => e.text).filter(t => t.includes('blocks the loop itself'));

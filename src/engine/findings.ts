@@ -307,7 +307,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         ev(`By the server's own clock the request took ${ms(E)}. The caller waited ${ms(seen)}.`, { root: from });
         ev(many);
         f.known = 'inferred'; f.how = 'The caller recorded when it sent the request. Both processes are on one machine, so the two clocks agree to about 0.1 ms.';
-        f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
+        f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
         f.saving.text = `${ms(top.us)} for the caller, if that code leaves the loop.`;
         judge.set(f, { ex: from, roots: [...new Set([...x.num.values()].map(v => v[0]))] });
         f.next = `Move ${fns[0] ? rec.frames[fns[0].frame].name : 'that code'} off the loop, so that the server can take new requests.`;
@@ -332,7 +332,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           itself();
           ev(many);
           f.how = 'The recorder timed each run on the thread.';
-          f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
+          f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
           f.saving.text = `${ms(top.us)} on this request, with the loop to itself.`;
           f.next = fn ? `Make ${rec.frames[fn.frame].name} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
           break;
@@ -348,7 +348,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         itself();
         ev(many);
         f.how = s.est === 1 ? 'The runs on the thread are timed. The end of the answering process is recorded.' : s.est ? 'The runs on the thread are timed. When the I/O ended is an estimate.' : s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
-        f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...[...x.codes].map(code => ({ speed: { code }, k: Infinity }))];
+        f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
         f.saving.text = `${ms(top.us)} on this request, if that code leaves the loop.`;
         f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.` : `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
         break;

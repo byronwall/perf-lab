@@ -14,6 +14,10 @@ export type Change =
    *  node. `code`: the code of a node, also of a timer or I/O node. `root`: all code of a root. `fn` (a frame id): the share of each
    *  run that samples put in the function. `resource`: how long each hold lasts. */
   | { speed: { node?: Id; code?: Id; fn?: Id; root?: Id; resource?: Id }; k: number }
+  /** Move it off its thread: the code takes the time it took, for all that waits for it, but its thread is free for other runs.
+   *  This is "do it in a worker" or "use the asynchronous call". `root`: all code of a root. `code`: the code of a node. `fn`: the
+   *  share of each run that samples put in the function. */
+  | { away: { root?: Id; code?: Id; fn?: Id } }
   /** A resource of `graph(rec).resources` gets room for n. */
   | { capacity: Id; n: number }
   /** Timers or I/O of one root that ran one after the other start together. Nothing measures that they are independent. */
@@ -81,7 +85,7 @@ type Plan = {
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
 };
-type Mods = { f: Float64Array | null; wf: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
+type Mods = { f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
 type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id>; /** Holds that took a resource with no room, because no node waits for them. */ over: Set<Id> };
 
 function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
@@ -337,7 +341,8 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
         if (busy[id] > now) break;
         if (!queue[id].a.length) { idle[id] = 1; break; }
         const r = queue[id].pop(), f = F(r), s = now, t1 = s + P.dur[r] * f;
-        start[r] = s; end[r] = t1; busy[id] = t1 + P.tail[r]; push(t1 + P.tail[r], 3, id);
+        const free = (m.aw ? s + P.dur[r] * f * (1 - m.aw[r]) : t1) + P.tail[r];
+        start[r] = s; end[r] = t1; busy[id] = free; push(free, 3, id);
         for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; if (!m.free || !freed(d)) cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true, r); }
         for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true, r);
         if (useSoft) for (let i = P.softAt[r]; i < P.softAt[r + 1]; i++) cond(P.soft[i], t1, false, r);
@@ -390,7 +395,7 @@ const EPS = 1e-6;
 export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** How far the unchanged replay of a root is from its recorded time: in microseconds (more than 0: the replay is longer), and as a share of that time. NaN: no replay. */ gate(root: Id): { off: Us; share: number }; base(root: Id): number; starts(): Float64Array } {
   const g = graph(rec), { nodes, runs, roots } = rec;
   let P: Plan | undefined, base: Sim | undefined;
-  const none = (): Mods => ({ f: null, wf: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
+  const none = (): Mods => ({ f: null, wf: null, aw: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
   const init = () => { P ??= plan(g, ledgerOf); base ??= simulate(P, none(), true); return P; };
   const gate = (i: Id) => { init(); const was = roots[i].t1 - roots[i].t0, off = roots[i].t1 < 0 || Number.isNaN(base!.el[i]) ? NaN : base!.el[i] - was; return { off, share: Math.abs(off) / was }; };
   let shares: Map<Id, Float64Array> | undefined;
@@ -437,6 +442,15 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         inferred = true;
         const root = nodes[list[0]].root, a = nodes[list[0]].init, b = runs[first[first.length - 1]].t0;
         if (root >= 0 && roots[root].t1 >= 0 && ledgerOf(root).segs.some(s => (s.cause === 'lock' || s.cause === 'pool') && s.t1 > a && s.t0 < b)) pooled.add(root);
+        continue;
+      }
+      if ('away' in c) {
+        const { root, code, fn } = c.away, aw = m.aw ??= new Float64Array(M);
+        if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => aw[r] = 1); }
+        else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => aw[r] = 1); }
+        else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn); for (let r = 0; r < M; r++) if (sh[r] > aw[r]) aw[r] = sh[r]; } }
+        else invalid = 'Name a root, a node or a function.';
+        inferred = true;
         continue;
       }
       const { node, code, fn, root, resource } = c.speed, inv = 1 / c.k;
