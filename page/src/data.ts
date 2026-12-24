@@ -90,7 +90,7 @@ export function mainGroup(t: Totals): Group {
 export const ordered = (t: Totals): Cause[] => CAUSES.filter(c => t[c]).sort((x, y) => GROUPS.indexOf(GROUP_OF[x]) - GROUPS.indexOf(GROUP_OF[y]) || t[y]! - t[x]!);
 export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[c as Cause] = (into[c as Cause] ?? 0) + t[c as Cause]!; return into; };
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
-export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : t === 'code of no root' ? `code of no ${noun(1)}` : named(t); };
+export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : tidy(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
 export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
 /** The root that a segment blames, or -1. */
