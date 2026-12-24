@@ -62,7 +62,7 @@ export async function visit(v: Visit): Promise<void> {
     let taken: Taken | undefined;
     if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfLab.take()'); } catch { break; } } }
     for (const c of v.click) {
-      await until(c);
+      try { await until(c); } catch (e) { console.error(`perf-lab: ${(e as Error).message}. The recording ends here.`); break; }
       const [x, y] = await js(`(()=>{const e=${seen(c)};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
       const at = { x, y, button: 'left', clickCount: 1 };
       await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved', button: 'none' }); await sleep(60);

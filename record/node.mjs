@@ -95,13 +95,15 @@ function timed(owner, method, label) {
 }
 
 function hooks() {
-  const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/') };
+  const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/').replace(/[^/]+(\.(?:js|mjs|ts|tsx|jsx|css|map|svg|png|jpe?g|webp|gif|ico|woff2?|ttf))$/, '*$1') }; // files of one folder are one kind
   subscribe('http.server.request.start', ({ request: q, response: s }) => {
     if (writing) return;
     const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
+    // Nobody waits for the end of an event stream. It is usable when it opens.
+    const head = s.writeHead; s.writeHead = function (...a) { const out = head.apply(this, a); if (/^content-type: *text\/event-stream/im.test(s._header)) { roots[r].attrs.stream = 'open'; closeRoot(r, false); } return out; };
     s.once('finish', () => { roots[r].attrs.status = s.statusCode; closeRoot(r, s.statusCode >= 500); });
-    s.once('close', () => { if (!s.writableFinished) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
+    s.once('close', () => { if (!s.writableFinished && !roots[r].done) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
   });
   const calls = new WeakMap(), begin = (q, name) => calls.set(q, openSpan(name, { io: 'net' })), end = q => { const s = calls.get(q); if (s != null) { calls.delete(q); closeSpan(s); } };
   subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perf-lab-root', r); });
@@ -262,7 +264,10 @@ function build(end, last) {
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
       case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
       case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
-      case SPAN: S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs }; break;
+      case SPAN: S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
+        // Node makes the handles of a child just before it starts it.
+        if (spans[a].attrs.io === 'child') for (let k = nodes.length - 1; k >= 0 && nodes[k].creator === S[a].node; k--) if (nodes[k].io?.kind === 'child' && !nodes[k].io.detail) nodes[k].io.detail = spans[a].name;
+        break;
       case SPANEND: S[a].t1 = us(t); break;
       case ASK: H[a] = { resource: holds[a].resource, root: top()?.root ?? -1, request: us(t), grant: -1, release: -1, stack: parsed(holds[a].stack) }; break;
       case GRANT: H[a].grant = us(t); break;
