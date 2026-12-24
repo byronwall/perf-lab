@@ -64,7 +64,7 @@ export default function Findings() {
 export const openFinding = (f: Finding) => { const t0 = data.rec.roots[f.exemplar].t0; openRoot(f.exemplar, { f: f.id, s: f.at[1] > f.at[0] ? `s:${f.at[0] - t0}-${f.at[1] - t0}` : undefined }); };
 
 /** How much longer a fixed piece of work took on average than when the machine was quiet. */
-const slowness = () => { const p = (data.rec.meta.pace ?? []).map(x => x[1]).sort((x, y) => x - y); return p.length ? p.reduce((s, x) => s + x, 0) / p.length / p[Math.floor(p.length / 10)] : 0; };
+export const slowness = () => { const p = (data.rec.meta.pace ?? []).map(x => x[1]).sort((x, y) => x - y); return p.length ? p.reduce((s, x) => s + x, 0) / p.length / p[Math.floor(p.length / 10)] : 0; };
 
 function FindingRow(p: { r: Row | { f: Finding; ids: Id[]; cost: number }; top: number }) {
   const f = () => p.r.f, place = createMemo(() => placeIn(p.r.f)), whole = () => p.r.ids.length === f().roots.length;

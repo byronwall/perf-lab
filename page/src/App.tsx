@@ -2,18 +2,19 @@ import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import { count, data, many, ms, noun, S } from './data.ts';
 import { flipTheme, theme } from './look.ts';
 import { go, view, VIEWS, type View } from './state.ts';
-import { Cross, FloatLayer } from './ui.tsx';
+import { Cross, FloatLayer, hideTip, Seg, tip } from './ui.tsx';
 import { Overview } from './overview.tsx';
 import { Inspector } from './inspector.tsx';
 import { events } from './events.ts';
 import { Marks } from './picture.tsx';
-import Findings from './views/Findings.tsx';
+import Findings, { slowness } from './views/Findings.tsx';
 import Request from './views/Request.tsx';
 import Threads, { usedThreads } from './views/Threads.tsx';
 import Who, { listed } from './views/Who.tsx';
 import Slow, { comparable } from './views/Slow.tsx';
 import WhatIf, { fixes } from './views/WhatIf.tsx';
 import Code from './views/Code.tsx';
+import Compare, { isBefore, switchTo } from './views/Compare.tsx';
 
 export default function App() {
   const { meta } = data.rec, one = noun(1);
@@ -25,7 +26,7 @@ export default function App() {
     who: { text: 'Who delays whom', n: () => listed().length, most: events().length },
     slow: { text: 'Slow against normal', n: () => comparable().length },
     whatif: { text: 'What if', n: () => fixes().length, most: data.findings.length },
-    code: { text: 'Code', n: () => undefined },
+    code: { text: 'Code', n: () => undefined }, compare: { text: 'What changed', n: () => undefined },
   };
   const sc = S.scope;
   const digits = createMemo(() => count(data.rec.roots.length).length);
@@ -35,7 +36,9 @@ export default function App() {
       <strong class="title">{meta.title}</strong>
       <Show when={meta.command && meta.command !== meta.title}><span class="mono sub cut">{meta.command}</span></Show>
       <span class="sub">{many(data.rec.roots.length, noun(1))} in {ms(meta.end)}<Show when={meta.date}> · {new Date(meta.date).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}</Show><Show when={meta.machine}> · {meta.machine}</Show></span>
+      <Show when={slowness() > 1.25}><span class="flag" onPointerMove={e => tip(e, () => <>A fixed piece of work took {slowness().toFixed(2)} times as long as on the quiet machine. Shares hold, but times are too long.</>, 280)} onPointerLeave={hideTip}>Machine busy: {slowness().toFixed(1)}×</span></Show>
       <span class="grow" />
+      <Show when={data.compare}><Seg of={[['before', 'Before'], ['after', 'After']]} on={isBefore() ? 'before' : 'after'} pick={w => switchTo(w as 'before' | 'after')} /></Show>
       <Show when={!sc().all || sc().range || sc().kind !== undefined} fallback={<span class="sub">No filter</span>}>
         <span class="sub">Showing <b class="num" style={{ 'min-width': `${digits()}ch`, display: 'inline-block', 'text-align': 'right' }}>{count(sc().ids.length)}</b> of {count(data.rec.roots.length)}</span>
         <Show when={sc().kind !== undefined}><button class="chip" onClick={() => go({ k: undefined })}><span class="cut">{sc().kind}</span><Cross /></button></Show>
@@ -44,11 +47,11 @@ export default function App() {
       <button class="icon" aria-label={theme() === 'dark' ? 'Use light colors' : 'Use dark colors'} onClick={flipTheme}><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" /></svg></button>
     </header>
     <Overview />
-    <nav class="tabs" role="tablist"><For each={VIEWS}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num" style={{ 'min-width': `${count(tabs[v].most ?? 0).length}ch` }}>{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
+    <nav class="tabs" role="tablist"><For each={VIEWS.filter(v => v !== 'compare' || data.compare)}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num" style={{ 'min-width': `${count(tabs[v].most ?? 0).length}ch` }}>{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
     <main class="body"><div class="main" classList={{ [`v-${view()}`]: true }}>
       <Switch>
         <Match when={view() === 'findings'}><Findings /></Match><Match when={view() === 'request'}><Request /></Match><Match when={view() === 'threads'}><Threads /></Match>
-        <Match when={view() === 'who'}><Who /></Match><Match when={view() === 'slow'}><Slow /></Match><Match when={view() === 'whatif'}><WhatIf /></Match><Match when={view() === 'code'}><Code /></Match>
+        <Match when={view() === 'who'}><Who /></Match><Match when={view() === 'slow'}><Slow /></Match><Match when={view() === 'whatif'}><WhatIf /></Match><Match when={view() === 'code'}><Code /></Match><Match when={view() === 'compare' && data.compare}><Compare /></Match>
       </Switch></div><Inspector /></main>
     <FloatLayer /><Marks />
   </div>;

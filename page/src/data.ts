@@ -14,7 +14,7 @@ export let main: Uint8Array;
 let worker: Worker | undefined;
 
 export function start(d: PageData, bytes: Uint8Array<ArrayBuffer>) {
-  data = d; for (const f of d.findings) { const c = f.change?.[0]; if (c && 'speed' in c && 'fn' in c.speed) f.title = f.title.replace(/\(anonymous\)(?! \()/, fnName(c.speed.fn!)); f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
+  data = d; const c = d.compare?.result; for (const f of [...d.findings, ...(c ? [...c.gone, ...c.fresh, ...c.still.flat()] : [])]) { const c = f.change?.[0]; if (c && 'speed' in c && 'fn' in c.speed) f.title = f.title.replace(/\(anonymous\)(?! \()/, fnName(c.speed.fn!)); f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
   a = analyze(d.rec);
   main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(mainGroup(L.totals)));
   S = makeScope();

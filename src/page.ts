@@ -2,7 +2,8 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { analyze, site, type Analysis, type Change } from './engine/index.ts';
+import { analyze, site, type Analysis, type Change, type Finding } from './engine/index.ts';
+import { compare } from './compare.ts';
 import { load } from './load.ts';
 import type { PageData, Source } from '../page/src/shape.ts';
 import { LISTS, pack } from '../page/src/pack.ts';
@@ -79,13 +80,20 @@ function order(a: Analysis): PageData['order'] {
   return out;
 }
 
-/** Writes `page.html` into the folder of a recording and returns its path. */
-export function writePage(dir: string, a: Analysis = analyze(load(dir))): string {
+/** Writes `page.html` into the folder of a recording and returns its path. `before`: a folder to compare it with; the page then holds both. */
+export function writePage(dir: string, a: Analysis = analyze(load(dir)), before?: string): string {
   if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
-  const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
-  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a), story: a.headline(), pairs: a.pairs(), order: order(a) } satisfies Record<keyof PageData, unknown>;
-  // JSON has no Infinity. A change with k = Infinity removes the thing.
-  const json = JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v), out = join(dir, 'page.html');
-  writeFileSync(out, readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => gzipSync(json).toString('base64')));
+  const b = before === undefined ? undefined : analyze(load(before)), all = b && compare(b, a), word = (f: Finding, m: Record<number, string>) => { const c = f.change?.[0], n = c && 'speed' in c && c.speed.fn !== undefined ? m[c.speed.fn] : undefined; return n ? f.title.replace(/\(anonymous\)(?! \()/, n) : f.title; }, was = b ? names(b) : {}, is = b ? names(a) : {}, slim = (f: Finding, m: Record<number, string>): Finding => ({ ...f, title: word(f, m), change: undefined, evidence: [], roots: [], cost: [{ root: -1, us: f.cost.reduce((s, c) => s + c.us, 0) }] });
+  const both: PageData['compare'] = all && { result: { ...all, gone: all.gone.map(f => slim(f, was)), fresh: all.fresh.map(f => slim(f, is)), still: all.still.map(([x, y]) => [slim(x, was), slim(y, is)]) }, before: about(b!, before!), after: about(a, dir) };
+  const out = join(dir, 'page.html'), page = readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => payload(a, dir, both));
+  writeFileSync(out, b ? page.replace('<script id="recording"', () => `<script id="before" type="text/plain">${payload(b, before!, both)}</script>\n<script id="recording"`) : page);
   return out;
+}
+const about = (a: Analysis, dir: string) => `${a.rec.meta.title}, ${a.rec.meta.date ? new Date(a.rec.meta.date).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' }) : 'no date'} (${dir})`;
+/** A recording and all that the page needs beside it, packed. */
+function payload(a: Analysis, dir: string, compare: PageData['compare']): string {
+  const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
+  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a), story: a.headline(), pairs: a.pairs(), order: order(a), compare } satisfies Record<keyof PageData, unknown>;
+  // JSON has no Infinity. A change with k = Infinity removes the thing.
+  return gzipSync(JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v)).toString('base64');
 }

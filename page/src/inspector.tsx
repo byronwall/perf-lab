@@ -13,6 +13,7 @@ import { EventInfo, PairInfo, ResourceInfo, WhoStart } from './views/Who.tsx';
 import { CauseInfo, SlowStart } from './views/Slow.tsx';
 import { first, WhatIfInfo } from './views/WhatIf.tsx';
 import { RangeInfo } from './views/Threads.tsx';
+import { CompareInfo } from './views/Compare.tsx';
 import { eventOf } from './events.ts';
 import { darkFrom } from './overview.tsx';
 import type { Id } from '../../src/recording.ts';
@@ -31,6 +32,7 @@ export function Inspector() {
       <Match when={view() === 'slow'}><SlowStart /></Match>
       <Match when={view() === 'whatif'}><WhatIfInfo /></Match>
       <Match when={view() === 'code'}><FrameInfo f={-1} /></Match>
+      <Match when={view() === 'compare' && data.compare}><CompareInfo /></Match>
       <Match when={true}><Nothing /></Match>
     </Switch>}>
       <Match when={is('s') && view() === 'request' && S.root() >= 0}><BlockInfo i={S.root()} /></Match>

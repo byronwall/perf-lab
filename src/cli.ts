@@ -23,13 +23,14 @@ const HELP = `perf-lab: says what every request, click or command waited for, an
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perf-lab explain DIR [--all] [--json]   Prints the findings of a recording again.
   perf-lab page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
+      --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perf-lab root DIR N                     Prints where the time of request N went, step by step.
   perf-lab compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, the findings that are gone or new.
 `;
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b } }); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
@@ -65,7 +66,7 @@ try {
     await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
     report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
-  else if (verb === 'page' && pos[0]) { const file = writePage(pos[0]); say(file); if (o.open) openFile(file); }
+  else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
   else { say(HELP); process.exitCode = 2; }
