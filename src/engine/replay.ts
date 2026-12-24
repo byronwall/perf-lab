@@ -82,6 +82,8 @@ type Plan = {
   r0: Int32Array; r0Off: Float64Array; r0Lead: Float64Array; r1: Int32Array; r1Off: Float64Array; r1Tail: Float64Array;
   /** A wait node whose call a recorded root of another process answered: those roots. To speed up the wait is to speed up them. */
   answered: Map<Id, Id[]>;
+  /** For each root: the recorded roots that it waited for, with the time of each wait. */
+  inside: Map<Id, [Id, Us][]>;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
   /** For each root: the races that the recording shows, as [run of a loser, run of the winner]. Reactions made side by side in one
@@ -109,7 +111,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -122,18 +124,19 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   }
   // A call that a recorded root of another process answered. The run that took the answer follows the end of that root, and that
   // root's first code follows the call. So a change in one process moves the other, also over a socket that many requests share.
-  const calls: { kid: Id; run: Id; callRun: Id; at: Us }[] = [], ansAt = new Map<Id, Us>(), arrAt = new Map<Id, Us>();
+  const calls: { kid: Id; run: Id; callRun: Id; at: Us; root: Id }[] = [], ansAt = new Map<Id, Us>(), arrAt = new Map<Id, Us>();
   for (const i of g.kids.keys()) {
     if (roots[i].t1 < 0) continue;
     const segs = ledgerOf(i).segs;
     for (let k = 0; k < segs.length; k++) {
       const s = segs[k], K = s.inside === undefined ? undefined : roots[s.inside];
       if (!K || K.t1 < 0) continue;
+      { const l = P.inside.get(i) ?? P.inside.set(i, []).get(i)!, x = l.find(y => y[0] === s.inside); if (x) x[1] += s.t1 - s.t0; else l.push([s.inside!, s.t1 - s.t0]); }
       let e = k + 1;
       while (e < segs.length && segs[e].node === s.node && !(segs[e].cause === 'run' && !segs[e].via)) e++;
       const run = e < segs.length && segs[e].node === s.node ? runHolding(g, s.node, segs[e].t1) : -1, callRun = runOfRoot(g, i, s.t0);
       if (run < 0 || callRun < 0 || ansAt.has(run)) continue;
-      calls.push({ kid: s.inside!, run, callRun, at: s.t0 }); ansAt.set(run, Math.min(K.t1, runs[run].t0));
+      calls.push({ kid: s.inside!, run, callRun, at: s.t0, root: i }); ansAt.set(run, Math.min(K.t1, runs[run].t0));
       // The call was at the server when it was sent. The run that first saw it there was ready then, if the loop's turns allow.
       const kf = K.first, kr = kf >= 0 ? firstRun(g, kf) : -1, cr = kf >= 0 ? runHolding(g, nodes[kf].creator, nodes[kf].init) : -1, seen = cr >= 0 && kr >= 0 && runs[cr].thread === runs[kr].thread ? cr : kr;
       if (seen >= 0 && runs[seen].t0 >= s.t0 && !ansAt.has(seen) && !arrAt.has(seen) && runs[seen].thread !== runs[callRun].thread) arrAt.set(seen, s.t0);
@@ -199,22 +202,29 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   });
   const outside = (r: Id) => P.pred[r] < 0 && P.runHold[r] < 0;
   for (const c of calls) {
-    const K = roots[c.kid], T = runs[c.run].t0;
+    const K = roots[c.kid];
     // The answer: after the end of the root that made it, then the way back. A root that ended after its answer was read (it had more
     // to do, or it closed later): the answer came from its last run before that.
-    let e = P.r1[c.kid], eOff = P.r1Off[c.kid], eTail = P.r1Tail[c.kid], sentAt = K.t1;
-    if (K.t1 > T) {
-      e = -1;
-      for (let i = g.rnAt[c.kid]; i < g.rnAt[c.kid + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = g.nr[j]; if (runs[r].t0 <= T && (e < 0 || runs[r].t0 > runs[e].t0)) e = r; }
-      if (e >= 0) { eOff = Math.min(runs[e].t1, T) - runs[e].t0; eTail = 0; sentAt = runs[e].t0 + eOff; }
-    }
     // A run that already follows a run of its own process (a new socket follows the code that opened it) waited for the answer all
     // the same. It keeps the old link as its second one, if that place is free: the answer does not come before the call.
-    if (e >= 0 && P.runHold[c.run] < 0 && runs[e].t0 < runs[c.run].t0) {
-      const old = P.pred[c.run];
-      if (old >= 0 && P.pred2[c.run] < 0 && old !== e) { P.pred2[c.run] = old; P.off2[c.run] = P.off[c.run]; }
-      P.pred[c.run] = e; P.off[c.run] = eOff; P.wait[c.run] = Math.max(0, P.hi[c.run] - sentAt) + eTail;
-    }
+    const link = (run: Id) => {
+      const T = runs[run].t0;
+      let e = P.r1[c.kid], eOff = P.r1Off[c.kid], eTail = P.r1Tail[c.kid], sentAt = K.t1;
+      if (K.t1 > T) {
+        e = -1;
+        for (let i = g.rnAt[c.kid]; i < g.rnAt[c.kid + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = g.nr[j]; if (runs[r].t0 <= T && (e < 0 || runs[r].t0 > runs[e].t0)) e = r; }
+        if (e >= 0) { eOff = Math.min(runs[e].t1, T) - runs[e].t0; eTail = 0; sentAt = runs[e].t0 + eOff; }
+      }
+      if (e < 0 || P.runHold[run] >= 0 || runs[e].t0 >= T) return;
+      const old = P.pred[run];
+      if (old >= 0 && P.pred2[run] < 0 && old !== e) { P.pred2[run] = old; P.off2[run] = P.off[run]; }
+      P.pred[run] = e; P.off[run] = eOff; P.wait[run] = Math.max(0, P.hi[run] - sentAt) + eTail;
+    };
+    link(c.run);
+    // An answer that came in parts (the head, then the body; a stream): each later run of the same socket in this request, from
+    // outside, took a part that the answering root had sent by then.
+    const n = runs[c.run].node;
+    for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) { const r = g.nr[j]; if (runs[r].t0 > runs[c.run].t0 && runs[r].t0 <= roots[c.root].t1 && !ansAt.has(r) && outside(r)) link(r); }
     // The call: the first run of the answering root, or the run from outside that led to it (data came in on its socket).
     let a = K.first >= 0 ? firstRun(g, K.first) : -1;
     for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
@@ -530,6 +540,12 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
       for (const [lost, won] of P.races.get(i) ?? []) if (A.start[lost] < A.start[won] - EPS) return out('invalid', 'Two pieces of work were in a race. The one that lost now ends first, so the code takes another branch.');
+      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) for (const [k, us] of P.inside.get(i) ?? []) {
+        // It waited for a request that changes, and the replay moved nothing here: the link from that answer to this code is not
+        // known. Say what is sure: between no change and all of that change.
+        const d = base!.el[k] - A.el[k];
+        if (Math.abs(d) > EPS) return out('bound', 'A request that this one waited for changes. The recording does not show which of its code this request waited for.', d < 0 ? was - d : was, d < 0 ? was : Math.max(0, was - Math.min(d, us)));
+      }
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
       if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');
       // A wait that is a small part of the root: the answer stands, as a bound.

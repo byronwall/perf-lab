@@ -226,11 +226,21 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   }
   joins.reverse();
   // A call that another recorded process answered: the root that this root began, which lies in the wait.
-  if (kids) for (const s of segs) {
-    if (s.via || (s.cause !== 'net' && s.cause !== 'child' && s.cause !== 'io')) continue;
-    let best = -1, most = 0;
-    for (const k of kids) { const K = rec.roots[k], o = K.t1 < 0 ? 0 : Math.min(K.t1, s.t1) - Math.max(K.t0, s.t0); if (o > most && o >= 0.8 * (K.t1 - K.t0)) { best = k; most = o; } }
-    if (best >= 0) s.inside = best;
+  // An answer can come in parts (the head, then the body; a stream): then the root lies in several waits of one node, and the code
+  // that read each part runs between them. So: at least 80% of the root between the first and the last of those waits, and at
+  // least half of it in the waits themselves.
+  if (kids) {
+    const by = new Map<Id, Seg[]>();
+    for (const s of segs) if (!s.via && (s.cause === 'net' || s.cause === 'child' || s.cause === 'io')) { const l = by.get(s.node); if (l) l.push(s); else by.set(s.node, [s]); }
+    const most = new Map<Seg, Us>();
+    for (const ws of by.values()) for (const k of kids) {
+      const K = rec.roots[k];
+      if (K.t1 < 0) continue;
+      const o = ws.map(s => Math.max(0, Math.min(K.t1, s.t1) - Math.max(K.t0, s.t0))), hit = ws.filter((_, n) => o[n] > 0);
+      if (!hit.length) continue;
+      const hull = Math.min(K.t1, hit[hit.length - 1].t1) - Math.max(K.t0, hit[0].t0), sum = o.reduce((x, y) => x + y, 0);
+      if (hull >= 0.8 * (K.t1 - K.t0) && (hit.length === 1 || sum >= 0.5 * (K.t1 - K.t0))) ws.forEach((s, n) => { if (o[n] > (most.get(s) ?? 0)) { most.set(s, o[n]); s.inside = k; } });
+    }
   }
   const off: Off[] = [];
   for (let i = g.rnAt[rootId]; i < g.rnAt[rootId + 1]; i++) {
