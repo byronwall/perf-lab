@@ -49,12 +49,13 @@ function nameless(text: string[], line: number): string {
     if (kept) return kept[1]; if (given) return `callback of ${given[1]}${given[2] ? `(${given[2]})` : ''}`;
     break;
   }
+  if (line === 1) return 'top level';
   const own = (text[line - 1] ?? '').trim(); return own.length > 44 ? `${own.slice(0, 43)}…` : own;
 }
 function names({ rec }: Analysis): Record<number, string> {
   const files = new Map<string, string[]>(), out: Record<number, string> = {};
   rec.frames.forEach((f, i) => {
-    if (f.kind !== 'own' || !/^\(?anonymous\)?$|^$|^<.*>$/.test(f.name) || !isAbsolute(f.file) || f.line < 1) return;
+    if (f.kind !== 'own' || !/^$|(^|\.)[(<]?(anonymous|module|lambda)[)>]?$/.test(f.name) || !isAbsolute(f.file) || f.line < 1) return;
     let t = files.get(f.file); if (!t) { t = []; try { if (statSync(f.file).mtimeMs <= Date.parse(rec.meta.date) + 1000) t = readFileSync(f.file, 'utf8').split('\n'); } catch {} files.set(f.file, t); }
     const name = nameless(t, f.line); if (name) out[i] = name;
   });

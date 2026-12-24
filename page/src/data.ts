@@ -57,14 +57,14 @@ export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) &&
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
 export const fileOf = (f: Frame) => f.file.split('/').pop() ?? '';
 /** What to call a function. One with no name is called by what it is given to. */
-export const fnName = (f: Id): string => { const n = data.names[f] ?? data.rec.frames[f]?.name ?? ''; return n === '(anonymous)' || !n && data.rec.frames[f] ? `code in ${fileOf(data.rec.frames[f]) || 'the runtime'}` : n; };
+export const fnName = (f: Id): string => { const n = data.names[f] ?? data.rec.frames[f]?.name ?? ''; return /(^|\.)[(<]anonymous[)>]$/.test(n) || !n && data.rec.frames[f] ? `code in ${fileOf(data.rec.frames[f]) || 'the runtime'}` : n; };
 export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : x.file && x.line > 0 ? `${fnName(f)} (${fileOf(x)}:${x.line})` : fnName(f); };
 let places: Map<string, string> | undefined;
 /** The engine's words with each "(anonymous) (file:line)" named. */
 export function named(t: string): string {
-  if (!t.includes('(anonymous)')) return t;
+  if (!t.includes('anonymous')) return t;
   if (!places) { places = new Map(); for (const i in data.names) { const x = data.rec.frames[i]; places.set(`${fileOf(x)}:${x.line}`, data.names[i]); } }
-  return t.replace(/\(anonymous\)((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all);
+  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all);
 }
 export const linesAt = (f: Frame, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
@@ -90,7 +90,7 @@ export function mainGroup(t: Totals): Group {
 export const ordered = (t: Totals): Cause[] => CAUSES.filter(c => t[c]).sort((x, y) => GROUPS.indexOf(GROUP_OF[x]) - GROUPS.indexOf(GROUP_OF[y]) || t[y]! - t[x]!);
 export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[c as Cause] = (into[c as Cause] ?? 0) + t[c as Cause]!; return into; };
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
-export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : named(t); };
+export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : t === 'code of no root' ? `code of no ${noun(1)}` : named(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
 export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
 /** The root that a segment blames, or -1. */

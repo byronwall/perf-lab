@@ -1,36 +1,46 @@
 /** The model of the Request view: the ledger as blocks that can be read, and the async steps as a tree of the user's own functions. */
-import { CAUSE_TEXT, stackOf, steps as lines, type Cause, type Ledger, type Seg } from '../../src/engine/index.ts';
+import { blind, darkFrom } from './overview.tsx';
+import { CAUSE_TEXT, ready, stackOf, steps as lines, type Cause, type Deep, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
 import { a, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, type Totals } from './data.ts';
 import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
-export type Block = { t0: number; t1: number; cause: Cause; totals: Totals; /** The root it blames most, or -1. */ root: Id; /** How many roots it blames. */ roots: number; /** Its largest segment of that cause. */ seg: Seg };
+export type Block = { t0: number; t1: number; cause: Cause; totals: Totals; /** The root it blames most, or -1. */ root: Id; /** How many roots it blames. */ roots: number; /** Its largest segment of that cause. */ seg: Seg; /** The request in which the time passed: this one, or one that it asked. */ at: Id; /** How much of it is an estimate. */ est: number };
 /** The ledger as blocks. What is shorter than `min` joins the block before it. */
 export function blocks(L: Ledger, min: number): Block[] {
   const out: Block[] = [];
   for (const x of lines(L, min / (L.t1 - L.t0 || 1))) {
     const by = new Map<Id, number>(); let seg = x.segs[0], best = -1;
     for (const s of x.segs) { if (s.cause !== x.cause) continue; if (s.node === x.node && s.t1 - s.t0 > best) { best = s.t1 - s.t0; seg = s; } const b = blamed(s); if (b >= 0) by.set(b, (by.get(b) ?? 0) + s.t1 - s.t0); }
-    let root = -1; for (const [r, us] of by) if (root < 0 || us > by.get(root)!) root = r;
+    let root = -1, est = 0; for (const s of x.segs) if (guess(s)) est += s.t1 - s.t0;
+    const at = (seg as Deep).in?.at(-1) ?? L.root; for (const [r, us] of by) if (root < 0 || us > by.get(root)!) root = r;
     // One wait after another for the same root, such as the turns of one holder of a pool, is one block.
     const l = out[out.length - 1];
-    if (l && l.cause === x.cause && root >= 0 && l.root === root && l.roots === 1 && by.size === 1) { l.t1 = x.t1; addTotals(l.totals, x.totals); if (seg.t1 - seg.t0 > l.seg.t1 - l.seg.t0) l.seg = seg; }
-    else out.push({ t0: x.t0, t1: x.t1, cause: x.cause, totals: { ...x.totals }, root, roots: by.size, seg });
+    if (l && l.cause === x.cause && root >= 0 && l.root === root && l.roots === 1 && by.size === 1 && l.at === at) { l.t1 = x.t1; l.est += est; addTotals(l.totals, x.totals); if (seg.t1 - seg.t0 > l.seg.t1 - l.seg.t0) l.seg = seg; }
+    else out.push({ t0: x.t0, t1: x.t1, cause: x.cause, totals: { ...x.totals }, root, roots: by.size, seg, at, est });
   }
   return out;
 }
 
-export type Piece = { t0: number; t1: number; cause: Cause };
+/** The time is an estimate: the answer of an I/O had no recorded time. */
+export const guess = (s: Seg) => (s.est ?? 0) > 1;
+/** The ledger with each call that another recorded process answered opened: each instant is at the deepest request that explains it. */
+const opened = new Map<Id, Ledger>();
+export const whole = (i: Id): Ledger => { let L = opened.get(i); if (!L) { const g = darkFrom(i), segs = g !== undefined && blind(i) ? a.deep(i).flatMap((s): Deep[] => s.t1 <= g ? [s] : [...(s.t0 < g ? [{ ...s, t1: g }] : []), { ...s, t0: Math.max(s.t0, g), cause: 'unknown', by: { root: -1, resource: -1, node: -1, stack: -1 }, via: undefined, est: undefined, stall: 0, known: 'none' }]) : a.deep(i), totals: Totals = {}; for (const s of segs) totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0; opened.set(i, L = { ...a.ledger(i), segs, totals }); if (opened.size > 60) opened.delete(opened.keys().next().value!); } return L; };
+
+export type Piece = { t0: number; t1: number; cause: Cause; est: boolean };
 export type Row = {
   key: string; depth: number; kind: 'root' | 'fn' | 'wait' | 'child' | 'span';
   label: string; sub: string; place: Id; cause?: Cause;
   /** When the step was open, when its code ran, and its parts of the critical path. */
   open: [number, number][]; runs: [number, number][]; path: Piece[]; onUs: number;
+  /** Between the answer and the code that waited for it: ready, but not running. */
+  late: Piece[];
   t0: number; t1: number; times: number;
   /** For a wait that the path did not need: how much later it could end. */
-  slack: number;
-  child?: Id; node: Id;
+  slack: number; /** The row that shows it as well. */ joined?: Row;
+  child?: Id; /** Its steps are in the rows below. */ open_?: boolean; node: Id;
 };
 type Fn = { key: string; name: string; place: Id; kids: Map<string, Fn>; nodes: Id[]; waits: Row[]; depth: number; row?: Row };
 
@@ -39,13 +49,19 @@ const union = (list: [number, number][], gap: number): [number, number][] => {
   for (const [x, y] of list.sort((p, q) => p[0] - q[0])) { const l = out[out.length - 1]; if (l && x <= l[1] + gap) l[1] = Math.max(l[1], y); else out.push([x, y]); }
   return out;
 };
-const pushPiece = (row: Row, s: { t0: number; t1: number; cause: Cause }) => { const l = row.path[row.path.length - 1]; row.onUs += s.t1 - s.t0; if (l && l.cause === s.cause && s.t0 - l.t1 < 1) l.t1 = s.t1; else row.path.push({ t0: s.t0, t1: s.t1, cause: s.cause }); };
+const pushPiece = (row: Row, s: Seg) => { const l = row.path[row.path.length - 1], est = guess(s); row.onUs += s.t1 - s.t0; if (l && l.cause === s.cause && l.est === est && s.t0 - l.t1 < 1) l.t1 = s.t1; else row.path.push({ t0: s.t0, t1: s.t1, cause: s.cause, est }); };
+/** When a step began, when what it waited for was there (between `lo` and `hi`), and when its code ran. */
+export function moments(n: Id): { start: number; lo: number; hi: number; ran: number; est: boolean } | undefined {
+  const g = a.graph, x = g.nrAt[n]; if (n < 0 || x >= g.nrAt[n + 1]) return undefined;
+  const r = g.nr[x], [lo, hi] = ready(g, n, r); return { start: data.rec.nodes[n].init, lo, hi, ran: data.rec.runs[r].t0, est: g.ioHow[n] > 1 };
+}
 
 export type Steps = { rows: Row[]; hidden: number; /** The row of a segment. */ rowOf: (s: Seg) => Row };
 
-/** The steps of one root. Steps under `least` (a share of the elapsed time) are left out, and counted. */
-export function steps(L: Ledger, least = 0.006): Steps {
-  const { rec, graph: g } = a, i = L.root, E = L.t1 - L.t0 || 1, end = L.t1;
+/** The steps of one root, with its part of the path: `segs`. Steps under a share of `E` are left out, and counted. A request that another
+ *  recorded process answered, and that the path went through, has its own steps under the call. */
+function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, deeper: Map<Id, Steps>): Steps {
+  const { rec, graph: g } = a, i = L.root, end = L.t1, least = 0.006;
   const top: Fn = { key: '', name: rec.roots[i].name, place: -1, kids: new Map(), nodes: [], waits: [], depth: 0 };
   const seen = new Map<string, Fn>(), known = new Map<Id, Fn>(), slack = new Map(L.off.map(o => [o.node, o.slack]));
   const fnOf = (n: Id): Fn => {
@@ -87,16 +103,17 @@ export function steps(L: Ledger, least = 0.006): Steps {
     const run: [number, number][] = first ? [[first.t0, Math.min(first.t1, end)]] : [];
     // The same wait again, later: one row. At the same time: a row of its own.
     const twin = fn.waits.find(w => w.cause === cause && w.label === label && w.t1 <= nd.init + 1);
-    if (twin) { twin.open.push([nd.init, t1]); twin.runs.push(...run); twin.t1 = t1; twin.times++; waitRow.set(n, twin); continue; }
-    const row: Row = { key: `${fn.key}~${n}`, depth: 0, kind: 'wait', label, sub: CAUSE_TEXT[cause], place: placeOf(nd.stack), cause, open: [[nd.init, t1]], runs: run, path: [], onUs: 0, t0: nd.init, t1, times: 1, slack: s, node: n };
-    fn.waits.push(row); waitRow.set(n, row);
+    const m = first ? moments(n) : undefined, late: Piece[] = m && m.ran - m.hi > E * 0.002 ? [{ t0: m.hi, t1: Math.min(m.ran, end), cause: 'queued', est: m.est || m.hi - m.lo > (m.ran - m.hi) * 0.5 }] : [];
+    if (twin) { twin.late.push(...late); twin.open.push([nd.init, t1]); twin.runs.push(...run); twin.t1 = t1; twin.times++; waitRow.set(n, twin); continue; }
+    const row: Row = { key: `${fn.key}~${n}`, depth: 0, kind: 'wait', label, sub: CAUSE_TEXT[cause], place: placeOf(nd.stack), cause, open: [[nd.init, t1]], runs: run, late: [], path: [], onUs: 0, t0: nd.init, t1, times: 1, slack: s, node: n };
+    row.late = late; fn.waits.push(row); waitRow.set(n, row);
   }
   /** The deepest function that waited all through [t0, t1]. */
   const cover = (t0: number, t1: number): Fn | undefined => { let b: typeof holdsOn[number] | undefined; for (const h of holdsOn) if (h.t0 <= t0 + 1 && h.t1 >= t1 - 1 && (!b || h.deep > b.deep || (h.deep === b.deep && h.t0 > b.t0))) b = h; return b?.fn; };
   const under = (f: Fn, up: Fn) => f.key.startsWith(up.key);
 
   // Rows for the functions, before the path is laid on them.
-  const mk = (f: Fn): Row => f.row ??= { key: f.key || 'root', depth: 0, kind: f === top ? 'root' : 'fn', label: f.name, sub: f.place >= 0 ? `${fileOf(rec.frames[f.place])}:${rec.frames[f.place].line}` : '', place: f.place, open: [], runs: [], path: [], onUs: 0, t0: Infinity, t1: -Infinity, times: 1, slack: 0, node: -1 };
+  const mk = (f: Fn): Row => f.row ??= { key: f.key || 'root', depth: 0, kind: f === top ? 'root' : 'fn', label: f.name, sub: f.place >= 0 ? `${fileOf(rec.frames[f.place])}:${rec.frames[f.place].line}` : '', place: f.place, open: [], runs: [], late: [], path: [], onUs: 0, t0: Infinity, t1: -Infinity, times: 1, slack: 0, node: -1 };
   const segFn = (s: Seg): Row => {
     const mine = s.node >= 0 && rec.nodes[s.node].root === i;
     if (mine && waitRow.has(s.node) && (GROUP_OF[s.cause] !== 'work')) return waitRow.get(s.node)!;
@@ -105,20 +122,22 @@ export function steps(L: Ledger, least = 0.006): Steps {
     if (bare && s.t1 - s.t0 >= E * 0.002) { const c = cover(s.t0, s.t1); if (c && under(c, f)) f = c; }
     return mk(f);
   };
-  for (const s of L.segs) pushPiece(segFn(s), s);
+  for (const s of segs) pushPiece(segFn(s), s);
 
+  const rows: Row[] = []; let hidden = 0;
   // Spans of the SDK, and roots that this one caused in another process.
   const extra = (row: Row) => { const f = cover(row.t0, row.t1) ?? (row.node >= 0 && rec.nodes[row.node].root === i ? fnOf(row.node) : top); f.waits.push(row); };
   for (const s of rec.spans) {
     if (s.root !== i || s.attrs.io !== undefined || s.t1 - s.t0 < E * 0.01) continue;
     const f = s.node >= 0 && rec.nodes[s.node].root === i ? fnOf(s.node) : top;
-    f.waits.push({ key: `span${s.t0}`, depth: 0, kind: 'span', label: s.name, sub: 'span', place: -1, open: [], runs: [[s.t0, Math.min(s.t1, end)]], path: [], onUs: 0, t0: s.t0, t1: Math.min(s.t1, end), times: 1, slack: 0, node: s.node });
+    f.waits.push({ key: `span${s.t0}`, depth: 0, kind: 'span', label: s.name, sub: 'span', place: -1, open: [], runs: [[s.t0, Math.min(s.t1, end)]], late: [], path: [], onUs: 0, t0: s.t0, t1: Math.min(s.t1, end), times: 1, slack: 0, node: s.node });
   }
-  rec.roots.forEach((r, c) => { if (r.parent === i) { const t1 = Math.min(r.t1 < 0 ? rec.meta.end : r.t1, end); extra({ key: `child${c}`, depth: 0, kind: 'child', label: r.name, sub: `#${c}`, place: -1, open: [], runs: [], path: [], onUs: 0, t0: r.t0, t1, times: 1, slack: 0, child: c, node: -1 }); } });
+  rec.roots.forEach((r, c) => { if (r.parent === i) { const t1 = Math.min(r.t1 < 0 ? rec.meta.end : r.t1, end); if (r.t0 > end) return;
+    const mine = all.filter(s => s.in.at(-1) === c), sub = all.some(s => s.in.includes(c)) && !deeper.has(c) ? steps(a.ledger(c), mine, all, E, 14, deeper) : undefined; if (sub) deeper.set(c, sub);
+    const row: Row = { key: `child${c}`, depth: 0, kind: 'child', label: r.name, sub: `#${c}`, place: -1, open: [[r.t0, t1]], runs: [], late: [], path: [], onUs: 0, t0: r.t0, t1, times: 1, slack: 0, child: c, node: -1 };
+    if (sub) { const top = Object.assign(sub.rows[0], { ...row, open_: true, path: sub.rows[0].path, onUs: sub.rows[0].onUs }); hidden += sub.hidden; extra(top); } else extra(row); } });
 
   // Fold the tree: a function with one child and nothing of its own joins that child.
-  const rows: Row[] = [];
-  let hidden = 0;
   const size = (r: Row) => Math.max(r.onUs, r.t1 - r.t0);
   const fill = (f: Fn): void => {
     const r = mk(f), kids = [...f.kids.values()];
@@ -135,19 +154,21 @@ export function steps(L: Ledger, least = 0.006): Steps {
     if (f === top) { r.t0 = L.t0; r.t1 = L.t1; r.open = [[L.t0, L.t1]]; }
   };
   fill(top);
-  const all = [...known.values()], need = (min: number) => new Set(all.map(f => f.row!).filter(r => size(r) >= min)).size;
-  let min = E * least; while (need(min) > 60) min *= 1.6;
+  const fns = [...known.values()], need = (min: number) => new Set(fns.map(f => f.row!).filter(r => size(r) >= min)).size;
+  let min = E * least; while (need(min) > cap) min *= 1.6;
   const out = (f: Fn, depth: number, lead: string): void => {
     const r = f.row!, kids = [...f.kids.values()].filter(k => { const ok = size(k.row!) >= min; if (!ok) hidden++; return ok; });
-    const items: { t: number; go: () => void }[] = [], waits = f.waits.sort((x, y) => y.onUs - x.onUs || (y.t1 - y.t0) - (x.t1 - x.t0));
+    const items: { t: number; go: () => void }[] = [], waits = f.waits.sort((x, y) => +(y.kind === 'child' && deeper.has(y.child!)) - +(x.kind === 'child' && deeper.has(x.child!)) || y.onUs - x.onUs || (y.t1 - y.t0) - (x.t1 - x.t0));
     const alone = f !== top && !f.waits.length && kids.length === 1 && r.onUs < min && f.nodes.length === 0;
     if (alone) { out(kids[0], depth, `${lead}${f.name} › `); return; }
     // A function that only makes one wait, such as sleep(): one row says both.
     const w0 = waits[0];
     if (f !== top && f.waits.length === 1 && !kids.length && r.onUs < min && w0.kind === 'wait') { rows.push(Object.assign(w0, { depth, label: `${lead}${f.name}`, sub: `${w0.sub}${w0.label ? ` ${w0.label}` : ''}`, place: f.place, path: merge(w0.path, r.path), onUs: w0.onUs + r.onUs })); Object.assign(r, { joined: w0 }); return; }
     r.depth = depth; r.label = lead + r.label; rows.push(r);
-    const shown = waits.slice(0, 12); hidden += waits.length - shown.length;
-    for (const w of shown) items.push({ t: w.t0, go: () => { w.depth = depth + 1; rows.push(w); } });
+    // The same call many times at once, none of them on the path: one row for all.
+    const like = new Map<string, Row>(), few = waits.filter(w => { if (w.onUs >= E * 0.002 || w.kind !== 'wait') return true; const k = `${w.cause}|${w.label.split(' ')[0]}`, o = like.get(k); if (!o) { like.set(k, w); return true; } o.times += w.times; o.t0 = Math.min(o.t0, w.t0); if (w.t1 > o.t1) o.t1 = w.t1; o.slack = Math.min(o.slack, w.slack); if (o.open.length < 200) o.open.push(...w.open); w.joined = o; if (o.label !== w.label) o.label = o.label.split(' ')[0]; return false; });
+    const shown = few.slice(0, 12); hidden += few.length - shown.length;
+    for (const w of shown) items.push({ t: w.t0, go: () => { w.depth = depth + 1; rows.push(w); const sub = w.child !== undefined ? deeper.get(w.child) : undefined; if (sub?.rows[0] === w) for (const r of sub.rows.slice(1)) { r.depth += depth + 1; rows.push(r); } } });
     for (const k of kids) items.push({ t: k.row!.t0, go: () => out(k, depth + 1, '') });
     for (const x of items.sort((p, q) => p.t - q.t)) x.go();
   };
@@ -160,11 +181,25 @@ export function steps(L: Ledger, least = 0.006): Steps {
   };
   // Path time of the rows that are left out goes to the row above them, so that the column still sums to the elapsed time.
   const lost = new Map<Row, Piece[]>();
-  for (const s of L.segs) { const o = segFn(s) as Row & { joined?: Row }, r = rowOf(s); if (r !== o && r !== o.joined) { if (!lost.has(r)) lost.set(r, []); lost.get(r)!.push(s); } }
+  for (const s of segs) { const o = segFn(s) as Row & { joined?: Row }, r = rowOf(s); if (r !== o && r !== o.joined) { if (!lost.has(r)) lost.set(r, []); lost.get(r)!.push({ t0: s.t0, t1: s.t1, cause: s.cause, est: guess(s) }); } }
   for (const [r, ps] of lost) { r.path = merge(r.path, ps); r.onUs += ps.reduce((x, p) => x + p.t1 - p.t0, 0); }
   return { rows, hidden, rowOf };
 }
-const merge = (x: Piece[], y: Piece[]) => { const out: Piece[] = []; for (const p of [...x, ...y].sort((p, q) => p.t0 - q.t0)) { const l = out[out.length - 1]; if (l && l.cause === p.cause && p.t0 - l.t1 < 1) l.t1 = Math.max(l.t1, p.t1); else out.push({ t0: p.t0, t1: p.t1, cause: p.cause }); } return out; };
+const models = new Map<Id, Steps>();
+/** The requests with the longest ledgers take the longest to open: build them while nothing else happens. */
+export function warm(): void {
+  const list = data.rec.roots.map((_, i) => i).sort((x, y) => a.ledger(y).segs.length - a.ledger(x).segs.length).slice(0, 12);
+  const next = () => { const i = list.shift(); if (i === undefined) return; model(i); setTimeout(next, 60); }; next();
+}
+/** The rows of a request and of every request that its path went through. */
+export function model(i: Id): Steps {
+  let m = models.get(i); if (m) return m;
+  const L = whole(i), all = L.segs as Deep[], deeper = new Map<Id, Steps>(), top = steps(a.ledger(i), all.filter(s => !s.in.length), all, L.t1 - L.t0 || 1, 40, deeper);
+  m = { ...top, rowOf: s => { const at = (s as Deep).in?.at(-1), sub = at === undefined ? top : deeper.get(at), r = (sub ?? top).rowOf(s); return top.rows.includes(r) ? r : top.rows.find(x => x.child === at) ?? top.rows[0]; } };
+  models.set(i, m); if (models.size > 40) models.delete(models.keys().next().value!);
+  return m;
+}
+const merge = (x: Piece[], y: Piece[]) => { const out: Piece[] = []; for (const p of [...x, ...y].sort((p, q) => p.t0 - q.t0)) { const l = out[out.length - 1]; if (l && l.cause === p.cause && l.est === p.est && p.t0 - l.t1 < 1) l.t1 = Math.max(l.t1, p.t1); else out.push({ ...p }); } return out; };
 const placeName = (n: Id) => placeOf(data.rec.nodes[n].stack) >= 0;
 
 /** What one thread did in a window, as bars: neighbouring runs of one root closer than `gap` are one bar. */

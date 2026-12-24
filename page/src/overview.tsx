@@ -5,7 +5,7 @@ import { a, count, data, elapsed, main, ms, noun, once, pct, S, threadName } fro
 import { bareName, eventOf, lit, runs, whoRan, type Event } from './events.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, P } from './look.ts';
 import { at, go, range, view } from './state.ts';
-import { Canvas, hideTip, openRoot, RootCard, ticks, tip } from './ui.tsx';
+import { Canvas, hideTip, openRoot, RootCard, threadOf, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './views/Threads.tsx';
 import type { Id } from '../../src/recording.ts';
 
@@ -25,6 +25,10 @@ export const lost = once((): { t: number; threads: Id[] } | undefined => {
   const m = data.rec.meta.gaps.map(g => /Nothing after ([\d,]+) ms is recorded/.exec(g)).find(Boolean); if (!m) return undefined;
   const t = +m[1].replace(/,/g, '') * 1000, g = a.graph; return { t, threads: data.rec.threads.flatMap((x, i) => x.runtime !== 'browser' && g.trAt[i] < g.trAt[i + 1] && data.rec.runs[g.trAt[i + 1] - 1].t1 <= t + 1000 ? [i] : []) };
 });
+/** The log of the request's own thread was full. */
+export const blind = (i: Id) => !!lost()?.threads.includes(threadOf(i));
+/** From this time on, nothing is known of the server side of a request: its log was full. */
+export const darkFrom = (i: Id): number | undefined => { const g = lost(), r = data.rec.roots, open = (k: Id) => r[k].t1 < 0 || r[k].t1 > (g?.t ?? 0); return g && open(i) && (g.threads.includes(threadOf(i)) || (a.graph.kids.get(i) ?? []).some(k => open(k) && g.threads.includes(threadOf(k)))) ? g.t : undefined; };
 const bins = (q: Steps) => { const mean = new Float32Array(N), w = width(); for (let i = 0; i + 1 < q.t.length; i++) if (q.n[i]) cover(mean, q.t[i], q.t[i + 1], w, q.n[i]); return mean; };
 const waiting = (ids?: Set<Id>) => { const of = (g: string) => queue(s => GROUP_OF[s.cause] === g, ids), b = of('blocked'), h = of('held'); return { blocked: bins(b), held: bins(h), b, h }; };
 const all = once(() => waiting());

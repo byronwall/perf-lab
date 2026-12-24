@@ -4,6 +4,7 @@ import './style.css';
 import App from './App.tsx';
 import { start } from './data.ts';
 import { unpack } from './bytes.ts';
+import { warm } from './request.ts';
 
 const [state, set] = createSignal<'wait' | 'ready' | string>('wait');
 render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state() === 'wait' ? 'Reading the recording…' : state()}</div>}><App /></Show>, document.getElementById('app')!);
@@ -14,5 +15,5 @@ render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const data = await unpack(bytes);
   document.title = `${data.rec.meta.title} · perf-lab`;
-  start(data, bytes); set('ready');
+  start(data, bytes); set('ready'); setTimeout(warm, 900);
 })().catch(e => { console.error(e); set(`The page cannot read its recording: ${e.message}`); });

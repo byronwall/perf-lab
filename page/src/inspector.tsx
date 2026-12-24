@@ -1,12 +1,12 @@
 /** The right column. It shows what is selected: a finding, a request, a block of time, a kind, a function, a pair, a resource or a cause. */
 import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from 'solid-js';
 import { a, blamed, count, data, elapsed, many, ms, noun, pct, placeOf, replay, S, slowest, stuck, sum, type Answer, type Totals } from './data.ts';
-import { CAUSE_TEXT, spot, stackOf, type Cause, type Finding } from '../../src/engine/index.ts';
+import { CAUSE_TEXT, spot, stackOf, type Cause, type Deep, type Finding } from '../../src/engine/index.ts';
 import { finding as asText } from '../../src/text.ts';
 import { GROUP_OF } from './look.ts';
 import { at, go, view } from './state.ts';
 import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
-import { hidden, sampled, steps } from './request.ts';
+import { hidden, model, moments, sampled, whole } from './request.ts';
 import { CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
 import { FrameInfo } from './views/Code.tsx';
 import { EventInfo, PairInfo, ResourceInfo, WhoStart } from './views/Who.tsx';
@@ -14,6 +14,7 @@ import { CauseInfo, SlowStart } from './views/Slow.tsx';
 import { first, WhatIfInfo } from './views/WhatIf.tsx';
 import { RangeInfo } from './views/Threads.tsx';
 import { eventOf } from './events.ts';
+import { darkFrom } from './overview.tsx';
 import type { Id } from '../../src/recording.ts';
 
 export function Inspector() {
@@ -81,18 +82,20 @@ const scale = (t: Totals, to: number): Totals => { const k = to / (sum(t) || 1);
 /* ---------- a request ---------- */
 const spent = (i: Id) => { const m = new Map<Id, Totals>(); for (const s of a.ledger(i).segs) { const b = blamed(s); if (b < 0 || b === i) continue; let t = m.get(b); if (!t) m.set(b, t = {}); t[s.cause] = (t[s.cause] ?? 0) + s.t1 - s.t0; } return [...m].map(([b, t]) => [b, { us: sum(t), c: (Object.keys(t) as Cause[]).sort((x, y) => t[y]! - t[x]!)[0] }] as const).sort((x, y) => y[1].us - x[1].us); };
 function RootInfo(p: { i: Id }) {
-  const L = () => a.ledger(p.i), r = () => data.rec.roots[p.i], who = createMemo(() => spent(p.i));
+  const L = createMemo(() => whole(p.i)), r = () => data.rec.roots[p.i], dark = () => darkFrom(p.i), who = createMemo(() => spent(p.i));
   const known = createMemo(() => { const k: Partial<Record<Cause, 'measured' | 'inferred' | 'bound' | 'none'>> = {}, rank = { measured: 0, inferred: 1, bound: 2, none: 3 }, us: Record<string, Record<string, number>> = {}; for (const s of L().segs) (us[s.cause] ??= {})[s.known] = (us[s.cause][s.known] ?? 0) + s.t1 - s.t0; for (const c in us) { const all = Object.values(us[c]).reduce((x, y) => x + y, 0); k[c as Cause] = (Object.keys(us[c]) as (keyof typeof rank)[]).filter(x => us[c][x] > all * 0.05).sort((x, y) => rank[y] - rank[x])[0]; } return k; });
   const why = createMemo(() => data.findings.filter(f => f.roots.includes(p.i)));
   const hit = createMemo(() => { const m = new Map<Id, number>(); for (const b of a.blame().rows) if (b.culprit === p.i && b.victim !== p.i) m.set(b.victim, (m.get(b.victim) ?? 0) + b.us); return [...m].sort((x, y) => y[1] - x[1]); });
-  const opened = createMemo(() => { const t: Totals = {}; for (const s of a.deep(p.i)) t[s.cause] = (t[s.cause] ?? 0) + s.t1 - s.t0; return t; });
+  /** The time in each request that the path went through. */
+  const passed = createMemo(() => { const m = new Map<Id, number>(); for (const s of L().segs as Deep[]) { const k = s.in.at(-1) ?? p.i; m.set(k, (m.get(k) ?? 0) + s.t1 - s.t0); } return [...m].sort((x, y) => y[1] - x[1]); });
   const top = () => (Object.keys(L().totals) as Cause[]).sort((x, y) => L().totals[y]! - L().totals[x]!)[0];
   const kids = createMemo(() => data.rec.roots.flatMap((x, i) => x.parent === p.i ? [i] : []));
   return <>
     <div class="kick">{noun(1)[0].toUpperCase() + noun(1).slice(1)} #{p.i}</div>
-    <h3>{pct((L().totals[top()] ?? 0) / (L().t1 - L().t0 || 1))} of it was {CAUSE_TEXT[top()]}.</h3>
+    <h3>{{ measured: '', none: '', inferred: 'About ', bound: 'Up to ' }[known()[top()] ?? 'measured']}{pct((L().totals[top()] ?? 0) / (L().t1 - L().t0 || 1))} of it was {top() === 'unknown' && dark() !== undefined ? 'not recorded' : CAUSE_TEXT[top()]}.</h3>
+    <Show when={dark() !== undefined}><p class="flagged">Not recorded from {ms(dark()! - L().t0)} on: the log of the recorder was full. What the server did after that is not known.</p></Show>
     <CauseTable totals={L().totals} known={known()} />
-    <Show when={L().segs.some(s => s.inside !== undefined)}><Head t="With its calls opened" sub="what the other process did in them" /><div class="ctable"><For each={(Object.keys({ ...L().totals, ...opened() }) as Cause[]).filter(c => Math.abs((opened()[c] ?? 0) - (L().totals[c] ?? 0)) > (L().t1 - L().t0) * 0.01)}>{c => <div class="crow"><Dot c={c} /><span>{CAUSE_TEXT[c]}</span><span class="num"><span class="sub">{ms(L().totals[c] ?? 0)} →</span> {ms(opened()[c] ?? 0)}</span><span /></div>}</For></div></Show>
+    <Show when={passed().length > 1}><Head t="In which request" n={passed().length} sub="its calls are opened" /><For each={passed()}>{([k, us]) => <div class="line"><Show when={k !== p.i} fallback={<span>This one, and the way there and back</span>}><RootLink i={k} /></Show><span class="grow" /><span class="num">{ms(us)}</span></div>}</For></Show>
     <Show when={who().length}><Head t="It waited for" n={who().length} /><Some of={who()} most={5}>{([w, x]) => <RootLine i={w} us={x.us} c={x.c} />}</Some></Show>
     <Show when={hit().length}><Head t="It delayed" n={hit().length} sub={`${ms(hit().reduce((s, x) => s + x[1], 0))} in all`} /><Some of={hit()} most={5}>{([w, us]) => <RootLine i={w} us={us} />}</Some></Show>
     <Show when={why().length}><Head t="Findings here" n={why().length} /><For each={why()}>{f => <button class="row fline" onClick={() => { pickFinding(f); go({ v: 'findings' }, 'replace'); }}><span class="num sub">{f.id}</span><Dot c={CAUSE_OF[f.kind]} /><span>{f.title}</span></button>}</For></Show>
@@ -104,7 +107,7 @@ export function RootLine(p: { i: Id; us: number; c?: Cause; sub?: string }) { re
 
 /* ---------- a block of time in a request ---------- */
 function BlockInfo(p: { i: Id }) {
-  const L = () => a.ledger(p.i), span = createMemo(() => { const m = /^s:(\d+)-(\d+)$/.exec(at('s')!); return m ? [L().t0 + +m[1], L().t0 + +m[2]] as const : [L().t0, L().t1] as const; });
+  const L = () => whole(p.i), span = createMemo(() => { const m = /^s:(\d+)-(\d+)$/.exec(at('s')!); return m ? [L().t0 + +m[1], L().t0 + +m[2]] as const : [L().t0, L().t1] as const; });
   const segs = createMemo(() => L().segs.filter(s => s.t1 > span()[0] && s.t0 < span()[1]).map(s => ({ s, us: Math.min(s.t1, span()[1]) - Math.max(s.t0, span()[0]) })));
   const totals = createMemo(() => { const t: Totals = {}; for (const { s, us } of segs()) t[s.cause] = (t[s.cause] ?? 0) + us; return t; });
   const cause = () => (Object.keys(totals()) as Cause[]).sort((x, y) => totals()[y]! - totals()[x]!)[0] ?? 'unknown', all = () => span()[1] - span()[0];
@@ -113,14 +116,15 @@ function BlockInfo(p: { i: Id }) {
   const thread = () => segs().find(x => x.s.thread >= 0)?.s.thread ?? -1, fns = createMemo(() => GROUP_OF[cause()] === 'blocked' || cause() === 'run' ? sampled(best()?.thread ?? thread(), span()[0], span()[1]).slice(0, 5) : []);
   const node = () => { const b = best(); return b && b.node >= 0 ? data.rec.nodes[b.node] : undefined; };
   const place = () => fns()[0]?.f ?? (best()?.via ? placeOf(best()!.via!.stack) : node() ? spot(a.graph, stackOf(a.graph, best()!.node))?.frame ?? -1 : -1);
-  const row = createMemo(() => { const b = best(); return b ? steps(L()).rowOf(b) : undefined; });
+  const row = createMemo(() => { const b = best(); return b ? model(p.i).rowOf(b) : undefined; });
+  const inside = () => (best() as { in?: Id[] } | undefined)?.in?.at(-1) ?? p.i, when = () => { const b = best(); return b && b.node >= 0 && b.cause !== 'run' && b.cause !== 'gc' ? moments(b.node) : undefined; };
   const known = () => { const k = best()?.known ?? 'none'; return { measured: 'Measured.', inferred: 'Inferred: the recording proves who, not each instant.', bound: `The end is known only as an interval${best()?.stall ? `: up to ${ms(best()!.stall)} may be time in a queue` : ''}.`, none: 'No recorded event says what ended this wait.' }[k]; };
   const say = () => { const c = cause(), g = GROUP_OF[c], x = who()[0], n = x ? data.rec.roots[x[0]].name : ''; return g === 'blocked' ? c === 'self' ? 'It was ready, but its own other code ran.' : x ? `It was ready, but ${n} ran.` : 'It was ready, but the thread did something else.' : g === 'held' ? x ? `It waited for something that ${n} had.` : 'It waited for something another had.' : c === 'run' ? 'Its own code ran.' : c === 'gc' ? 'The runtime collected garbage.' : g === 'outside' ? `It waited for ${CAUSE_TEXT[c] === 'timer' ? 'a timer' : `the ${CAUSE_TEXT[c]}`}.` : 'Nothing recorded says what it waited for.'; };
   const f = createMemo(() => data.findings.filter(f => f.roots.includes(p.i) && (GROUP_OF[CAUSE_OF[f.kind]] === GROUP_OF[cause()])));
   return <>
     <div class="kick"><Dot c={cause()} />{CAUSE_TEXT[cause()]}<span class="grow" /><button class="btn quiet" onClick={() => go({ s: undefined })}>Whole {noun(1)}</button></div>
     <h3><span class="num">{ms(all())}</span>. {say()}</h3>
-    <dl class="kv2"><dt>When</dt><dd class="num">{ms(span()[0] - L().t0)} to {ms(span()[1] - L().t0)}, {pct(all() / (L().t1 - L().t0 || 1))} of the time</dd><Show when={row()}><dt>Step</dt><dd class="mono wrap">{row()!.label || row()!.sub}</dd></Show>
+    <dl class="kv2"><dt>When</dt><dd class="num">{ms(span()[0] - L().t0)} to {ms(span()[1] - L().t0)}, {pct(all() / (L().t1 - L().t0 || 1))} of the time</dd><Show when={inside() !== p.i}><dt>In</dt><dd><RootLink i={inside()} /></dd></Show><Show when={when()}>{m => <><dt>Started</dt><dd class="num">{ms(m().start - L().t0)}</dd><dt>Ready</dt><dd class="num">{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().hi - L().t0)}</dd><dt>Ran</dt><dd class="num">{ms(m().ran - L().t0)}<Show when={m().ran - m().hi > 500}>, {m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().ran - m().hi)} later</Show></dd></>}</Show><Show when={row()}><dt>Step</dt><dd class="mono wrap">{row()!.label || row()!.sub}</dd></Show>
       <Show when={node()?.io?.detail}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ v: 'who', s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
     <Show when={best()?.inside !== undefined && [best()!.inside!]}>{k => { const kid = () => k()[0], way = () => best()!.t1 - best()!.t0 - elapsed(kid()); return <><Head t="Inside the call" sub={<RootLink i={kid()} />} /><CauseTable totals={a.ledger(kid()).totals} /><p class="sub">The other process took <span class="num">{ms(elapsed(kid()))}</span> of the <span class="num">{ms(best()!.t1 - best()!.t0)}</span>.<Show when={way() > 0}> The way there and back took <span class="num">{ms(way())}</span>.</Show></p></>; }}</Show>
     <Show when={Object.keys(totals()).length > 1}><CauseTable totals={totals()} /></Show>

@@ -1,28 +1,36 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, count, culprit, data, elapsed, fnName, fnText, many, ms, noun, S, threadName } from '../data.ts';
+import { a, count, culprit, data, elapsed, fileOf, fnName, fnText, many, ms, noun, once, S, threadName } from '../data.ts';
 import { CAUSE_TEXT, type Seg as LSeg } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
-import { hideTip, openRoot, RootLink, ticks, tip } from '../ui.tsx';
-import { blocks, hidden, lane, steps, type Block, type Row } from '../request.ts';
+import { chain } from '../events.ts';
+import { clipMid, hideTip, openRoot, RootLink, ticks, tip } from '../ui.tsx';
+import { blocks, hidden, lane, model, moments, whole, type Block, type Row } from '../request.ts';
+import { darkFrom } from '../overview.tsx';
+import { usedThreads } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
 
-const LEFT = 268, PATH = 96, RIGHT = 14, ROW = 24, LEDGER = 40, LANE = 26;
+const LEFT = 292, PATH = 96, RIGHT = 14, ROW = 24, LEDGER = 38, LANE = 20, LANES = LEDGER + 24;
 
 export default function RequestView() {
   const root = S.root;
   return <Show when={root() >= 0} fallback={<div class="empty">The recording holds no {noun()}. The Threads view shows what ran.</div>}><Canvas i={root()} /></Show>;
 }
+/** The lanes under the ledger are the same for every request, so that a step to the next one moves nothing. */
+const laneThreads = once(() => { const g = a.graph, us = (t: Id) => { let s = 0; for (let j = g.trAt[t]; j < g.trAt[t + 1]; j++) s += data.rec.runs[j].t1 - data.rec.runs[j].t0; return s; }; return usedThreads().map(t => [t, us(t)] as const).sort((x, y) => y[1] - x[1]).slice(0, 4).map(x => x[0]).sort((x, y) => x - y); });
+const everHeld = once(() => a.ledgers().some(L => L.segs.some(s => GROUP_OF[s.cause] === 'held')));
 
-/** Text that fits in w pixels of 11px type, or nothing. */
-const fit = (t: string, w: number) => { const n = Math.floor((w - 8) / 6.1); return n < 3 ? '' : t.length <= n ? t : n < 7 ? '' : t.slice(0, n - 1) + '…'; };
+/** Text that fits in w pixels of 11px type whole, or nothing: a cut word names nothing. */
+const fits = (w: number, ...texts: string[]) => texts.find(t => t && t.length * 6.15 + 8 <= w) ?? '';
+const shortOf = (i: Id) => i < 0 ? '' : `#${i}`;
+const nameOf = (i: Id) => i < 0 ? `code of no ${noun(1)}` : `${data.rec.roots[i].name} #${i}`;
 
 function Canvas(p: { i: Id }) {
   let box!: HTMLDivElement;
   const [width, setWidth] = createSignal(1200), [drag, setDrag] = createSignal<[number, number]>();
   onMount(() => { const o = new ResizeObserver(() => setWidth(box.clientWidth)); o.observe(box); onCleanup(() => o.disconnect()); });
-  const L = createMemo(() => a.ledger(p.i)), E = () => L().t1 - L().t0 || 1, r = () => data.rec.roots[p.i];
-  const model = createMemo(() => steps(L()));
+  const L = createMemo(() => whole(p.i)), E = () => L().t1 - L().t0 || 1, r = () => data.rec.roots[p.i];
+  const m = createMemo(() => model(p.i));
   const plot = () => Math.max(200, width() - LEFT - PATH - RIGHT);
 
   /* ---------- the time axis: relative to the start, with a zoom or with cuts ---------- */
@@ -45,29 +53,18 @@ function Canvas(p: { i: Id }) {
   const clip = (t0: number, t1: number): { x: number; w: number } | undefined => { if (t1 <= win()[0] || t0 >= win()[1]) return undefined; const x = Math.max(0, X(t0)), y = Math.min(plot(), X(t1)); return { x, w: Math.max(0.75, y - x) }; };
 
   const bars = createMemo(() => blocks(L(), perPx() * 5));
-  /** Inside the calls that another recorded process answered: what that process did. */
-  const inner = createMemo(() => a.deep(p.i).filter(d => d.in.length && !d.wire && d.t1 - d.t0 > perPx()));
   const grid = createMemo(() => ticks(win()[0] - L().t0, win()[1] - L().t0, plot() / 110).filter(t => !cuts().some(c => t > c[0] && t < c[1])));
-  const rows = () => model().rows;
+  const rows = () => m().rows;
 
   /* ---------- threads ---------- */
-  const threads = createMemo(() => {
-    const own = new Map<Id, number>(), { graph: g, rec } = a, add = (i: Id) => { for (let j = g.rnAt[i]; j < g.rnAt[i + 1]; j++) { const n = g.rn[j]; for (let k = g.nrAt[n]; k < g.nrAt[n + 1]; k++) { const x = rec.runs[g.nr[k]]; own.set(x.thread, (own.get(x.thread) ?? 0) + x.t1 - x.t0); } } };
-    add(p.i); rows().forEach(x => x.child !== undefined && add(x.child));
-    for (const s of L().segs) if (s.thread >= 0 && !own.has(s.thread)) own.set(s.thread, 0);
-    const list = [...own].sort((x, y) => y[1] - x[1]).slice(0, 5).map(x => x[0]);
-    return list.map(th => {
-      const kids = new Set(rows().flatMap(x => x.child !== undefined ? [x.child] : []));
-      const ahead = blocks(L(), perPx() * 3).filter(b => GROUP_OF[b.cause] === 'blocked' && b.seg.thread === th);
-      return { th, name: threadName(th), bars: lane(th, win()[0], win()[1], perPx() * 2).filter(b => (b.t1 - b.t0) / perPx() > 0.4 || b.root === p.i), ahead, kids };
-    });
-  });
-  const heldBy = createMemo(() => bars().filter(b => GROUP_OF[b.cause] === 'held'));
-  const rowY = (i: number) => LEDGER + 30 + i * ROW, lanesY = () => rowY(rows().length) + 26, laneY = (k: number) => lanesY() + 20 + k * (LANE + 6);
-  const laneCount = () => threads().length + (heldBy().length ? 1 : 0), H = () => laneY(laneCount()) + 14;
-  const yOf = (b: Block) => rowY(Math.max(0, rows().indexOf(model().rowOf(b.seg)))) + ROW / 2;
+  const kin = createMemo(() => new Set(chain(p.i))), below = createMemo(() => new Set(rows().flatMap(x => x.child !== undefined ? [x.child] : [])));
+  const threads = createMemo(() => laneThreads().map(th => ({ th, bars: lane(th, win()[0], win()[1], perPx() * 2).filter(b => (b.t1 - b.t0) / perPx() > 0.4 || b.root === p.i), ahead: blocks(L(), perPx() * 3).filter(b => GROUP_OF[b.cause] === 'blocked' && b.seg.thread === th) })));
+  const heldBy = createMemo(() => bars().filter(b => GROUP_OF[b.cause] === 'held')), first = () => everHeld() ? 1 : 0;
+  const laneY = (k: number) => LANES + k * (LANE + 3), TOP = laneY(laneThreads().length + first()) + 5, rowY = (i: number) => 6 + i * ROW, H = () => rowY(rows().length) + (m().hidden ? 22 : 8);
+  const yOf = (b: Block) => rowY(Math.max(0, rows().indexOf(m().rowOf(b.seg)))) + ROW / 2;
   /** Where the thing that ended the wait is drawn. */
-  const endY = (b: Block) => GROUP_OF[b.cause] === 'held' ? laneY(0) : laneY((heldBy().length ? 1 : 0) + Math.max(0, threads().findIndex(t => t.th === b.seg.thread)));
+  const endY = (b: Block) => GROUP_OF[b.cause] === 'held' ? laneY(0) + LANE : laneY(first() + Math.max(0, laneThreads().indexOf(b.seg.thread))) + LANE;
+  const dark = createMemo(() => darkFrom(p.i));
 
   /* ---------- selection ---------- */
   const sel = createMemo(() => { const m = /^s:(\d+)-(\d+)$/.exec(at('s') ?? ''); return m ? [L().t0 + +m[1], L().t0 + +m[2]] as [number, number] : undefined; });
@@ -75,12 +72,15 @@ function Canvas(p: { i: Id }) {
   const isOn = (b: { t0: number; t1: number }) => { const s = sel(); return !!s && b.t0 >= s[0] - 1 && b.t1 <= s[1] + 1; };
   /** The waits that get a line to what ended them: the selected one, and the three longest. */
   const links = createMemo(() => { const l = bars().filter(b => (GROUP_OF[b.cause] === 'held' || GROUP_OF[b.cause] === 'blocked') && (b.t1 - b.t0) / perPx() > 6).sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)); return l.filter((b, i) => isOn(b) || (i < 3 && b.t1 - b.t0 > E() * 0.04)); });
-  const who = (b: Block) => b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}${b.roots > 1 ? ` and ${b.roots - 1} more` : ''}` : b.cause === 'run' ? '' : culprit(b.seg);
-  const blockTip = (b: Block) => () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b><Show when={who(b)}><div class="mono wrap">{who(b)}</div></Show>
-    <Show when={hidden(b.seg)}>{h => <div>Up to {ms(h().stall)} of it can be a queue: {h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} ran for {ms(h().us)}.</div>}</Show>
+  const who = (b: Block) => b.root >= 0 ? `${nameOf(b.root)}${b.roots > 1 ? ` and ${b.roots - 1} more` : ''}` : b.cause === 'run' ? '' : culprit(b.seg);
+  const about = (b: Block) => b.est > (b.t1 - b.t0) * 0.3 ? 'about ' : '';
+  const blockTip = (b: Block) => () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{about(b)}{ms(b.t1 - b.t0)}</span></b><Show when={b.at !== p.i}><div>In {nameOf(b.at)}</div></Show><Show when={who(b)}><div class="mono wrap">{who(b)}</div></Show>
+    <Show when={hidden(b.seg)}>{h => <div>Up to {ms(h().stall)} of it can be a queue: {nameOf(h().root)} ran for {ms(h().us)}.</div>}</Show>
     <Show when={Object.keys(b.totals).length > 1}><div class="sub">{Object.entries(b.totals).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([c, us]) => `${CAUSE_TEXT[c as LSeg['cause']]} ${ms(us)}`).join(', ')}</div></Show>
+    <Show when={b.est > 0}><div class="sub">Hatched: {ms(b.est)} of it is an estimate.</div></Show>
     <Show when={b.root >= 0 && b.root !== p.i}><div class="sub">Double-click opens #{b.root}.</div></Show></>;
-  const events = (b: Block) => ({ onPointerMove: (e: PointerEvent) => !drag() && tip(e, blockTip(b), 280), onPointerLeave: hideTip, onClick: () => pick(b.t0, b.t1), onDblClick: () => b.root >= 0 && b.root !== p.i && openRoot(b.root) });
+  const events = (b: Block) => ({ onPointerMove: (e: PointerEvent) => !drag() && tip(e, blockTip(b), 280), onPointerLeave: hideTip, onClick: () => pick(b.t0, b.t1), onDblClick: () => { const r = b.root >= 0 && b.root !== p.i ? b.root : b.at; if (r !== p.i) openRoot(r); } });
+  const Hatch = (q: { b: Block; x: number; w: number; y: number; h: number }) => <Show when={q.b.est > (q.b.t1 - q.b.t0) * 0.3}><rect x={q.x} width={q.w} y={q.y} height={q.h} fill="url(#est)" pointer-events="none" /></Show>;
 
   /* ---------- drag to zoom ---------- */
   const down = (e: PointerEvent) => {
@@ -101,13 +101,17 @@ function Canvas(p: { i: Id }) {
     else if (e.key === 'Escape') { if (zoom()) go({ z: undefined }); else if (at('s')) go({ s: undefined }); }
   };
   onMount(() => { addEventListener('keydown', key); onCleanup(() => removeEventListener('keydown', key)); });
-  createEffect(on(() => p.i, () => hideTip(), { defer: true }));
+  createEffect(on(() => p.i, () => { hideTip(); box.scrollTop = 0; }, { defer: true }));
 
   const same = createMemo(() => { const k = S.kinds().find(k => k.name === r().name), d = k?.ids.filter(i => data.rec.roots[i].t1 >= 0) ?? []; return { n: d.length, faster: d.filter(i => elapsed(i) < elapsed(p.i)).length }; });
-  const used = createMemo(() => new Set(bars().map(b => GROUP_OF[b.cause])));
-  const Label = (q: { b: Block; w: number }) => { const t = () => { const n = ms(q.b.t1 - q.b.t0), c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : GROUP_OF[q.b.cause] === 'outside' ? '' : ''; return fit(`${n} ${o || c}`, q.w) || fit(n, q.w); }; return <>{t()}</>; };
+  const ups = createMemo(() => { const out: Id[] = []; for (let u = r().parent; u >= 0 && out.length < 6; u = data.rec.roots[u].parent) out.push(u); return out; });
+  const Label = (q: { b: Block; w: number }) => { const t = () => { const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
+  const Shades = (q: { h: number }) => <g transform={`translate(${LEFT} 0)`} pointer-events="none">
+    <Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <><rect x={c().x} width={c().w} y="0" height={q.h} fill={P().panel} fill-opacity=".72" /><rect x={c().x} width={c().w} y="0" height={q.h} fill="url(#cut)" opacity=".4" /></>}</Show>
+    <Index each={cuts()}>{c => <g><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill={P().panel} /><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill="url(#cut)" opacity=".45" /></g>}</Index>
+    <Show when={drag()}>{d => <rect x={d()[0]} width={d()[1] - d()[0]} y={0} height={q.h} fill={P().accent} fill-opacity=".14" />}</Show></g>;
 
-  return <div class="req">
+  return <div class="req" classList={{ dragging: !!drag() }}>
     <div class="reqhead">
       <div class="trail"><button class="link" onClick={() => go({ v: 'findings' })}>{list().from.startsWith('F') ? list().from : 'Findings'}</button><span class="sub">›</span>
         <span class="sub fixed">{list().from.startsWith('F') ? 'affected' : 'by time'}, <span class="num">{count(pos() + 1)}</span> of <span class="num">{count(list().ids.length)}</span></span>
@@ -115,112 +119,100 @@ function Canvas(p: { i: Id }) {
       <h1 onPointerMove={e => e.currentTarget.scrollWidth > e.currentTarget.clientWidth && tip(e, () => <b class="wrap">{r().name}</b>, 520)} onPointerLeave={hideTip}>{r().name} <span class="sub num">#{p.i}</span></h1>
       <span class="big num">{ms(E())}</span>
       <Show when={L().open}><span class="flag">not finished</span></Show><Show when={r().failed}><span class="flag bad">failed</span></Show>
-      <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · {same().faster === same().n - 1 ? `the slowest of ${count(same().n)}` : `slower than ${count(same().faster)} of the ${count(same().n - 1)} others`}</Show><Show when={r().parent >= 0}> · made by <RootLink i={r().parent} /></Show></span>
+      <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · {same().faster === same().n - 1 ? `the slowest of ${count(same().n)}` : `slower than ${count(same().faster)} of the ${count(same().n - 1)} others`}</Show><For each={ups()}>{(u, i) => <> {i() ? 'for' : '· asked by'} <RootLink i={u} /></>}</For></span>
       <span class="grow" />
       <Show when={idle().length}><button class="btn" classList={{ on: at('cut') === '1' }} disabled={!!zoom()} aria-pressed={at('cut') === '1'} onClick={() => go({ cut: at('cut') === '1' ? undefined : 1 }, 'replace')}>Cut long waits</button></Show>
       <button class="btn" disabled={!zoom()} onClick={() => go({ z: undefined })}>Fit</button>
     </div>
-    <div class="reqbody" ref={box} onPointerDown={down} classList={{ dragging: !!drag() }}>
-      <svg width={width()} height={H()} role="img" aria-label={`Where the ${ms(E())} of ${r().name} went`}>
-        <defs>
-          <pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill={P().blocked} fill-opacity=".16" /><line x1="0" x2="0" y1="0" y2="6" stroke={P().blocked} stroke-width="3.4" /></pattern>
-          <pattern id="cut" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" x2="0" y1="0" y2="6" stroke={P().faint} stroke-width="1.4" /></pattern>
-          <clipPath id="plot"><rect x={-1} y="0" width={plot() + 2} height={H()} /></clipPath>
-        </defs>
-        <g transform={`translate(${LEFT} 0)`}>
-          <For each={grid()}>{t => <g><line x1={X(t + L().t0)} x2={X(t + L().t0)} y1={LEDGER + 6} y2={H()} stroke={P().grid} /><text x={X(t + L().t0)} y={LEDGER + 17} class="axis" text-anchor={X(t + L().t0) < 14 ? 'start' : X(t + L().t0) > plot() - 20 ? 'end' : 'middle'}>{ms(t)}</text></g>}</For>
-          <Show when={sel()}>{s => <Show when={clip(s()[0], s()[1])}>{c => <rect x={c().x} width={c().w} y={0} height={H()} fill={P().accent} fill-opacity=".09" />}</Show>}</Show>
-        </g>
-
-        {/* the ledger: one bar that sums to the elapsed time */}
-        <text x="12" y={LEDGER / 2 + 1} class="lab strong" dominant-baseline="middle">Where the time went</text>
-        <text x={LEFT + plot() + PATH} y={LEDGER / 2 + 1} class="lab num strong" text-anchor="end" dominant-baseline="middle">{ms(E())}</text>
+    <svg class="reqtop" width={width()} height={TOP} role="img" aria-label={`Where the ${ms(E())} of ${r().name} went`} onPointerDown={down}>
+      <defs>
+        <pattern id="cut" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" x2="0" y1="0" y2="6" stroke={P().faint} stroke-width="1.4" /></pattern>
+        <clipPath id="plot"><rect x={-1} y="0" width={plot() + 2} height="4000" /></clipPath>
+      </defs>
+      <g transform={`translate(${LEFT} 0)`}>
+        <For each={grid()}>{t => <g><line x1={X(t + L().t0)} x2={X(t + L().t0)} y1={LEDGER + 4} y2={TOP} stroke={P().grid} /></g>}</For>
+        <Show when={sel()}>{s => <Show when={clip(s()[0], s()[1])}>{c => <rect x={c().x} width={c().w} y={0} height={TOP} fill={P().accent} fill-opacity=".09" />}</Show>}</Show>
+      </g>
+      {/* the ledger: one bar that sums to the elapsed time */}
+      <text x="12" y={LEDGER / 2 + 1} class="lab strong" dominant-baseline="middle">Where the time went</text>
+      <text x={LEFT + plot() + PATH} y={LEDGER / 2 + 1} class="lab num strong" text-anchor="end" dominant-baseline="middle">{ms(E())}</text>
+      <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)">
+        <For each={bars()}>{b => <Show when={clip(b.t0, b.t1)}>{c => { const w = () => Math.max(0.75, c().w - (c().w > 4 ? 1 : 0)); return <g class="hit" {...events(b)}>
+          <rect x={c().x} y={3} width={w()} height={LEDGER - 8} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} /><Hatch b={b} x={c().x} w={w()} y={3} h={LEDGER - 8} />
+          <Show when={c().w > 26}><text x={c().x + 5} y={LEDGER / 2} class="on" classList={{ halo: !!about(b) }} fill={about(b) ? P().ink : inkOn(colorOf(b.cause))} dominant-baseline="middle"><Label b={b} w={c().w} /></text></Show>
+          <Show when={isOn(b)}><rect x={c().x} y={LEDGER - 4} width={c().w} height={3} fill={P().accent} /></Show>
+        </g>; }}</Show>}</For>
+      </g>
+      {/* who had what it waited for, and what each thread ran */}
+      <text x="12" y={LEDGER + 14} class="axis">meanwhile</text>
+      <Show when={everHeld()}><text x="12" y={laneY(0) + LANE / 2 + 1} class="lab" dominant-baseline="middle">Held by</text>
+        <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)"><rect x="0" y={laneY(0)} width={plot()} height={LANE} fill={P().grid} fill-opacity=".6" /><For each={heldBy()}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}><rect x={c().x} y={laneY(0) + 1} width={Math.max(0.75, c().w - 1)} height={LANE - 2} rx={c().w > 6 ? 2 : 0} fill={colorOf(b.cause)} /><text x={c().x + 6} y={laneY(0) + LANE / 2 + 0.5} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle">{fits(c().w, b.root >= 0 ? nameOf(b.root) : 'not known', shortOf(b.root))}</text></g>}</Show>}</For></g></Show>
+      <For each={threads()}>{(t, k) => { const y = () => laneY(k() + first()); return <>
+        <text x="12" y={y() + LANE / 2 + 1} class="lab" dominant-baseline="middle">Thread {threadName(t.th)}</text>
         <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)">
-          <For each={bars()}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}>
-            <rect x={c().x} y={3} width={Math.max(0.75, c().w - (c().w > 4 ? 1 : 0))} height={LEDGER - 8} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} />
-            <Show when={c().w > 26}><text x={c().x + 5} y={inner().some(d => d.t0 >= b.t0 - 1 && d.t1 <= b.t1 + 1) ? LEDGER / 2 - 5 : LEDGER / 2} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle"><Label b={b} w={c().w} /></text></Show>
-            <For each={inner().filter(d => d.t0 >= b.t0 - 1 && d.t1 <= b.t1 + 1)}>{d => <Show when={clip(d.t0, d.t1)}>{q => <rect x={q().x} y={LEDGER - 15} width={Math.max(0.75, q().w - (q().w > 4 ? 1 : 0))} height={9} fill={colorOf(d.cause)} stroke={P().panel} />}</Show>}</For>
-            <Show when={isOn(b)}><rect x={c().x} y={LEDGER - 4} width={c().w} height={3} fill={P().accent} /></Show>
-          </g>}</Show>}</For>
-        </g>
-
-        {/* the steps */}
-        <text x={LEFT - 0 + plot() + PATH} y={LEDGER + 17} class="axis" text-anchor="end">on the path</text>
-        <text x="12" y={LEDGER + 17} class="axis">step</text>
-        <Index each={rows()}>{(row, i) => <StepRow row={row()} y={rowY(i)} plot={plot()} width={width()} clip={clip} px={perPx()} E={E()} pick={pick} i={p.i} />}</Index>
-        <Show when={model().hidden}><text x="12" y={rowY(rows().length) + 11} class="axis">{many(model().hidden, 'step')} under {ms(E() * 0.006)} left out; their time is in the row above them</text></Show>
+          <rect x="0" y={y()} width={plot()} height={LANE} fill={P().grid} fill-opacity=".6" />
+          <For each={t.bars}>{b => <Show when={clip(b.t0, b.t1)}>{c => { const mine = b.root === p.i || below().has(b.root), fill = () => mine ? P().work : P().busy; return <g class="hit" onPointerMove={e => !drag() && tip(e, () => <><b>{nameOf(b.root)} <span class="right">{ms(b.us)}</span></b><div class="sub">{b.root === p.i ? 'This one ran.' : mine ? 'Work that this one asked for.' : kin().has(b.root) ? 'What asked for this one.' : 'Ran while this one did something else, or waited.'}</div></>, 270)} onPointerLeave={hideTip} onClick={() => pick(b.t0, b.t1)} onDblClick={() => b.root >= 0 && b.root !== p.i && openRoot(b.root)}>
+            <rect x={c().x} y={y() + 1} width={Math.max(0.75, c().w)} height={LANE - 2} fill={fill()} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 24 && !t.ahead.some(q => q.t0 < b.t1 && q.t1 > b.t0 && Math.min(q.t1, b.t1) - Math.max(q.t0, b.t0) > (b.t1 - b.t0) * 0.2)}><text x={c().x + 6} y={y() + LANE / 2 + 0.5} class="on" fill={inkOn(fill())} dominant-baseline="middle">{fits(c().w, nameOf(b.root), shortOf(b.root))}</text></Show></g>; }}</Show>}</For>
+          <For each={t.ahead}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}><rect x={c().x} y={y() + 1} width={c().w} height={LANE - 2} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 24}><text x={c().x + 6} y={y() + LANE / 2 + 0.5} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle">{fits(c().w, b.roots > 1 ? `${nameOf(b.root)} and ${b.roots - 1} more` : '', nameOf(b.root), shortOf(b.root))}</text></Show></g>}</Show>}</For>
+        </g></>; }}</For>
+      <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)" pointer-events="none"><For each={links()}>{b => <line x1={X(b.t1) - 1} x2={X(b.t1) - 1} y1={endY(b)} y2={TOP} stroke={colorOf(b.cause)} opacity={isOn(b) ? 1 : 0.55} stroke-width={isOn(b) ? 2 : 1.25} stroke-dasharray={isOn(b) ? '' : '3 3'} />}</For></g>
+      <Shades h={TOP} /><g transform={`translate(${LEFT} 0)`}><For each={grid()}>{t => <text x={X(t + L().t0)} y={LEDGER + 14} class="axis halo" text-anchor={X(t + L().t0) < 14 ? 'start' : X(t + L().t0) > plot() - 20 ? 'end' : 'middle'}>{ms(t)}</text>}</For></g><Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <Show when={c().w > 190}><text x={LEFT + c().x + 10} y={laneY(first()) + LANE / 2} class="axis halo" dominant-baseline="middle">Not recorded: the log of the recorder was full</text></Show>}</Show>
+    </svg>
+    <div class="reqbody" ref={box} onPointerDown={down}>
+      <svg width={width()} height={H()} role="img" aria-label="The steps, and which of them set the time">
+        <g transform={`translate(${LEFT} 0)`}><For each={grid()}>{t => <line x1={X(t + L().t0)} x2={X(t + L().t0)} y1={0} y2={H()} stroke={P().grid} />}</For><Show when={sel()}>{s => <Show when={clip(s()[0], s()[1])}>{c => <rect x={c().x} width={c().w} y={0} height={H()} fill={P().accent} fill-opacity=".09" />}</Show>}</Show></g>
+        <Index each={rows()}>{(row, i) => <StepRow row={row()} y={rowY(i)} plot={plot()} width={width()} clip={clip} px={perPx()} E={E()} t0={L().t0} pick={pick} />}</Index>
+        <Show when={m().hidden}><text x="12" y={rowY(rows().length) + 11} class="axis">{many(m().hidden, 'short step')} left out; their time is in the row above them</text></Show>
         {/* the critical path as a line through the rows */}
         <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)" pointer-events="none">
           <For each={bars().slice(1)}>{(b, i) => { const q = bars()[i()], y0 = () => yOf(q), y1 = () => yOf(b), x = () => X(b.t0); return <Show when={y0() !== y1() && x() >= 0 && x() <= plot()}><line x1={x()} x2={x()} y1={y0()} y2={y1()} stroke={P().ink} stroke-width="1.25" stroke-opacity=".55" /></Show>; }}</For>
-          {/* a wait and the run that ended it */}
-          <For each={links()}>{b => <g stroke={colorOf(b.cause)} fill={colorOf(b.cause)} opacity={isOn(b) ? 1 : 0.55}>
-            <path d={`M${X(b.t1) - 1} ${endY(b)}V${yOf(b) + 9}`} fill="none" stroke-width={isOn(b) ? 2 : 1.25} stroke-dasharray={isOn(b) ? '' : '3 3'} /><path d={`M${X(b.t1) - 1} ${yOf(b) + 6}l-3.5 6h7z`} stroke="none" />
-          </g>}</For>
+          {/* a wait and the run that ended it: from the lanes above */}
+          <For each={links()}>{b => <g stroke={colorOf(b.cause)} fill={colorOf(b.cause)} opacity={isOn(b) ? 1 : 0.55}><path d={`M${X(b.t1) - 1} 0V${yOf(b) - 9}`} fill="none" stroke-width={isOn(b) ? 2 : 1.25} stroke-dasharray={isOn(b) ? '' : '3 3'} /><path d={`M${X(b.t1) - 1} ${yOf(b) - 6}l-3.5 -6h7z`} stroke="none" /></g>}</For>
         </g>
-
-        {/* who else ran */}
-        <line x1="0" x2={width()} y1={lanesY() - 6} y2={lanesY() - 6} stroke={P().line} />
-        <text x="12" y={lanesY() + 9} class="axis">meanwhile</text>
-        <g transform={`translate(0 0)`}>
-          <Show when={heldBy().length}>
-            <text x="12" y={laneY(0) + LANE / 2} class="lab" dominant-baseline="middle">Held by</text>
-            <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)"><For each={heldBy()}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}><rect x={c().x} y={laneY(0)} width={Math.max(0.75, c().w - 1)} height={LANE} rx={c().w > 6 ? 3 : 0} fill={colorOf(b.cause)} /><text x={c().x + 6} y={laneY(0) + LANE / 2} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle">{fit(b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}` : 'not known', c().w)}</text></g>}</Show>}</For></g>
-          </Show>
-          <For each={threads()}>{(t, k) => { const y = () => laneY(k() + (heldBy().length ? 1 : 0)); return <>
-            <text x="12" y={y() + LANE / 2} class="lab" dominant-baseline="middle">Thread {t.name}</text>
-            <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)">
-              <rect x="0" y={y()} width={plot()} height={LANE} fill={P().grid} fill-opacity=".6" />
-              <For each={t.bars}>{b => <Show when={clip(b.t0, b.t1)}>{c => { const mine = b.root === p.i || t.kids.has(b.root), fill = () => mine ? P().work : P().busy; return <g class="hit" onPointerMove={e => !drag() && tip(e, () => <><b>{b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}` : 'Code of no request'} <span class="right">{ms(b.us)}</span></b><div class="sub">{b.root === p.i ? 'This one ran.' : t.kids.has(b.root) ? 'Work that this one asked for.' : 'Ran while this one did something else, or waited.'}</div></>, 270)} onPointerLeave={hideTip} onClick={() => pick(b.t0, b.t1)} onDblClick={() => b.root >= 0 && b.root !== p.i && openRoot(b.root)}>
-                <rect x={c().x} y={y() + 2} width={Math.max(0.75, c().w)} height={LANE - 4} fill={fill()} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 60}><text x={c().x + 6} y={y() + LANE / 2} class="on" fill={inkOn(fill())} dominant-baseline="middle">{fit(b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}` : 'code of no request', c().w)}</text></Show></g>; }}</Show>}</For>
-              <For each={t.ahead}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}><rect x={c().x} y={y() + 2} width={c().w} height={LANE - 4} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 40}><text x={c().x + 6} y={y() + LANE / 2} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle">{fit(b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}` : 'code of no request', c().w)}</text></Show></g>}</Show>}</For>
-            </g></>; }}</For>
-        </g>
-        <g transform={`translate(${LEFT} 0)`} pointer-events="none">
-          <Index each={cuts()}>{c => <g><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={H()} fill={P().panel} /><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={H()} fill="url(#cut)" opacity=".45" /><text x={X(c()[0] + L().t0) + 32} y={LEDGER + 17} class="axis" text-anchor="middle">cut</text></g>}</Index>
-          <Show when={drag()}>{d => <rect x={d()[0]} width={d()[1] - d()[0]} y={0} height={H()} fill={P().accent} fill-opacity=".14" stroke={P().accent} stroke-opacity=".5" />}</Show>
-        </g>
+        <Shades h={H()} />
       </svg>
-      <div class="reqkey"><For each={GROUPS.filter(g => used().has(g) || g === 'blocked' && (L().totals.queued ?? 0) > 0)}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><i class="dot pale" />Open, not on the path</span><span class="sub">Drag to zoom. Arrow keys step through the blocks.</span></div>
-      <Story L={L()} pick={pick} on={isOn} rowOf={b => model().rowOf(b.seg)} who={who} />
     </div>
+    <div class="reqkey line1"><For each={GROUPS}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><svg class="dot" width="8" height="8"><rect width="8" height="8" fill={P().blocked} /><rect width="8" height="8" fill="url(#est)" /></svg>Estimated</span><span><i class="dot pale" />Open, not on the path</span><span class="sub cut">Drag to zoom. Arrow keys step through the blocks.</span></div>
+    <Story L={L()} pick={pick} on={isOn} rowOf={b => m().rowOf(b.seg)} who={who} about={about} />
   </div>;
 }
 
-/** The ledger as a table: each line is a part of the elapsed time, in order, and the lines sum to it. */
-function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: number) => void; on: (b: Block) => boolean; rowOf: (b: Block) => Row; who: (b: Block) => string }) {
-  const MOST = 14, [all, setAll] = createSignal(false), E = () => p.L.t1 - p.L.t0 || 1;
-  const list = createMemo(() => blocks(p.L, E() * 0.005)), big = createMemo(() => new Set([...list()].sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, MOST)));
-  const shown = createMemo(() => all() ? list() : list().filter(b => big().has(b))), rest = () => list().length - big().size, left = () => list().filter(b => !big().has(b)).reduce((s, b) => s + b.t1 - b.t0, 0), max = () => Math.max(...list().map(b => b.t1 - b.t0));
-  return <section class="story"><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>Step</span></div>
-    <For each={shown()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, inside = b.seg.inside, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = inside ?? b.root; if (r >= 0 && r !== p.L.root) openRoot(r); }}>
-      <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r">{ms(b.t1 - b.t0)}</span><span class="stbar"><i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} /></span>
-      <span>{CAUSE_TEXT[b.cause]}</span><span class="cut">{inside !== undefined ? <>{data.rec.roots[inside].name} <span class="num sub">#{inside}</span> answered</> : says()}<Show when={hidden(b.seg)}>{h => <span>{says() || inside !== undefined ? '; ' : ''}{h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} kept the thread busy</span>}</Show></span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{f()!.file.split('/').pop()}:{f()!.line}</span></Show></span></button>; }}</For>
-    <Show when={rest() > 0}><button class="btn quiet more" onClick={() => setAll(!all())}>{all() ? `Show the ${MOST} longest` : `Show ${count(rest())} shorter, ${ms(left())} in all`}</button></Show></section>;
+/** The ledger as a table: each line is a part of the elapsed time, in order, and the lines sum to it. It has a place of its own, so the tree above never moves it. */
+function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: number) => void; on: (b: Block) => boolean; rowOf: (b: Block) => Row; who: (b: Block) => string; about: (b: Block) => string }) {
+  let el!: HTMLElement; const E = () => p.L.t1 - p.L.t0 || 1, list = createMemo(() => { let min = E() * 0.005, l = blocks(p.L, min); while (l.length > 150) l = blocks(p.L, min *= 1.7); return l; }), max = () => Math.max(...list().map(b => b.t1 - b.t0));
+  createEffect(on(() => p.L, () => { el.scrollTop = 0; }, { defer: true }));
+  createEffect(on(() => at('s'), () => queueMicrotask(() => el.querySelector('.st.on')?.scrollIntoView({ block: 'nearest' }))));
+  return <section class="story" ref={el}><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>In</span><span>Step</span></div>
+    <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
+      <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} /></span>
+      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
 }
 
-function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; pick: (a: number, b: number) => void; i: Id }) {
-  const w = () => p.row, off = () => w().onUs < p.E * 0.002 && w().kind !== 'root', x = () => 12 + Math.min(w().depth, 10) * 14;
+function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; t0: number; pick: (a: number, b: number) => void }) {
+  const w = () => p.row, child = () => w().kind === 'child', off = () => w().onUs < p.E * 0.002 && w().kind !== 'root' && !w().open_, x = () => 12 + Math.min(w().depth, 10) * 14;
   const place = () => w().place >= 0 ? data.rec.frames[w().place] : undefined;
-  const name = () => w().label || w().sub, extra = () => w().label ? w().sub : '';
-  const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 7); return name().length > n ? name().slice(0, n - 1) + '…' : name(); };
+  const name = () => w().label || w().sub, extra = () => `${w().label ? w().sub : ''}${w().times > 1 ? ` ×${count(w().times)}` : ''}`.trim();
+  const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 7); return clipMid(name(), n); };
   const left = () => { const n = Math.floor((room() - cut().length * 7 - 8) / 5.9); return extra() && n > 4 ? extra().length > n ? extra().slice(0, n - 1) + '…' : extra() : ''; };
-  const childBlocks = createMemo(() => w().child !== undefined ? blocks(a.ledger(w().child!), p.px * 3) : []);
+  const childBlocks = createMemo(() => child() ? blocks(a.ledger(w().child!), p.px * 3) : []), when = () => w().kind === 'wait' ? moments(w().node) : undefined;
   const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${fnText(w().place)}`}</div></Show>
-    <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times.` : ''}</div><Show when={w().child !== undefined}><div class="sub">Click opens #{w().child}.</div></Show></>;
-  const click = () => { hideTip(); if (w().child !== undefined) openRoot(w().child!); else if (w().path.length) { const l = w().path.reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x); p.pick(l.t0, l.t1); } else p.pick(w().t0, w().t1); };
-  const mid = () => p.y + ROW / 2;
+    <Show when={when()}>{m => <div class="kv"><span>Started</span><span>{ms(m().start - p.t0)}</span><span>Ready</span><span>{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().hi - p.t0)}</span><span>Its code ran</span><span>{ms(m().ran - p.t0)}</span></div>}</Show>
+    <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times; these are of the first.` : ''}</div><Show when={child()}><div class="sub">Click opens #{w().child}.</div></Show></>;
+  const click = () => { hideTip(); if (child()) openRoot(w().child!); else if (w().path.length) { const l = w().path.reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x); p.pick(l.t0, l.t1); } else p.pick(w().t0, w().t1); };
+  const mid = () => p.y + ROW / 2, Hatched = (q: { x: number; w: number; y: number; h: number }) => <rect x={q.x} width={q.w} y={q.y} height={q.h} fill="url(#est)" />;
   return <g classList={{ off: off() }}>
     <rect class="rowhit" x="0" y={p.y} width={p.width} height={ROW} onPointerMove={e => e.buttons === 0 && tip(e, about, 320)} onPointerLeave={hideTip} onClick={click} />
     <g pointer-events="none">
-      <text x={x()} y={mid()} class="lab" classList={{ strong: w().kind === 'root', mono: w().kind === 'fn' }} dominant-baseline="middle">{cut()}<Show when={left()}><tspan class="dim" dx="6">{left()}</tspan></Show></text>
+      <text x={x()} y={mid()} class="lab" classList={{ strong: w().kind === 'root' || child(), mono: w().kind === 'fn' }} dominant-baseline="middle">{cut()}<Show when={left()}><tspan class="dim" dx="6">{left()}</tspan></Show></text>
       <text x={LEFT + p.plot + PATH} y={mid()} class="lab num" text-anchor="end" dominant-baseline="middle">{off() ? (w().slack > 0 ? `${ms(w().slack)} spare` : '–') : ms(w().onUs)}</text>
     </g>
     <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)" pointer-events="none">
-      <Index each={w().kind === 'span' || w().kind === 'root' ? [] : w().open}>{o => <Show when={p.clip(o()[0], o()[1])}>{c => <rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().wait} rx={c().w > 4 ? 2 : 0} />}</Show>}</Index>
+      <Index each={w().kind === 'span' || w().kind === 'root' || child() ? [] : w().open}>{o => <Show when={p.clip(o()[0], o()[1])}>{c => <rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().wait} rx={c().w > 4 ? 2 : 0} />}</Show>}</Index>
       <Show when={w().slack > 0 && off() && p.clip(w().t1, w().t1 + w().slack)}>{c => <path d={`M${c().x} ${mid()}h${c().w}m0 -4v8`} stroke={P().faint} fill="none" stroke-dasharray="2 2" />}</Show>
+      <For each={childBlocks()}>{b => <Show when={p.clip(b.t0, b.t1)}>{c => <><rect x={c().x} width={Math.max(0.75, c().w - (c().w > 4 ? 1 : 0))} y={mid() - 8} height={16} fill={colorOf(b.cause)} opacity={off() ? 0.8 : 0.32} rx={c().w > 5 ? 2 : 0} /></>}</Show>}</For>
+      <For each={w().late}>{o => <Show when={p.clip(o.t0, o.t1)}>{c => <><rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().blocked} fill-opacity=".45" /><Show when={o.est}><Hatched x={c().x} w={c().w} y={mid() - 5} h={10} /></Show></>}</Show>}</For>
       <Index each={w().runs}>{o => <Show when={p.clip(o()[0], o()[1])}>{c => w().kind === 'span' ? <rect x={c().x} width={Math.max(2, c().w)} y={mid() - 5} height={10} fill="none" stroke={P().work} rx="2" /> : <rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().busy} />}</Show>}</Index>
-      <Index each={w().path}>{o => <Show when={(o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => <rect x={c().x} width={c().w} y={mid() - (w().kind === 'root' ? 5 : 8)} height={w().kind === 'root' ? 10 : 16} fill={GROUP_OF[o().cause] === 'blocked' ? 'url(#hatch)' : colorOf(o().cause)} rx={c().w > 5 ? 2 : 0} />}</Show>}</Index>
-      <For each={childBlocks()}>{b => <Show when={p.clip(b.t0, b.t1)}>{c => <><rect x={c().x} width={Math.max(0.75, c().w - (c().w > 4 ? 1 : 0))} y={mid() - 7} height={14} fill={colorOf(b.cause)} opacity=".8" rx={c().w > 5 ? 2 : 0} /><Show when={c().w > 60}><text x={c().x + 5} y={mid()} class="on" dominant-baseline="middle" fill={inkOn(colorOf(b.cause))}>{fit(CAUSE_TEXT[b.cause], c().w)}</text></Show></>}</Show>}</For>
+      <Index each={w().path}>{o => <Show when={(o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <><rect x={c().x} width={c().w} y={mid() - thin()} height={thin() * 2} fill={colorOf(o().cause)} rx={c().w > 5 ? 2 : 0} /><Show when={o().est}><Hatched x={c().x} w={c().w} y={mid() - thin()} h={thin() * 2} /></Show></>; }}</Show>}</Index>
     </g>
   </g>;
 }

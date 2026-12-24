@@ -16,11 +16,13 @@ export const fit = (t: string, w: number) => { const n = Math.floor((w - 8) / 6.
 export const guessed = (s: Seg) => (s.est ?? 0) > 1;
 /** Neighbours of one cause as one piece. What is under `least` joins the piece before it. */
 export function pieces(segs: (Seg | Deep)[], t0: number, t1: number, least: number, apart?: (s: Seg) => unknown) {
-  const out: { t0: number; t1: number; cause: Cause; est: boolean; seg: Seg }[] = [];
+  // What a piece is called: the cause that has the most of it, not the one that it starts with.
+  const out: { t0: number; t1: number; cause: Cause; est: boolean; seg: Seg; sum: Map<Cause, number>; guess: number }[] = [];
+  const add = (l: typeof out[number], s: Seg, us: number) => { const v = (l.sum.get(s.cause) ?? 0) + us; l.sum.set(s.cause, v); if (guessed(s)) l.guess += us; if (s.cause !== l.cause && v > (l.sum.get(l.cause) ?? 0)) { l.cause = s.cause; l.seg = s; } l.est = l.guess * 2 > l.t1 - l.t0; };
   let lo = 0, hi = segs.length; while (lo < hi) { const m = (lo + hi) >> 1; if (segs[m].t1 <= t0) lo = m + 1; else hi = m; }
   for (; lo < segs.length && segs[lo].t0 < t1; lo++) {
     const s = segs[lo], x = Math.max(s.t0, t0), y = Math.min(s.t1, t1), l = out[out.length - 1], est = guessed(s);
-    if (l && ((l.cause === s.cause && l.est === est && (!apart || apart(l.seg) === apart(s))) || (y - x < least && l.t1 - l.t0 >= least))) l.t1 = y; else if (l && l.t1 - l.t0 < least) { l.t1 = y; l.cause = s.cause; l.est = est; l.seg = s; } else out.push({ t0: x, t1: y, cause: s.cause, est, seg: s });
+    if (l && ((l.cause === s.cause && l.est === est && (!apart || apart(l.seg) === apart(s))) || y - x < least || l.t1 - l.t0 < least)) { l.t1 = y; add(l, s, y - x); } else out.push({ t0: x, t1: y, cause: s.cause, est, seg: s, sum: new Map([[s.cause, y - x]]), guess: est ? y - x : 0 });
   }
   return out;
 }

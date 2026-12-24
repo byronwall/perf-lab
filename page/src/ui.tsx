@@ -68,6 +68,8 @@ export const Cross = () => <svg width="12" height="12" viewBox="0 0 12 12" strok
 
 /* ---------- entities ---------- */
 export const openRoot = (i: Id, more: Parameters<typeof go>[0] = {}) => { hideTip(); go({ v: 'request', r: i, s: undefined, z: undefined, ...more }); };
+/** A path loses its middle, other text its end. */
+export const clipMid = (t: string, n: number) => t.length <= n ? t : n > 12 && t.includes('/') ? `${t.slice(0, Math.floor(n * 0.4))}…${t.slice(t.length - Math.ceil(n * 0.6) + 1)}` : `${t.slice(0, Math.max(1, n - 1))}…`;
 export function RootCard(p: { i: Id }) {
   const r = () => data.rec.roots[p.i], L = () => a.ledger(p.i);
   const who = () => { const m = new Map<Id, number>(); for (const s of L().segs) { const b = blamed(s); if (b >= 0 && b !== p.i) m.set(b, (m.get(b) ?? 0) + s.t1 - s.t0); } return [...m].sort((x, y) => y[1] - x[1]).slice(0, 3); };
