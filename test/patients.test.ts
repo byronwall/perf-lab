@@ -100,7 +100,9 @@ function check(a: Analysis, truth: any) {
   // child and chain.
   const [child] = of('child'), [chain] = of('chain');
   near(part(child.i, 'child'), truth.child.wall, 'child process');
-  near(a.replay(finding('slow-wait', 'child').change!).of(child.i).now / 1000, truth.child.wall * 0.9, 'child with 10% off the call', 12);
+  // The child runs for truth.child.wall, and its start costs more on a busy machine. 10% off the call saves a tenth of what was recorded.
+  const off = a.replay(finding('slow-wait', 'child').change!).of(child.i);
+  assert.ok(off.saves / 1000 >= 0.08 * truth.child.wall && off.saves <= 0.11 * off.was, `child with 10% off the call saves ${off.saves / 1000} ms of ${off.was / 1000}`);
   near(part(chain.i, 'run', 'self'), truth.chain.wall, 'chain runs');
 
   // Every root is explained, and the unchanged replay gives back the recording.

@@ -42,7 +42,7 @@ export function analyze(rec: Recording) {
     if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no request' : 'nothing recorded';
     if (s.inside !== undefined) return rec.roots[s.inside].name;
     // Never a type name of the runtime (TCPWRAP): the cause says as much in plain words.
-    return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) ? nd.type : '');
+    return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) && nd.type !== nd.kind ? nd.type : '');
   };
   const groups = (): RootGroup[] => {
     if (gs) return gs;
