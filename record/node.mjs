@@ -114,7 +114,8 @@ function hooks() {
   const calls = new WeakMap(), begin = (q, name) => calls.set(q, openSpan(name, { io: 'net' })), end = q => { const s = calls.get(q); if (s != null) { calls.delete(q); closeSpan(s); } };
   subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perf-lab-root', r); });
   for (const c of ['undici:request:trailers', 'undici:request:error']) subscribe(c, ({ request: q }) => end(q));
-  subscribe('http.client.request.start', ({ request: q }) => { begin(q, `${q.method} ${q.host}${url(q.path)}`); const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perf-lab-root', r); });
+  subscribe('http.client.request.created', ({ request: q }) => { const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perf-lab-root', r); }); // at `start` the headers are sent
+  subscribe('http.client.request.start', ({ request: q }) => begin(q, `${q.method} ${q.host}${url(q.path)}`));
   subscribe('http.client.response.finish', ({ request: q }) => end(q));
 
   const get = process.getBuiltinModule, fs = get('fs'), short = p => String(p?.path ?? p).replace(process.cwd() + '/', '');
@@ -305,8 +306,9 @@ function build(end, last) {
     perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
     for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
     const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perfLabMarker') seen.push(t); });
-    const mid = seen.filter(x => x - seen[0] < 50_000); if (!mid.length) throw new Error('no sample hit the clock marker');
-    const shift = us((marks[0][0] + marks[0][1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
+    // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
+    const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
+    const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
