@@ -342,15 +342,21 @@ function threadPool(g: Graph) {
  *  The grant was marked in the run that went on after the wait. That run's node waited for the hold, and it got the hold when its
  *  promise was settled: the holder before gave its place over then. */
 function linkHolds(g: Graph) {
-  const { nodes, runs } = g.rec, used = new Set<Id>();
+  const { nodes, runs } = g.rec, used = new Set<Id>(), rel: Us[][] = g.resources.map(() => []);
   for (const h of g.nodeHold) if (h >= 0) used.add(h);
+  for (const hd of g.holds) if (hd.release >= 0) rel[hd.resource].push(hd.release);
+  for (const l of rel) l.sort((a, b) => a - b);
+  /** The last time before t at which a hold of the resource was given up. */
+  const freed = (res: Id, t: Us) => { const l = rel[res]; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m] <= t) lo = m + 1; else hi = m; } return lo ? l[lo - 1] : -1; };
   g.holds.forEach((hd, h) => {
     if (used.has(h) || hd.grant < 0) return;
     const r = runOfRoot(g, hd.root, hd.grant), n = r < 0 ? -1 : runs[r].node, nd = nodes[n], p = nd ? nd.trigger : -1;
     if (p < 0 || (nd.kind !== 'reaction' && nd.kind !== 'tick') || g.nodeHold[n] >= 0 || firstRun(g, n) !== r) return;
     const at = nodes[p].settled;
     if (at < hd.request || at > hd.grant || nodes[p].settler < 0) return;
-    g.nodeHold[n] = h; g.holds[h] = { ...hd, grant: at };
+    // The place was free when the holder before marked its release, a moment before it settled the promise.
+    const f = freed(hd.resource, at);
+    g.nodeHold[n] = h; g.holds[h] = { ...hd, grant: f >= hd.request ? f : at };
   });
 }
 

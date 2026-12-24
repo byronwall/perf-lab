@@ -215,9 +215,10 @@ test('a recorded lock of the SDK, with no node that says who waited: the grant i
   Object.assign(b.rec.roots[A], { first: a1, last: ta }); Object.assign(b.rec.roots[B], { first: b1, last: tb });
   const a = analyze(b.done()), L = a.ledger(B);
   assert.deepEqual(a.resources.map(r => [r.name, r.inferred]), [['stock', false]], 'no second, inferred lock');
-  // B waited for the lock from its request (2.5) to the hand-over (41.6). A had it until 41.5; for 0.1 nobody did.
+  // B waited for the lock from its request (2.5) until A gave it up (41.5). After that it waited only for the loop: A's run, to 42.
   assert.equal(sum(L.segs, s => s.cause === 'lock' && s.by.resource === 0 && s.by.root === A), 39);
-  assert.equal(sum(L.segs, s => s.cause === 'lock'), 39.1);
+  assert.equal(sum(L.segs, s => s.cause === 'lock'), 39);
+  assert.equal(sum(L.segs, s => s.cause === 'queued' && s.by.root === A), 0.5);
   // With room for two, B does not wait: it goes on at 3, sleeps 40 from 4, and ends at 45. 43 in all.
   near(a.replay([{ capacity: 0, n: 2 }]).of(B).now, ms(43), 100, 'B with room for two');
 });
