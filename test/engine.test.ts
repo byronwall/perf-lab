@@ -204,6 +204,24 @@ test('a home-made lock and pool with no hold records: named from the hand-over b
   near(sum(two.a.ledger(1).segs, s => s.cause === 'request'), 40, 1, 'one hand-over is a wait for another request');
 });
 
+test('a recorded lock of the SDK, with no node that says who waited: the grant is found from the run that went on', () => {
+  // A takes the lock at 0.5 and sleeps 40. In its run 41-42 it lets go at 41.5 and settles the promise that B waits for, at 41.6.
+  // B asked at 2.5. It goes on in the run 42-43, where the SDK marks the grant (42.2), sleeps 40, and ends at 84: 82 in all.
+  const b = builder(), A = b.root('A', 0, 42), B = b.root('B', 2, 84);
+  b.rec.resources.push({ name: 'stock', kind: 'lock', capacity: 1 });
+  const a1 = b.entry(A, 0), ta = b.timer(A, 1, 40, a1), b1 = b.entry(B, 2), pb = b.promise(B, 2.6, b1, 41.6, ta), rb = b.reaction(B, 2.7, b1, pb), tb = b.timer(B, 43, 40, rb);
+  b.rec.holds.push({ resource: 0, root: A, request: ms(0.5), grant: ms(0.5), release: ms(41.5), stack: -1 }, { resource: 0, root: B, request: ms(2.5), grant: ms(42.2), release: ms(83.5), stack: -1 });
+  b.run(a1, 0, 1); b.run(b1, 2, 3); b.run(ta, 41, 42); b.run(rb, 42, 43); b.run(tb, 83, 84);
+  Object.assign(b.rec.roots[A], { first: a1, last: ta }); Object.assign(b.rec.roots[B], { first: b1, last: tb });
+  const a = analyze(b.done()), L = a.ledger(B);
+  assert.deepEqual(a.resources.map(r => [r.name, r.inferred]), [['stock', false]], 'no second, inferred lock');
+  // B waited for the lock from its request (2.5) to the hand-over (41.6). A had it until 41.5; for 0.1 nobody did.
+  assert.equal(sum(L.segs, s => s.cause === 'lock' && s.by.resource === 0 && s.by.root === A), 39);
+  assert.equal(sum(L.segs, s => s.cause === 'lock'), 39.1);
+  // With room for two, B does not wait: it goes on at 3, sleeps 40 from 4, and ends at 45. 43 in all.
+  near(a.replay([{ capacity: 0, n: 2 }]).of(B).now, ms(43), 100, 'B with room for two');
+});
+
 test('GC inside a run, and a wait whose end is only an interval', () => {
   const make = (hog: number) => {
     const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);

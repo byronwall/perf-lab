@@ -86,7 +86,7 @@ export function graph(rec: Recording): Graph {
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
-  ioEnds(g); threadPool(g); handovers(g);
+  linkHolds(g); ioEnds(g); threadPool(g); handovers(g);
   g.holdNode = new Int32Array(g.holds.length).fill(-1);
   for (let i = 0; i < N; i++) if (nodeHold[i] >= 0) g.holdNode[nodeHold[i]] = i;
   const by: number[][] = g.resources.map(() => []);
@@ -318,6 +318,22 @@ function threadPool(g: Graph) {
     const res = g.resources.push({ name: 'thread pool', kind: 'threads', capacity: 4, inferred: true, site: -1 }) - 1;
     list.forEach((j, i) => { g.nodeHold[j.n] = g.holds.push({ resource: res, root: nodes[j.n].root, request: nodes[j.n].init, grant: start[i], release: j.done, stack: nodes[j.n].stack, inferred: true }) - 1; });
   }
+}
+
+/** A recorded hold that waited, with no node that says who waited for it (a hold of the SDK: the lock is the program's own code).
+ *  The grant was marked in the run that went on after the wait. That run's node waited for the hold, and it got the hold when its
+ *  promise was settled: the holder before gave its place over then. */
+function linkHolds(g: Graph) {
+  const { nodes, runs } = g.rec, used = new Set<Id>();
+  for (const h of g.nodeHold) if (h >= 0) used.add(h);
+  g.holds.forEach((hd, h) => {
+    if (used.has(h) || hd.grant < 0) return;
+    const r = runOfRoot(g, hd.root, hd.grant), n = r < 0 ? -1 : runs[r].node, nd = nodes[n], p = nd ? nd.trigger : -1;
+    if (p < 0 || (nd.kind !== 'reaction' && nd.kind !== 'tick') || g.nodeHold[n] >= 0 || firstRun(g, n) !== r) return;
+    const at = nodes[p].settled;
+    if (at < hd.request || at > hd.grant || nodes[p].settler < 0) return;
+    g.nodeHold[n] = h; g.holds[h] = { ...hd, grant: at };
+  });
 }
 
 /** A home-made lock or pool: a root makes a promise, and a run of another root settles it. Group these by the frame that waits for the
