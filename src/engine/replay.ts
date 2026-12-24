@@ -115,7 +115,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       if (q >= 0 && q !== r) {
         P.pred[r] = q; P.off[r] = p!.settled - runs[q].t0; if (late > 0) P.wait[r] = hi - p!.settled;
         if (c >= 0 && c !== r) { P.pred2[r] = c; P.off2[r] = nd.init - runs[c].t0; }
-        if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root) P.cross.push(r);
+        if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root && p!.type !== 'message') P.cross.push(r);
       } else if (c >= 0 && c !== r) { P.pred[r] = c; P.off[r] = nd.init - runs[c].t0; P.wait[r] = Math.max(0, hi - nd.init); }
     }
   }
@@ -345,8 +345,8 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     const F = (r: Id) => m.f ? m.f[r] : 1;
     const overflow = [...A.over].some(h => !base!.over.has(h));
     // An await that waited for another root's work and now does not: the code may take another branch.
-    const flipped = new Set<Id>();
-    for (const r of P.cross) { const q = P.pred[r], c = P.pred2[r]; if (c >= 0 && A.start[q] + P.off[r] * F(q) <= A.start[c] + P.off2[r] * F(c)) flipped.add(nodes[runs[r].node].root); }
+    const flipped = new Map<Id, number>();
+    for (const r of P.cross) { const q = P.pred[r], c = P.pred2[r], n = nodes[runs[r].node]; if (c >= 0 && A.start[q] + P.off[r] * F(q) <= A.start[c] + P.off2[r] * F(c)) flipped.set(n.root, (flipped.get(n.root) ?? 0) + nodes[n.trigger].settled - n.init); }
     const of = (i: Id): Outcome => {
       const was = roots[i].t1 < 0 ? rec.meta.end - roots[i].t0 : roots[i].t1 - roots[i].t0;
       const out = (verdict: Verdict, why: string, now = was, low = now): Outcome => ({ root: i, was, now, low, saves: was - now, verdict, why, known: verdict === 'bound' ? 'bound' : inferred ? 'inferred' : 'measured' });
@@ -365,7 +365,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this root now ends before it. The flow of the code may change.');
       }
-      if (flipped.has(i)) return out('invalid', 'This root waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
+      // A wait that is a small part of the root: the answer stands, as a bound.
+      if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This root waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
+      if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
       if (P.stock.has(i)) return out('bound', 'This root uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
       if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, low);

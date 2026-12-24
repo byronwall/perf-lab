@@ -2,9 +2,9 @@
 import type { Recording, Id, Us, Hold, Resource } from '../recording.ts';
 
 /** What a root waits for at one instant. `self` is time queued behind the root's own other code; `queued` is behind anything else.
- *  `lock`, `pool`, `shared` and `request` are waits for another root's work. `io` is I/O of kind `other`. */
-export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'unknown';
-export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'unknown'];
+ *  `lock`, `pool`, `shared`, `request` and `process` (a message from another process) are waits for another root's work. `io` is I/O of kind `other`. */
+export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'unknown';
+export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'unknown'];
 
 /** A recorded resource, or one the graph proves: a home-made lock or pool, or the libuv thread pool. */
 export type Res = Resource & { inferred: boolean; /** For a home-made lock or pool: the frame that waits. */ site: Id };
@@ -37,6 +37,8 @@ export type Graph = {
   callers: Map<Id, Set<Id>>;
   /** The span that names a node: `GET http://...`, a SQL text. */
   spanOf: Map<Id, Id>;
+  /** The roots that each root began: `roots[x].parent`. */
+  kids: Map<Id, Id[]>;
 };
 
 const cache = new WeakMap<Recording, Graph>();
@@ -61,11 +63,13 @@ export function graph(rec: Recording): Graph {
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
   const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
   for (const st of rec.stacks) { let last = -1; for (const f of st) if (rec.frames[f].kind === 'own') { if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
+  const kids = new Map<Id, Id[]>();
+  rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
   rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
   for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
-    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, callers, spanOf, holdNode: new Int32Array(0),
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, callers, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
@@ -263,7 +267,8 @@ function handovers(g: Graph) {
     const nd = nodes[n], p = nd.trigger;
     if (p < 0 || nd.root < 0) continue;
     const pn = nodes[p], s = pn.settler;
-    if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1) continue;
+    // A message from another process is never a hand-over: its cause is that process.
+    if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1 || pn.type === 'message') continue;
     const from = nodes[s].root, key = site(g.rec, stackOf(g, n) >= 0 ? stackOf(g, n) : pn.stack);
     if (from < 0 || from === nd.root || key < 0) continue;
     if (!groups.has(key)) groups.set(key, []);

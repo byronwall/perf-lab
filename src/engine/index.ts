@@ -1,7 +1,7 @@
 /** The analysis engine. `analyze(rec)` gives the CLI and the page the same answers. Nothing here reads a file or needs Node. */
 import type { Recording, Id, Us } from '../recording.ts';
 import { graph, where, CAUSES, type Cause } from './graph.ts';
-import { ledger, type Ledger, type Seg } from './ledger.ts';
+import { ledger, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem } from './cohort.ts';
@@ -9,8 +9,8 @@ import { findings, type Finding } from './findings.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger, steps } from './ledger.ts';
-export type { Ledger, Seg, Off, Culprit, Step } from './ledger.ts';
+export { ledger, steps, deep } from './ledger.ts';
+export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';
 export { blame } from './blame.ts';
@@ -63,6 +63,8 @@ export function analyze(rec: Recording) {
     /** Recorded resources and holds, then the inferred ones. Segments and changes index these. */
     resources: g.resources, holds: g.holds,
     ledger: of, ledgers, culprit, groups,
+    /** The ledger of a root with each call that another recorded process answered opened: that root's own segments in its place. */
+    deep: (i: Id): Deep[] => deep(of(i), r => of(r)),
     blame: () => bl ??= blame(g, ledgers()),
     /** The slow 5% of the roots of one name against the middle. Failed and unfinished roots are left out. */
     cohort: (name: string): Cohort => cohort(name, rec.roots.flatMap((r, i): CohortItem[] => {

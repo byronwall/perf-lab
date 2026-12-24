@@ -5,7 +5,7 @@ import { frameText, frameKey, runHolding, firstRun, spot, stackOf, where as plac
 import { waitCause, type Ledger, type Seg } from './ledger.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 
-export type Kind = 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'unknown';
+export type Kind = 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
 /** One line of proof. The ids say what to select on the page. */
 export type Evidence = { text: string; root?: Id; node?: Id; t0?: Us; t1?: Us; resource?: Id; frame?: Id };
 export type Finding = {
@@ -38,7 +38,7 @@ export type Finding = {
 };
 
 export const CAUSE_TEXT: Record<Cause, string> = {
-  run: 'own code', self: 'queue behind its own code', queued: 'queue behind other work', lock: 'lock wait', pool: 'pool wait', shared: 'shared work', request: 'another request',
+  run: 'own code', self: 'queue behind its own code', queued: 'queue behind other work', lock: 'lock wait', pool: 'pool wait', shared: 'shared work', request: 'another request', process: 'another process',
   timer: 'timer', net: 'network', fs: 'file system', db: 'database', dns: 'DNS', child: 'child process', threadpool: 'thread pool', io: 'other I/O', gc: 'garbage collection', unknown: 'unknown',
 };
 export function ms(us: number): string {
@@ -118,7 +118,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         }
       }
     }
-    const T = incl[0], out: { frame: Id; deep: Id; us: number }[] = [], scale = T > 0 ? L.cpuOnPath / T : 0;
+    const T = incl[0], out: { frame: Id; deep: Id; us: number }[] = [], scale = 1; // sampled time only: time with no sample is not shared out
     const walk = (v: number, head: number) => {
       const dom = kids[v].find(c => incl[c] >= 0.8 * incl[v]), sig = kids[v].filter(c => incl[c] >= 0.05 * T);
       if (dom !== undefined) return walk(dom, head);
@@ -139,6 +139,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     let longest: Seg | undefined;
     const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Set<Id>; seg: Seg }>();
     for (const s of L.segs) {
+      if (s.cause === 'process') continue; // a message from another process: see `workers`
       if (s.via) {
         const x = hit(s.cause === 'lock' ? 'lock-wait' : s.cause === 'pool' ? 'pool-wait' : 'other-root', s.by.resource >= 0 ? rkey(s.by.resource) : `${s.cause}|${roots[s.via.root].name}`, i, s);
         x.set.add(s.via.root); x.doing.set(s.doing!, (x.doing.get(s.doing!) ?? 0) + s.t1 - s.t0);
@@ -175,7 +176,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const close = () => { const d = chain.map(s => s.t1 - s.t0), us = d.reduce((a, b) => a + b, 0) - Math.max(0, ...d); if (chain.length > 1 && us > bestUs) { best = chain; bestUs = us; } };
     for (const s of waits) {
       const a = chain[chain.length - 1];
-      if (s.t1 - s.t0 < 1000 || taken.has(s.node)) continue;
+      if (s.t1 - s.t0 < 1000 || taken.has(s.node) || nodes[s.node].type === 'frame') continue; // the wait for the browser's next frame is not a step
       if (a && s.node !== a.node && nodes[s.node].init >= a.t1 && s.t0 - a.t1 <= Math.max(500, 0.2 * Math.min(s.t1 - s.t0, a.t1 - a.t0))) chain.push(s);
       else { close(); chain = [s]; }
     }
@@ -382,6 +383,39 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   }
   const off = offPath(g, ledgers);
   if (off) out.push(off);
+
+  // A root that began two or more worker processes of one name. Who waited for whom says if more workers can help.
+  for (const [p, kids] of g.kids) {
+    const L = byRoot.get(p), names = new Map<string, Id[]>();
+    for (const k of kids) if (roots[k].t1 >= 0) names.set(roots[k].name, [...(names.get(roots[k].name) ?? []), k]);
+    for (const [kname, ks] of names) {
+      if (!L || L.open || ks.length < 2) continue;
+      const set = new Set(ks), E = L.t1 - L.t0, name = roots[p].name, did = new Map<Cause, number>();
+      let idle = 0, work = 0, W = 0, a = Infinity, b = 0;
+      for (const k of ks) {
+        const K = byRoot.get(k)!;
+        a = Math.min(a, K.t0); b = Math.max(b, K.t1); work += K.t1 - K.t0;
+        for (const s of K.segs) if (s.cause === 'process' && s.via!.root === p) { idle += s.t1 - s.t0; did.set(s.doing!, (did.get(s.doing!) ?? 0) + s.t1 - s.t0); }
+      }
+      for (const s of L.segs) if (s.cause === 'process' && set.has(s.via!.root)) W += s.t1 - s.t0;
+      if (idle + W <= 0) continue; // the ledgers do not show who waited for whom
+      work -= idle;
+      const own = (L.totals.run ?? 0) + (L.totals.self ?? 0), top = [...did].sort((x, y) => y[1] - x[1])[0], serial = own >= 0.5 * E;
+      out.push({
+        id: '', key: `workers|${name}|${kname}`, kind: 'workers', roots: [p, ...ks], exemplar: p, at: [a, b], minor: false,
+        title: serial ? `More workers cannot make ${name} much faster: ${ms(own)} of ${ms(E)} is its own code.` : `${ks.length} workers of ${name} work ${(work / (b - a)).toFixed(1)} at a time on average.`,
+        evidence: [
+          { text: `${ks.length} workers ran for ${ms(b - a)}. On average ${(work / (b - a)).toFixed(1)} of them worked at one time.`, root: p, t0: a, t1: b },
+          { text: idle > 0 ? `The workers sat idle for ${ms(idle)} in all, with no work from the parent.${top ? ` For ${Math.round(100 * top[1] / idle)}% of that, the parent was in ${CAUSE_TEXT[top[0]]}.` : ''}` : 'The workers did not wait for the parent.', root: ks[0] },
+          { text: `The parent waited ${ms(W)} for the workers. No number of workers can save more than that.`, root: p },
+        ],
+        known: 'measured', how: 'The recorder paired each message between the processes.',
+        saving: { us: W, worst: W, verdict: 'bound', replayed: false, text: `Up to ${ms(W)} on this root, with any number of workers.` },
+        limits: `The parent's own code: ${ms(own)}.`,
+        next: serial ? "Make the parent's own code faster, or move it into the workers." : idle > work ? 'Give each worker more work in one message, so that it waits less.' : 'Add workers, up to the number of CPU cores.',
+      });
+    }
+  }
 
   // A replay costs about one pass over all runs. Give it to the findings with the most to save.
   const rank = (a: Finding, b: Finding) => +a.minor - +b.minor || b.saving.us - a.saving.us || (a.kind === 'off-path-cpu' ? -1 : 0);

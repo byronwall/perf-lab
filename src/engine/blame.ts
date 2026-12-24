@@ -4,7 +4,7 @@ import type { Id } from '../recording.ts';
 import { holders, spot, stackOf, type Graph } from './graph.ts';
 import type { Ledger } from './ledger.ts';
 
-export type How = 'loop' | 'lock' | 'pool' | 'threadpool' | 'shared' | 'request';
+export type How = 'loop' | 'lock' | 'pool' | 'threadpool' | 'shared' | 'request' | 'process';
 export type BlameRow = {
   victim: Id;
   /** The root to blame. -1: code of no root, or nothing recorded. A root can delay itself. */

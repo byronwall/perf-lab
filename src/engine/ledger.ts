@@ -27,6 +27,8 @@ export type Seg = {
   known: Known | 'none';
   /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
   stall: Us;
+  /** A network or child process wait that a root of another process answered: that root. `deep()` opens it. */
+  inside?: Id;
 };
 /** Work of the root that the path did not wait for. */
 export type Off = { node: Id; cause: Cause; t0: Us; /** When it was done. -1: never. */ t1: Us; /** How much later it could be done at no cost. -1: nothing waited for it. */ slack: Us };
@@ -148,7 +150,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         let v = via;
         const from = nodes[s].root, res = g.handover.get(p) ?? -1;
         if (!v && from >= 0 && from !== rootId && from !== nd.root)
-          v = { cause: g.waiters[p] > 1 ? 'shared' : res >= 0 ? heldCause(g.resources[res].kind) : 'request', root: from, stack: nodes[s].stack, resource: g.waiters[p] > 1 ? -1 : res };
+          v = nodes[p].type === 'message' ? { cause: 'process', root: from, stack: nodes[s].stack, resource: -1 }
+            : { cause: g.waiters[p] > 1 ? 'shared' : res >= 0 ? heldCause(g.resources[res].kind) : 'request', root: from, stack: nodes[s].stack, resource: g.waiters[p] > 1 ? -1 : res };
         joins.push({ t, run: r });
         stack.push({ n: nd.creator, stop, via });
         n = s; stop = floor; via = v;
@@ -168,6 +171,14 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     if (s.node >= 0 && !on.has(s.node)) { on.add(s.node); path.push(s.node); }
   }
   joins.reverse();
+  // A call that another recorded process answered: the root that this root began, which lies in the wait.
+  const kids = g.kids.get(rootId);
+  if (kids) for (const s of segs) {
+    if (s.via || (s.cause !== 'net' && s.cause !== 'child' && s.cause !== 'io')) continue;
+    let best = -1, most = 0;
+    for (const k of kids) { const K = rec.roots[k], o = K.t1 < 0 ? 0 : Math.min(K.t1, s.t1) - Math.max(K.t0, s.t0); if (o > most && o >= 0.8 * (K.t1 - K.t0)) { best = k; most = o; } }
+    if (best >= 0) s.inside = best;
+  }
   const off: Off[] = [];
   for (let i = g.rnAt[rootId]; i < g.rnAt[rootId + 1]; i++) {
     const m = g.rn[i], nd = nodes[m];
@@ -213,4 +224,20 @@ export function steps(L: Ledger, dust = 0.005): Step[] {
     const s = top!.seg;
     return { t0: x.segs[0].t0, t1: x.segs[x.segs.length - 1].t1, cause: s.cause, doing: s.doing, by: s.by, via: s.via, node: s.node, known: s.known, segs: x.segs, totals };
   });
+}
+
+/** A segment of a ledger with the calls into other processes opened. `in` lists the roots entered, outermost first.
+ *  `wire` marks the part of a call outside the root that answered it: the network, or the start and exit of a process. */
+export type Deep = Seg & { in: Id[]; wire?: boolean };
+/** The ledger of a root, and in place of each wait that another recorded root answered, the ledger of that root. */
+export function deep(L: Ledger, of: (root: Id) => Ledger, into: Id[] = []): Deep[] {
+  const out: Deep[] = [];
+  for (const s of L.segs) {
+    if (s.inside === undefined || into.includes(s.inside) || s.inside === L.root) { out.push({ ...s, in: into }); continue; }
+    const K = of(s.inside), a = Math.max(K.t0, s.t0), b = Math.min(K.t1, s.t1), path = [...into, s.inside];
+    if (a > s.t0) out.push({ ...s, t1: a, in: into, wire: true });
+    for (const x of deep(K, of, path)) if (x.t1 > a && x.t0 < b) out.push({ ...x, t0: Math.max(x.t0, a), t1: Math.min(x.t1, b) });
+    if (b < s.t1) out.push({ ...s, t0: b, in: into, wire: true });
+  }
+  return out;
 }
