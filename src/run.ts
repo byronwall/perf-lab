@@ -17,7 +17,7 @@ export function recorderEnv(out: string, light = false): NodeJS.ProcessEnv {
 const open = (port: number) => new Promise<boolean>(ok => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); ok(true); }); s.once('error', () => ok(false)); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string; /** The server is ready when this port answers. */ port?: number; seconds?: number };
+export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
 /** Runs a command with the recorder loaded, and returns when it has written its files. */
 export async function record(cmd: string[], o: Options): Promise<number> {
@@ -37,7 +37,7 @@ export async function record(cmd: string[], o: Options): Promise<number> {
       const end = Date.now() + 60_000;
       if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
       if (over) throw new Error('the program ended before the requests could start');
-      const code = await new Promise<number>(ok => spawn('/bin/sh', ['-c', o.drive!], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
+      const go = o.drive, code = typeof go === 'function' ? (await go(), 0) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }

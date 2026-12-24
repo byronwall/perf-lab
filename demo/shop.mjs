@@ -25,6 +25,7 @@ if (process.argv[2] === 'prices') { // the second process
   function renderPage(items, price) { let html = ''; for (const i of items) for (let k = 0; k < 120; k++) html += `<li>${i.name} ${price.price * k}</li>`; return html; }
 
   const routes = {
+    async 'GET /'() { return readFile(new URL('page.html', import.meta.url), 'utf8'); },
     async 'GET /shop'(url) {
       const page = +url.searchParams.get('page'), hit = cache.has(page); note({ cache: hit ? 'hit' : 'miss', page });
       const [items, banner] = await Promise.all([loadItems(page), loadBanner()]);

@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>Shop page</title><button id=load>Load the shop</button> <button id=sort>Sort</button><ul id=list></ul>
+<script>
+const list = document.getElementById('list'), rows = [];
+async function loadShop() { const a = await (await fetch('/search?q=7')).text(); const b = await getPage(3); addRows(b); await new Promise(r => setTimeout(r, 40)); draw(); }
+async function getPage(n) { return (await fetch('/shop?page=' + n)).text(); }
+function addRows(t) { for (let i = 0; i < 4000; i++) rows.push(`${(i * 7919) % 4001} ${t.length}`); }
+function draw() { list.replaceChildren(...rows.map(r => { const l = document.createElement('li'); l.textContent = r; return l; })); }
+function slowSort() { for (let i = 0; i < 1200; i++) for (let k = i + 1; k < 4000; k++) if (rows[k] < rows[i]) [rows[i], rows[k]] = [rows[k], rows[i]]; }
+document.getElementById('load').onclick = loadShop; document.getElementById('sort').onclick = () => { slowSort(); draw(); };
+</script>
