@@ -42,7 +42,9 @@ test('oracle: the ledger, the slack, the blame and the replay table of the 100 m
 });
 
 test('oracle: the slow 5% against the middle', () => {
-  const row = (root: number, own: number, loop: number, pool: number, io: number, unknown: number) => ({ root, elapsed: own + loop + pool + io + unknown, totals: { own, loop, pool, io, unknown }, attrs: { import: loop > 100 ? 'yes' : 'no' } });
+  const row = (root: number, own: number, loop: number, pool: number, io: number, unknown: number) => ({ root, elapsed: own + loop + pool + io + unknown, totals: { own, loop, pool, io, unknown }, attrs: { import: loop > 100 ? 'yes' : 'no' },
+    // Of the I/O, a recorded root B answered a call: 150 in its timer and 10 on the wire in the slow rows, 20 and 5 in the others.
+    inner: { io: { 'B\ntimer': io > 150 ? 150 : 20, '\ntransit': io > 150 ? 10 : 5 } } });
   const items = [
     ...Array.from({ length: 40 }, (_, i) => row(i, 30, 0, 0, 60, 0)), ...Array.from({ length: 20 }, (_, i) => row(40 + i, 38, 4, 0, 70, 8)),
     ...Array.from({ length: 35 }, (_, i) => row(60 + i, 40, 20, 0, 130, 10)), ...Array.from({ length: 5 }, (_, i) => row(95 + i, 40, 310, 290, 200, 60)),
@@ -51,6 +53,8 @@ test('oracle: the slow 5% against the middle', () => {
   assert.deepEqual([c.slowMean, c.midMean, c.gap], [900, 120, 780]);
   assert.deepEqual(Object.fromEntries(c.rows.map(r => [r.cause, r.diff])), { own: 2, loop: 306, pool: 290, io: 130, unknown: 52 });
   assert.equal(c.rows.reduce((a, r) => a + r.diff, 0), c.gap);
+  const io = c.rows.find(r => r.cause === 'io')!;
+  assert.deepEqual([io.inside, io.transit], [[{ cause: 'timer', middle: 20, slow: 150, diff: 130, who: 'B' }], 5], 'I/O +130: all of it is the timer of B; 5 more on the wire');
   assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, slow: 1, all: 0.05 });
   assert.equal(cohort('x', items.slice(0, 39)).enough, false);
   const same = cohort('x', Array.from({ length: 50 }, (_, i) => row(i, 10, 0, 0, 5, 0)));

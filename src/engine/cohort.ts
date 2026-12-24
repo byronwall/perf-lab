@@ -7,6 +7,9 @@ export type CohortItem = {
   totals: Record<string, number>;
   /** By cause, then by culprit: the same time, split. */
   parts?: Record<string, Record<string, number>>;
+  /** By cause, for the calls that another recorded root answered: the time inside that root, by `who\ncause` from its own
+   *  ledger, and the time outside it as `\ntransit`. */
+  inner?: Record<string, Record<string, number>>;
   attrs?: Record<string, string | number>;
 };
 export type CohortRow = {
@@ -17,6 +20,12 @@ export type CohortRow = {
   /** Share of the slow roots where this cause alone is more than the middle's median elapsed time. */
   spread: number;
   culprits: { culprit: string; diff: number }[];
+  /** Where the difference went inside the roots that answered these calls: `who` is the root that the time passed in, `cause` is
+   *  from its own ledger. Largest difference first. */
+  inside: { cause: string; middle: number; slow: number; diff: number; who: string }[];
+  /** The difference of those calls that no answering root explains: the time between the two processes. `diff` less `transit` and
+   *  the `inside` differences is the part in calls that no recorded root answered. */
+  transit: number;
 };
 export type Cohort = {
   name: string; n: number;
@@ -51,7 +60,14 @@ export function cohort(name: string, items: CohortItem[]): Cohort {
     const d = picks.map(([s, m]) => mean(s, get) - mean(m, get)).sort((a, b) => a - b);
     const culprits = new Set<string>();
     for (const x of [...S, ...M]) for (const k in x.parts?.[c]) culprits.add(k);
+    const keys = new Set<string>();
+    for (const x of [...S, ...M]) for (const k in x.inner?.[c]) if (k !== '\ntransit') keys.add(k);
+    const inside = [...keys].map(k => {
+      const [who, cause] = k.split('\n'), at = (x: CohortItem) => x.inner?.[c]?.[k] ?? 0, sl = mean(S, at), mi = mean(M, at);
+      return { cause, middle: mi, slow: sl, diff: sl - mi, who };
+    }).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff));
     out.rows.push({
+      inside, transit: mean(S, x => x.inner?.[c]?.['\ntransit'] ?? 0) - mean(M, x => x.inner?.[c]?.['\ntransit'] ?? 0),
       cause: c, slow, mid, diff: slow - mid, range: [d[4], d[194]], spread: S.filter(x => get(x) > median).length / S.length,
       culprits: [...culprits].map(k => ({ culprit: k, diff: mean(S, x => x.parts?.[c]?.[k] ?? 0) - mean(M, x => x.parts?.[c]?.[k] ?? 0) })).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff)),
     });

@@ -71,12 +71,19 @@ export function analyze(rec: Recording) {
     blame: () => bl ??= blame(g, ledgers()),
     /** Each stretch in which one culprit held a thread while others were ready, by time waited. Their sum is the loop part of `blame()`. */
     stalls: (): Stall[] => st ??= stalls(g, ledgers()),
-    /** The slow 5% of the roots of one name against the middle. Failed and unfinished roots are left out. */
-    cohort: (name: string): Cohort => cohort(name, rec.roots.flatMap((r, i): CohortItem[] => {
-      if (r.name !== name || r.t1 < 0 || r.failed) return [];
-      const L = of(i), parts: Record<string, Record<string, number>> = {};
-      for (const s of L.segs) { const p = parts[s.cause] ??= {}, k = culprit(s); p[k] = (p[k] ?? 0) + s.t1 - s.t0; }
-      return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals, parts, attrs: r.attrs }];
+    /** The slow 5% of the roots of one name against the middle. Failed and unfinished roots are left out. `ids`: only these roots. */
+    cohort: (name: string, ids?: Id[]): Cohort => cohort(name, (ids ?? rec.roots.map((_, i) => i)).flatMap((i): CohortItem[] => {
+      const r = rec.roots[i];
+      if (!r || r.name !== name || r.t1 < 0 || r.failed) return [];
+      const L = of(i), parts: Record<string, Record<string, number>> = {}, inner: Record<string, Record<string, number>> = {};
+      for (const s of L.segs) {
+        const p = parts[s.cause] ??= {}, k = culprit(s); p[k] = (p[k] ?? 0) + s.t1 - s.t0;
+        if (s.inside === undefined) continue;
+        // The call was answered by a recorded root: its ledger says where the time went. Time on the wire stays with this cause.
+        const q = inner[s.cause] ??= {};
+        for (const x of deep({ ...L, segs: [s] }, of)) { if (!x.in.length && !x.wire) continue; const key = x.wire ? '\ntransit' : `${rec.roots[x.in[x.in.length - 1]].name}\n${x.cause}`; q[key] = (q[key] ?? 0) + x.t1 - x.t0; }
+      }
+      return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals, parts, inner, attrs: r.attrs }];
     })),
     findings: (opts?: { replays?: number }): Finding[] => opts ? findings(g, ledgers(), R.replay, opts) : fs ??= findings(g, ledgers(), R.replay),
     replay: (changes: Change[]): Replay => R.replay(changes),
