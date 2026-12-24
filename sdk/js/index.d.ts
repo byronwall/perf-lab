@@ -26,4 +26,4 @@ export function resource(name: string, capacity?: number): {
 export function handoff(): <T>(fn: () => T) => T;
 
 /** True while a recorder is loaded. */
-export const recording: boolean;
+export function recording(): boolean;

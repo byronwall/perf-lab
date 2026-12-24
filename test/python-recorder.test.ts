@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessFile, Root, Run, Id } from '../src/recording.ts';
 import { load } from '../src/load.ts';
+import { analyze } from '../src/engine/index.ts';
 
 const repo = join(import.meta.dirname, '..');
 const truth = JSON.parse(readFileSync(join(repo, 'patients/truth-python.json'), 'utf8'));
@@ -233,5 +234,19 @@ if __name__ == '__main__':
   assert.equal(rec.roots[rec.nodes[linked[0].settler].root].name, 'process work');
   assert.ok(Math.abs(linked[0].settled - linked[0].init - 100_000) < 40_000, `${linked[0].settled - linked[0].init}`);
   assert.ok(waits.some(n => n.kind === 'io'), 'the two equal messages stay a wait with no sender');
+  rmSync(out, { recursive: true });
+});
+
+test('the SDK names jobs, locks and facts, and does nothing without a recorder', () => {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-')), app = join(repo, 'patients/sdk.py'), path = join(repo, 'sdk/python');
+  assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path } }), 'ok False\n');
+  assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: `${join(repo, 'record/python')}:${path}` } }), 'ok True\n');
+  const a = analyze(load(out)), of = (name: string) => a.rec.roots.flatMap((r, i) => r.name === name ? [a.ledger(i)] : []);
+  const waits = (name: string, on: string) => of(name).map(L => L.segs.filter(s => a.culprit(s) === on).reduce((x, s) => x + s.t1 - s.t0, 0) / 1000).sort((x, y) => x - y);
+  assert.ok(waits('nightly', 'price cache')[0] > 30, 'the lock is held for 50 ms, 10 ms of which had passed');
+  const [first, second, third] = waits('page', 'sessions'); // one session of 30 ms for three pages
+  assert.ok(first < 5 && second > 20 && third > 50, `${first} ${second} ${third}`);
+  assert.ok(of('page').every(L => L.t1 - L.t0 < 200_000), '`usable` ends the request before its last 200 ms');
+  assert.deepEqual(a.rec.roots.filter(r => r.name === 'page').map(r => r.attrs.cache), ['miss', 'miss', 'miss']);
   rmSync(out, { recursive: true });
 });

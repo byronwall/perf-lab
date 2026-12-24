@@ -27,7 +27,7 @@ export function overview(a: Analysis, most = 8): string {
 export function finding(a: Analysis, f: Finding): string {
   const line = (k: string, s: string) => s ? `    ${k.padEnd(10)} ${s}` : '';
   return [`${f.id}  ${f.title}`, ...f.evidence.map((e, i) => line(i ? '' : 'Evidence', e.text)), line('Known', `${f.known}. ${f.how}`), line('Saving', f.saving.text), line('Limit', f.limits), line('Next', f.next),
-    line('Open', `root ${f.exemplar}${f.roots.length > 1 ? `, and ${f.roots.length - 1} more` : ''}`)].filter(Boolean).join('\n');
+    line('Open', f.exemplar < 0 ? '' : `root ${f.exemplar}${f.roots.length > 1 ? `, and ${f.roots.length - 1} more` : ''}`)].filter(Boolean).join('\n');
 }
 
 export function root(a: Analysis, i: number): string {

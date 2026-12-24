@@ -12,10 +12,11 @@ import { PerformanceObserver, performance } from 'node:perf_hooks';
 import { isMainThread, threadId } from 'node:worker_threads';
 
 const OUT = process.env.PERF_LAB_OUT;
+const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
 const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
 const MOST = 12e6, MOST_STACKS = 150_000, W = 5;
 const now = () => performance.now();
-const START = now(), ORIGIN = performance.timeOrigin;
+const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
 const gaps = [];
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
@@ -25,7 +26,7 @@ const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, 
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let cur = log[0], at = 0, count = 0, on = false, writing = false;
 function put(op, a, b, c, t) {
-  if (count >= MOST) return;
+  if (writing || count >= MOST) return;
   if (at === CHUNK) { log.push(cur = new Float64Array(CHUNK)); at = 0; }
   cur[at] = op; cur[at + 1] = a; cur[at + 2] = b; cur[at + 3] = c; cur[at + 4] = t;
   at += W; count++;
@@ -68,17 +69,17 @@ const roots = [], spans = [], holds = [], resources = [];
 const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
-const ref = () => { const r = current(); return r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
+const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
-function openRoot(kind, name, attrs, parent) { const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
-function closeRoot(r, failed) { if (roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
-function openSpan(name, attrs = {}) { const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
-function closeSpan(s, attrs) { if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
+function openRoot(kind, name, attrs, parent) { if (writing) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
+function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
+function openSpan(name, attrs = {}) { if (writing) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
+function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
-function ask(res) { const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
+function ask(res) { if (writing) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
 function grant(h) { put(GRANT, h, 0, 0, now()); }
-function release(h) { if (h != null) put(RELEASE, h, 0, 0, now()); }
+function release(h) { if (h != null && h >= 0) put(RELEASE, h, 0, 0, now()); }
 /** Wraps a call that returns a promise or takes a callback last, and times it as a named part. */
 function timed(owner, method, label) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
@@ -96,6 +97,7 @@ function timed(owner, method, label) {
 function hooks() {
   const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/') };
   subscribe('http.server.request.start', ({ request: q, response: s }) => {
+    if (writing) return;
     const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
     s.once('finish', () => { roots[r].attrs.status = s.statusCode; closeRoot(r, s.statusCode >= 500); });
@@ -153,6 +155,7 @@ function finish() {
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
+  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {}
 }
 
@@ -184,9 +187,9 @@ function build(end, last) {
 
   // `stackNow` holds the nodes that run now. A run inside another run (AsyncResource, a request that starts inside the socket's
   // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
-  const boot = make('entry', 'program start', 0, -1, -1), stackNow = [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
+  const boot = make('entry', 'program start', START, -1, -1), stackNow = ATTACH ? [] : [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
   byId.set(1, boot); const ended = new Map(), lastOf = new Map(); let following = -1, burst = 0; // when each node last stopped, and the last node of each root
-  let open = { node: boot, t0: 0, turn: 0 }, turn = 0, booting = true;
+  let open = ATTACH ? null : { node: boot, t0: 0, turn: 0 }, turn = 0, booting = !ATTACH;
   const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
   const start = (node, t) => { open = { node, t0: t, turn }; };
   const top = () => stackNow.at(-1);
@@ -241,7 +244,7 @@ function build(end, last) {
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
     for (const s of S) s.root = 0; for (const h of H) h.root = 0;
-    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(0), t1: us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
+    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
   }
 
   attempt('CPU samples', () => {
@@ -253,7 +256,7 @@ function build(end, last) {
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
-  return { pid: process.pid, argv: process.argv, start: us(0), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
+  return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' })), spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 
@@ -265,9 +268,12 @@ if (OUT) {
   process.nextTick(() => {}); // its `before` marks the end of the program's first synchronous part
   process.on('exit', finish);
   // The runner sends SIGUSR2 to a program that catches SIGTERM and does not end.
+  if (ATTACH) gaps.push('The recorder joined a program that already ran. Work that began before that has no known cause.');
+  else {
   if (isMainThread) process.on('SIGUSR2', () => { finish(); process.kill(process.pid, 'SIGKILL'); });
   if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { if (process.listenerCount(s) > 1) return; finish(); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
+  }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
   globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
-    note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++ };
+    note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++, stop: finish };
 }
