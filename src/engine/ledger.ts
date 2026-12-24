@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, pieces, holders, runBefore, firstRun, type Graph, type Cause } from './graph.ts';
+import { graph, ready, pieces, holders, runBefore, runHolding, firstRun, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -112,7 +112,9 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
 
   for (;;) {
     if (t <= stop) { const f = stack.pop(); if (!f) break; ({ n, stop, via } = f); continue; }
-    const r = n < 0 ? -1 : runBefore(g, n, t);
+    // The run in which t lies; else the last run before t, and the gap between them has no known cause.
+    let r = runHolding(g, n, t);
+    if (r < 0 && n >= 0) r = runBefore(g, n, t);
     if (r < 0) { none(stop, n); continue; }
     const run = runs[r], nd = nodes[n];
     if (run.t1 < t) { none(Math.max(run.t1, stop), n); if (t <= stop) continue; }

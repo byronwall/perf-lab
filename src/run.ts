@@ -41,8 +41,9 @@ export async function record(cmd: string[], o: Options): Promise<number> {
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
-    const hard = o.drive || o.seconds ? setTimeout(() => { console.error('The program did not stop in 30 s, so it was killed. Its recording may be missing.'); try { process.kill(-p.pid!, 'SIGKILL'); } catch {} }, 30_000) : undefined;
-    const code = await done; clearTimeout(hard);
+    const later = (s: number, signal: NodeJS.Signals, text: string) => setTimeout(() => { console.error(text); try { process.kill(-p.pid!, signal); } catch {} }, s * 1000);
+    const timers = alone ? [later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.'), later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.')] : [];
+    const code = await done; timers.forEach(clearTimeout);
     return code;
   } finally { process.off('SIGINT', ignore); }
 }

@@ -258,6 +258,8 @@ if (OUT) {
   hook.enable(); on = true;
   process.nextTick(() => {}); // its `before` marks the end of the program's first synchronous part
   process.on('exit', finish);
+  // The runner sends SIGUSR2 to a program that catches SIGTERM and does not end.
+  if (isMainThread) process.on('SIGUSR2', () => { finish(); process.kill(process.pid, 'SIGKILL'); });
   if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { if (process.listenerCount(s) > 1) return; finish(); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
   globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },

@@ -158,12 +158,14 @@ class Heap {
 function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
   const g = P.g, { runs, roots } = g.rec, M = runs.length, H = g.holds.length, T = g.rec.threads.length;
   const start = new Float64Array(M).fill(NaN), end = new Float64Array(M).fill(NaN), rdy = new Float64Array(M), rc = new Float64Array(M).fill(-Infinity);
+  // A run from outside (a new request) with no recorded arrival was ready at the latest when it ran: it goes first.
+  const key = new Float64Array(M);
   const need = new Int32Array(M), softBy = new Map<Id, Id>(), over = new Set<Id>(), st = new Float64Array(useSoft ? M : 0).fill(-Infinity), sb = new Int32Array(useSoft ? M : 0);
   const G = new Float64Array(H).fill(NaN), reqT = new Float64Array(H).fill(NaN), relT = new Float64Array(H).fill(NaN), early = new Uint8Array(H), gone = new Uint8Array(H);
   const et: number[] = [], ek: number[] = [], ei: number[] = [];
   const events = new Heap((a, b) => et[a] < et[b] || (et[a] === et[b] && (ek[a] < ek[b] || (ek[a] === ek[b] && a < b))));
   const push = (t: number, kind: number, id: number) => { et.push(t); ek.push(kind); ei.push(id); events.push(et.length - 1); };
-  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (rdy[a] < rdy[b] || (rdy[a] === rdy[b] && a < b)))));
+  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (key[a] < key[b] || (key[a] === key[b] && a < b)))));
   const busy = new Float64Array(T).fill(-Infinity), idle = new Uint8Array(T).fill(1);
   const inUse = new Int32Array(g.resources.length), waitq: Id[][] = g.resources.map(() => []), head = new Int32Array(g.resources.length);
   const F = (r: Id) => m.f ? m.f[r] : 1, WF = (r: Id) => m.wf ? m.wf[r] : 1;
@@ -172,6 +174,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
     if (--need[r]) return;
     rdy[r] = rc[r];
     if (useSoft && st[r] > rc[r]) { rdy[r] = st[r]; softBy.set(r, sb[r]); }
+    key[r] = P.pred[r] < 0 && P.runHold[r] < 0 && P.off[r] === runs[r].t0 ? -Infinity : rdy[r];
     push(rdy[r], 2, r);
   };
   const grant = (h: Id, now: number) => {

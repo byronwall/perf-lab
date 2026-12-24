@@ -122,6 +122,7 @@ function turnAt(g: Graph, th: Id, turn: number): number {
 export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
   const { nodes, runs } = g.rec, nd = nodes[n], run = runs[r], t = run.t0;
   const at = g.nrAt[n], prev = g.nr[at] === r ? -1 : runBefore(g, n, t), floor = Math.max(nd.init, prev >= 0 ? runs[prev].t1 : -INF);
+  if (prev >= 0 && nd.kind !== 'io') return [t, t];
   let lo: number, hi: number;
   const h = g.nodeHold[n];
   if (h >= 0 && !nd.io && g.holds[h].grant >= 0) lo = hi = g.holds[h].grant;
@@ -137,8 +138,7 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
       const k = turnAt(g, run.thread, run.turn - 1) - 1;
       lo = k >= g.trAt[run.thread] ? runs[k].t1 : floor;
     } else { hi = t; lo = floor; }
-  } else if (nd.kind === 'entry') lo = hi = t;
-  else lo = hi = nd.init;
+  } else lo = hi = nd.init; // also an entry: its start is when it came in, if the recorder knows
   hi = Math.min(Math.max(hi, floor), t);
   return [Math.min(Math.max(lo, floor), hi), hi];
 }
