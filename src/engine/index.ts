@@ -102,18 +102,20 @@ export function analyze(rec: Recording) {
   const fnd = (): Finding[] => fs ??= findings(g, ledgers(), R.replay);
   /** Fixes that do not add up. For each two of the first 6 findings with a change to replay: the saving of each alone and of both,
    *  over the requests of the two, when the two alone differ from both by over 10%. Less than the sum: they hide the same wait, or the second
-   *  waits behind the first. More: each alone only moves the wait to the other. Stops after about 4 s of replays. */
+   *  waits behind the first. More: each alone only moves the wait to the other. The number of replays goes by the size of the recording, not by the clock: the answer is the same each time. */
   let prs: Pair[] | undefined;
   const pairs = (): Pair[] => {
     if (prs) return prs;
-    const top = fnd().filter(f => f.change && !f.minor).slice(0, 6), t0 = Date.now(), out: Pair[] = [];
+    // k findings cost k replays alone and k(k-1)/2 in pairs.
+    const n = Math.floor(2.4e6 / Math.max(1, rec.runs.length)), k = n >= 21 ? 6 : n >= 15 ? 5 : n >= 10 ? 4 : n >= 6 ? 3 : n >= 3 ? 2 : 0;
+    const top = fnd().filter(f => f.change && !f.minor).slice(0, k), out: Pair[] = [];
     // Each saving is over the requests of the two findings, the same set for all three replays. A request that gets slower counts as 0.
     // A finding whose replay is not valid on its example has no number to add.
-    const reps = top.map(f => { if (Date.now() - t0 > 2000) return undefined; const r = R.replay(f.change!); return r.of(f.exemplar).verdict === 'invalid' ? undefined : r; });
+    const reps = top.map(f => { const r = R.replay(f.change!); return r.of(f.exemplar).verdict === 'invalid' ? undefined : r; });
     const over = (r: Replay, ids: Set<Id>) => { let us = 0; for (const i of ids) { const o = r.of(i); if (o.verdict !== 'invalid') us += Math.max(0, o.saves); } return us; };
     for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) {
       const A = reps[i], B = reps[j];
-      if (!A || !B || Date.now() - t0 > 4000) continue;
+      if (!A || !B) continue;
       const ids = new Set([...top[i].roots, ...top[j].roots]), AB = R.replay([...top[i].change!, ...top[j].change!]);
       if (AB.of(top[i].exemplar).verdict === 'invalid' || AB.of(top[j].exemplar).verdict === 'invalid') continue;
       const alone: [Us, Us] = [over(A, ids), over(B, ids)], both = over(AB, ids), sum = alone[0] + alone[1];

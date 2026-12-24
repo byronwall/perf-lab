@@ -60,7 +60,7 @@ const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word
 
 type Group = { kind: Kind; key: string; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us, Id][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; /** `total` by how it is known: measured, inferred, bound. */ kn: [Us, Us, Us]; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
-export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: as many as a few seconds allow. */ replays?: number } = {}): Finding[] {
+export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: up to 12, fewer for a large recording (about 1.2 million runs in all). */ replays?: number } = {}): Finding[] {
   const rec = g.rec, { roots, nodes, runs, samples } = rec, groups = new Map<string, Group>();
   const elapsed = (i: Id) => roots[i].t1 - roots[i].t0;
   const label = (i: Id) => i < 0 ? 'code of no request' : `${roots[i].name} #${i}`;
@@ -561,10 +561,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   // A replay costs about one pass over all runs. Give it to the findings with the most to save.
   const rank = (a: Finding, b: Finding) => +a.minor - +b.minor || b.weight - a.weight || (a.kind === 'off-path-cpu' ? -1 : 0);
   out.sort(rank);
-  let left = opts.replays ?? 12;
-  const t0 = Date.now();
+  // By the size of the recording, not by the clock: the same recording gives the same findings each time.
+  let left = opts.replays ?? Math.max(2, Math.min(12, Math.floor(1.2e6 / Math.max(1, runs.length))));
   for (const f of out) {
-    if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 2000)) continue;
+    if (!f.change || f.minor || left-- <= 0) continue;
     const on = judge.get(f) ?? { ex: f.exemplar, roots: f.roots }, r = replay(f.change), o = r.of(on.ex);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
