@@ -3,7 +3,7 @@
 import type { Id, Us, Known } from '../recording.ts';
 import { frameText, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
-import { fnsIn } from './stalls.ts';
+import { fnsIn, mix, ranIn } from './stalls.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 
 export type Kind = 'arrival' | 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
@@ -174,8 +174,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const x = hit('loop-blocked', s.by.root >= 0 ? roots[s.by.root].name : '|code of no request', i, s), w = x.who.get(i) ?? x.who.set(i, new Map()).get(i)!;
         w.set(s.by.root, (w.get(s.by.root) ?? 0) + s.t1 - s.t0);
         if (s.by.root >= 0) x.set.add(s.by.root); else x.codes.add(s.by.node);
-        const l = x.wins.get(i) ?? x.wins.set(i, []).get(i)!, e = l[l.length - 1];
-        if (e && e[0] === s.thread && e[2] === s.t0) e[2] = s.t1; else l.push([s.thread, s.t0, s.t1]);
+        // The culprit's runs that this time stands for: where it lay, and what samples show in it.
+        const l = x.wins.get(i) ?? x.wins.set(i, []).get(i)!;
+        const ran = ranIn(g, s.thread, s.by.root, s.span?.[0] ?? s.t0, s.span?.[1] ?? s.t1);
+        for (const y of ran.length ? ran : [s]) { const e = l[l.length - 1]; if (e && e[0] === s.thread && y.t0 - e[2] < 50 && y.t0 >= e[2]) e[2] = y.t1; else l.push([s.thread, y.t0, y.t1]); }
       } else if (s.cause === 'lock' || s.cause === 'pool') { if (s.by.root >= 0) hit(`${s.cause}-wait`, rkey(s.by.resource), i, s).set.add(s.by.root); else hit(`${s.cause}-wait`, rkey(s.by.resource), i, s); }
       else if (s.cause === 'threadpool' && s.by.resource >= 0) hit('threadpool-queue', rkey(s.by.resource), i, s);
       else if (s.cause === 'gc') hit('gc', '', i, s);
@@ -325,8 +327,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const [a, b] = f.at = stretch(ex, s, y => y.node === s.node && !y.via && (y.cause === 'queued' || y.cause === 'self' || y.cause === 'gc'));
         const who = s.by.root, wins = x.wins.get(ex) ?? [], long = Math.max(0, ...wins.map(w => w[2] - w[1]));
         // The functions that samples show over all the waits, not in the one example.
-        const fns = fnsIn(g, s.thread, wins.filter(w => w[0] === s.thread).map(w => [w[1], w[2]])).slice(0, 3), fn = fns[0];
-        const shown = fns.length ? `Samples of all ${wins.length > 1 ? 'these waits' : 'of it'} show ${fns.map(y => `${y.text} ${ms(y.us)}`).join(', ')}.` : '';
+        // A function is named as the thing to move only if it, with what it calls, is at least half of that code. Else the parts say what it was.
+        const mx = mix(g, s.thread, wins.filter(w => w[0] === s.thread).map(w => [w[1], w[2]])), fn = mx.name, gcTop = mx.parts[0]?.text === 'garbage collection';
+        const shown = mx.parts.length ? `Of the ${ms(mx.total)} that this code ran: ${mx.parts.slice(0, 4).map(y => `${y.text} ${ms(y.us)}`).join(', ')}.` : '';
         const others = [...(x.who.get(ex) ?? [])].sort((p, q) => q[1] - p[1]), crowd = others.length >= 3 && others[0][1] < 0.5 * top.us;
         const sync = syncIn(s.thread, wins);
         const itself = () => { if (sync) ev(`${mid(sync.name)} blocks the loop itself: ${ms(sync.us)} of ${wins.length > 1 ? 'these waits' : 'this wait'}${sync.n > 1 ? `, in ${plural(sync.n, 'call')}` : ''}. A synchronous call does not give the loop back before it ends.`, { node: sync.node, t0: sync.t0, t1: sync.t1 }); };
@@ -341,7 +344,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.how = 'The recorder timed each run on the thread.';
           f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
           f.saving.text = `${ms(top.us)} on this request, with the loop to itself.`;
-          f.next = fn ? `Make ${rec.frames[fn.frame].name} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
+          f.next = gcTop ? 'Make these requests allocate less: most of that time is garbage collection.' : fn ? `Make ${rec.frames[fn.frame].name} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
           break;
         }
         if (wins.length > 1) ev(`${label(ex)} waited in the queue of the loop ${wins.length.toLocaleString('en-US')} times, behind ${who < 0 ? 'code that belongs to no request' : plural(new Set([...x.set].filter(r => x.who.get(ex)?.has(r))).size, 'request')}. The longest wait is ${ms(long)}. The others add up to ${ms(top.us - long)}.`, { root: ex, t0: a, t1: b });
@@ -357,7 +360,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.how = s.est === 1 ? 'The runs on the thread are timed. The end of the answering process is recorded.' : s.est ? 'The runs on the thread are timed. When the I/O ended is an estimate.' : s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
         f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
         f.saving.text = `${ms(top.us)} on this request, if that code leaves the loop.`;
-        f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.` : `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
+        if (gcTop) ev(`Garbage collection is the largest part: ${ms(mx.gc)} of the ${ms(mx.total)}. Code that allocates less is the fix, more than code that runs elsewhere.`);
+        f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.`
+          : gcTop ? `Make ${who < 0 ? 'that code' : roots[who].name} allocate less: most of its time on the loop is garbage collection.`
+          : `Move ${fn ? rec.frames[fn.frame].name : who < 0 ? 'that code' : `the code of ${roots[who].name}`} off the loop: a worker thread, or smaller pieces.`;
         break;
       }
       case 'many-waits': {
@@ -572,7 +578,7 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   const rec = g.rec, { samples, runs, nodes } = rec, T = rec.threads.length;
   const wins: [Us, Us][][] = Array.from({ length: T }, () => []);
   let n = 0;
-  for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push([s.t0, s.t1]); }
+  for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push(s.span ?? [s.t0, s.t1]); }
   for (const w of wins) { w.sort((a, b) => a[0] - b[0]); let k = 0; for (const x of w) { if (k && x[0] <= w[k - 1][1]) w[k - 1][1] = Math.max(w[k - 1][1], x[1]); else w[k++] = x; } w.length = k; }
   const total = new Map<Id, number>(), on = new Map<Id, number>(), at = new Int32Array(T);
   let all = 0;

@@ -20,7 +20,7 @@ export { cohort } from './cohort.ts';
 export type { Cohort, CohortRow, CohortItem } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';
 export type { Finding, Evidence, Kind } from './findings.ts';
-export { stalls, fnsIn } from './stalls.ts';
+export { stalls, fnsIn, mix, ranIn } from './stalls.ts';
 export type { Stall } from './stalls.ts';
 
 /** Roots of one name. Times are of the roots that ended. */

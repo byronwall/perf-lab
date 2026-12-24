@@ -22,6 +22,9 @@ export type Seg = {
   /** The root whose work this is. */
   root: Id;
   by: Culprit;
+  /** A segment that is the sum of many short ones (a queue behind hundreds of runs): the time in which they lay. The segment's own
+   *  place inside that time says nothing; its length is exact. */
+  span?: [Us, Us];
   /** In a wait for another root: the root that handed over at the end of the wait, and the stack of the node that did so. */
   via?: { root: Id; stack: Id };
   known: Known | 'none';
@@ -103,12 +106,12 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     const all = rev.splice(mark), step = (top - a) / 16, out: Seg[] = [];
     let at = top;
     for (let i = 0; i < all.length;) {
-      const w = Math.min(15, Math.floor((top - all[i].t1) / step)), m = new Map<string, { s: Seg; us: Us; long: Us }>();
+      const w = Math.min(15, Math.floor((top - all[i].t1) / step)), m = new Map<string, { s: Seg; us: Us; long: Us; a: Us; b: Us }>();
       for (; i < all.length && Math.min(15, Math.floor((top - all[i].t1) / step)) === w; i++) {
         const x = all[i], d = x.t1 - x.t0, k = `${x.cause}|${x.doing}|${x.by.root}|${x.known}|${x.thread}|${x.est}|${x.by.root < 0 && x.cause !== 'unknown' ? x.by.node : ''}`, v = m.get(k);
-        if (!v) m.set(k, { s: x, us: d, long: d }); else { v.us += d; if (d > v.long) { v.long = d; v.s = x; } }
+        if (!v) m.set(k, { s: x, us: d, long: d, a: x.t0, b: x.t1 }); else { v.us += d; v.a = x.t0; if (d > v.long) { v.long = d; v.s = x; } }
       }
-      for (const v of m.values()) { out.push({ ...v.s, t1: at, t0: at - v.us }); at -= v.us; }
+      for (const v of m.values()) { out.push({ ...v.s, t1: at, t0: at - v.us, span: [v.a, v.b] }); at -= v.us; }
     }
     rev.push(...out);
   };

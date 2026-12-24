@@ -233,6 +233,22 @@ test('a timer that repeats: the ticks before the last are code on the path, and 
   near(a.replay([{ speed: { code: T }, k: 10 }]).of(A).now, ms(35), 1, 'A with ticks of 4 ms');
 });
 
+test('a stall is one run, also when garbage collection cuts it, and has the name of a function only if that function is half of it', () => {
+  // H holds the loop 10-60, with a collection 30-40. A's file answer is there at 12; its callback runs at 60.
+  // Samples put 10-30 in the function `big`. With no sample of 40-60, `big` is 20 of the 50: no name. With them it is 40: the name.
+  const world = (all: boolean) => {
+    const b = builder(), A = b.root('A', 0, 61), H = b.root('H', 10, 60), a1 = b.entry(A, 0), F = b.io(A, 'fs', 1, 12, a1), h1 = b.entry(H, 10), big = b.frame('big');
+    b.run(a1, 0, 1); b.run(h1, 10, 60); b.run(F, 60, 61);
+    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(30), t1: ms(40), detail: '' });
+    for (let t = 11; t <= (all ? 60 : 30); t++) if (t <= 30 || t > 40) b.rec.samples.push({ thread: 0, t: ms(t), us: 1000, stack: big });
+    Object.assign(b.rec.roots[A], { first: a1, last: F }); Object.assign(b.rec.roots[H], { first: h1, last: h1 });
+    return analyze(b.done()).stalls().map(s => [s.root, s.t0, s.t1, s.waited, s.site, s.parts.map(p => [p.text, p.us])]);
+  };
+  // A waited 12-60 behind H: 38 in its queue, and 10 for the collection, which is not the queue.
+  assert.deepEqual(world(false), [[1, ms(10), ms(60), ms(38), '', [['big (app.js:1)', ms(20)], ['no sample', ms(20)], ['garbage collection', ms(10)]]]]);
+  assert.deepEqual(world(true), [[1, ms(10), ms(60), ms(38), 'big (app.js:1)', [['big (app.js:1)', ms(40)], ['garbage collection', ms(10)]]]]);
+});
+
 test('GC inside a run, and a wait whose end is only an interval', () => {
   const make = (hog: number) => {
     const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);
