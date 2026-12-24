@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Id, ProcessFile, Recording } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string };
+export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
 
 /** Joins the files of every process of one recording. */
 export function load(folder: string): Recording {
@@ -14,7 +14,7 @@ export function load(folder: string): Recording {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
-  const out: Recording = { meta: { ...info, end, gaps: [] }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [] };
+  const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];

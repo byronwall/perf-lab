@@ -4,6 +4,7 @@ import { load } from './load.ts';
 import { visit } from './browser.ts';
 import { record } from './run.ts';
 import { analyze } from './engine/index.ts';
+import { compareText } from './compare.ts';
 import { overview, root } from './text.ts';
 
 const HELP = `perf-lab: says what every request, click or command waited for, and what a fix would save.
@@ -17,6 +18,7 @@ const HELP = `perf-lab: says what every request, click or command waited for, an
       --light                             Costs less: no source line for each await.
   perf-lab explain DIR [--all] [--json]   Prints the findings of a recording again.
   perf-lab root DIR N                     Prints where the time of request N went, step by step.
+  perf-lab compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, the findings that are gone or new.
 `;
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
@@ -41,5 +43,6 @@ try {
     say(''); explain(out); say(`\nRecording: ${out}`);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
+  else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
   else { say(HELP); if (verb && verb !== '--help' && verb !== 'help') process.exitCode = 2; }
 } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exitCode = 1; }

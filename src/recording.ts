@@ -31,6 +31,8 @@ export type Meta = {
   machine: string;
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** How long one fixed piece of work took at each time, in microseconds. Longer means that the machine was busy or slow. */
+  pace?: [Us, number][];
 };
 
 export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser'; /** The main loop, or a worker. */ loop: boolean };

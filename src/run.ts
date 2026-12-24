@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
-import { saveInfo } from './load.ts';
+import { saveInfo, type RunInfo } from './load.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
 
@@ -17,6 +17,10 @@ export function recorderEnv(out: string, light = false): NodeJS.ProcessEnv {
 const open = (port: number) => new Promise<boolean>(ok => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); ok(true); }); s.once('error', () => ok(false)); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
+/** A fixed piece of work, about 1 ms, and how long it took in microseconds. It runs in this process, not in the program. */
+function unit() { const t = performance.now(); let h = 1; for (let i = 0; i < 1_000_000; i++) h = Math.imul(h ^ i, 16777619); kept ^= h; return (performance.now() - t) * 1000; }
+let kept = 0;
+
 export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
 /** Runs a command with the recorder loaded, and returns when it has written its files. */
@@ -24,7 +28,9 @@ export async function record(cmd: string[], o: Options): Promise<number> {
   mkdirSync(o.out, { recursive: true });
   for (const f of readdirSync(o.out)) if (/^proc-.*\.json$/.test(f)) rmSync(join(o.out, f));
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
-  saveInfo(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores` });
+  const info: RunInfo = { title: o.title ?? cmd.join(' '), command: cmd.join(' '), date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
+  for (let i = 0; i < 20; i++) unit(); // compiled before the first one counts
+  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), Math.round(unit())]); }, 100);
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
   let over = false;
@@ -45,5 +51,5 @@ export async function record(cmd: string[], o: Options): Promise<number> {
     const timers = alone ? [later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.'), later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.')] : [];
     const code = await done; timers.forEach(clearTimeout);
     return code;
-  } finally { process.off('SIGINT', ignore); }
+  } finally { process.off('SIGINT', ignore); clearInterval(beat); saveInfo(o.out, info); }
 }
