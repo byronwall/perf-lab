@@ -1,0 +1,97 @@
+/** What a recorder saw, after `load.ts` joined the files of every process. Recorders write it, the engine reads it, the page embeds it.
+ *  Every time is a whole number of microseconds since the recording started. An Id is an index into the array of that kind; -1 is "none". */
+export type Us = number;
+export type Id = number;
+
+export type Recording = {
+  meta: Meta;
+  threads: Thread[];
+  roots: Root[];
+  nodes: Node[];
+  /** Sorted by thread, then t0. Runs on one thread never overlap. */
+  runs: Run[];
+  resources: Resource[];
+  holds: Hold[];
+  /** Sorted by thread, then t0. */
+  pauses: Pause[];
+  spans: Span[];
+  frames: Frame[];
+  /** Frame ids, outermost first. */
+  stacks: Id[][];
+  /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
+  samples: Sample[];
+};
+
+export type Meta = {
+  title: string;
+  command: string;
+  date: string;
+  /** Length of the recording. */
+  end: Us;
+  machine: string;
+  /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
+  gaps: string[];
+};
+
+export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser'; /** The main loop, or a worker. */ loop: boolean };
+
+/** The thing a person waits for: a request, a click, a command, a job. */
+export type Root = {
+  kind: 'http' | 'command' | 'interaction' | 'job';
+  /** The group it belongs to, such as `GET /api/board`. No ids or query strings. */
+  name: string;
+  t0: Us;
+  /** -1 when it had not ended when the recording stopped. */
+  t1: Us;
+  /** The node whose run began it, and the node whose run ended it. */
+  first: Id;
+  last: Id;
+  failed: boolean;
+  attrs: Record<string, string | number>;
+  /** The root that caused this one from another process. */
+  parent: Id;
+};
+
+export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'other';
+
+/** One async step: a thing that is created, may wait, and then runs. */
+export type Node = {
+  /** entry: a run with no recorded cause, such as program start or a new connection. reaction: code after an await, or a `then`. */
+  kind: 'entry' | 'reaction' | 'timer' | 'io' | 'tick' | 'immediate';
+  /** The runtime's own name for it: PROMISE, Timeout, FSREQPROMISE, asyncio.Handle. */
+  type: string;
+  init: Us;
+  /** The node that was running at init. */
+  creator: Id;
+  /** For a reaction: the promise or future it waits for. */
+  trigger: Id;
+  root: Id;
+  /** Stack at init. The innermost frame of the user's own code is the site. */
+  stack: Id;
+  /** When a promise or future settled, and the node that was running then. -1 when it never did, or is not a promise. */
+  settled: Us;
+  settler: Id;
+  /** For a timer: its delay. */
+  delay: Us;
+  /** For I/O. `detail` is a SQL text, a file, a host and path, or a command. */
+  io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us };
+  /** The grant this node waited for. */
+  hold?: Id;
+};
+
+export type Run = {
+  node: Id; thread: Id; t0: Us; t1: Us;
+  /** The loop iteration, when the runtime tells. Counts up on one thread. */
+  turn: number;
+};
+
+export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capacity: number };
+export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
+export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string };
+/** A named part, from the SDK or from a library the recorder knows. */
+export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
+export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
+export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
+
+/** How a number is known. */
+export type Known = 'measured' | 'inferred' | 'bound';

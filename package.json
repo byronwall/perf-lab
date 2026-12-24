@@ -1,0 +1,13 @@
+{
+  "name": "perf-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Says what every request, click or command waited for, and what a fix would save.",
+  "bin": { "perf-lab": "src/cli.ts" },
+  "scripts": {
+    "test": "node --test 'test/*.test.ts'",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": { "@types/node": "^24.0.0", "typescript": "^5.9.0" }
+}

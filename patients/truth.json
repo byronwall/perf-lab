@@ -1,0 +1,14 @@
+{
+  "clean":   { "wall": 20,  "cause": "timer", "fix": "none" },
+  "serial":  { "wall": 120, "cause": "timer", "fix": "run 3 independent steps together", "whatif_parallel": 50 },
+  "fanout":  { "wall": 100, "cause": "timer", "critical": "slowShard", "whatif_without_critical": 15 },
+  "race":    { "wall": 30,  "cause": "timer", "not_critical": "the 200 ms loser" },
+  "hog":     { "wall": 120, "cause": "running", "function": "buildReport" },
+  "victim":  { "wall": 123, "cause": "blocked by the event loop", "ready_after": 10, "blamed": "hog", "function": "buildReport" },
+  "lock":    { "walls": [40, 80, 120, 160], "cause": "waiting for another request", "holder": "lock" },
+  "pool":    { "walls": [50, 50, 100, 100, 150, 150], "cause": "waiting for another request", "holder": "pool", "size": 2 },
+  "shared":  { "wall": 90,  "cause": "timer", "owner": "the first request", "note": "the 2 others wait for work that the first request started" },
+  "threads": { "cause": "thread pool", "queued": 4, "size": 4 },
+  "child":   { "wall": 80,  "cause": "child process" },
+  "chain":   { "wall": 80,  "cause": "running", "note": "20 microtask turns with no gap: other requests cannot run" }
+}
