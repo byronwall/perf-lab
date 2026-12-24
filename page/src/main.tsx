@@ -7,6 +7,9 @@ import { unpack } from './bytes.ts';
 import { startAt } from './state.ts';
 import { isBefore } from './views/Compare.tsx';
 import { warm } from './request.ts';
+import { events } from './events.ts';
+import { weigh } from './flame.tsx';
+import { loopQueue, usedThreads } from './views/Threads.tsx';
 
 const [state, set] = createSignal<'wait' | 'ready' | string>('wait');
 render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state() === 'wait' ? 'Reading the recording…' : state()}</div>}><App /></Show>, document.getElementById('app')!);
@@ -18,5 +21,5 @@ render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state
   const data = await unpack(bytes);
   document.title = `${data.rec.meta.title} · perf-lab`;
   if (data.compare && !isBefore()) startAt('compare');
-  start(data, bytes); set('ready'); setTimeout(warm, 900);
+  start(data, bytes); set('ready'); setTimeout(() => { events(); usedThreads().forEach(loopQueue); setTimeout(() => { weigh(); warm(); }, 60); }, 700);
 })().catch(e => { console.error(e); set(`The page cannot read its recording: ${e.message}`); });

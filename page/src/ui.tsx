@@ -112,7 +112,7 @@ export function Code(p: { f: Id; around?: number }) {
 /* ---------- parts of a page ---------- */
 export const Head = (p: { t: string; n?: number | string; sub?: JSX.Element; children?: JSX.Element }) => <div class="head"><h2>{p.t}<Show when={p.n !== undefined}> <span class="n">{typeof p.n === 'number' ? count(p.n) : p.n}</span></Show></h2><Show when={p.sub}><span class="sub">{p.sub}</span></Show>{p.children}</div>;
 export function Seg<T extends string>(p: { of: [T, string][]; on: T; pick: (v: T) => void }) {
-  return <div class="segs"><For each={p.of}>{([v, t]) => <button class="seg" classList={{ on: p.on === v }} aria-pressed={p.on === v} onClick={() => p.pick(v)}>{t}</button>}</For></div>;
+  return <div class="segs" role="radiogroup"><For each={p.of}>{([v, t]) => <button class="seg" classList={{ on: p.on === v }} role="radio" aria-checked={p.on === v} onClick={() => p.pick(v)}>{t}</button>}</For></div>;
 }
 /** Shows the first `most`; one button shows the rest and stays where the list ends. */
 export function Some<T>(p: { of: T[]; most?: number; word?: string; children: (x: T, i: () => number) => JSX.Element }) {
@@ -127,7 +127,7 @@ export function Copy(p: { text: () => string; label: string }) {
 }
 
 /** A canvas that follows its width, the screen's pixels and the theme. `draw` runs again when a signal it reads changes. */
-export function Canvas(p: { h: number; draw: (c: CanvasRenderingContext2D, w: number, h: number) => void; label: string; class?: string; ref?: (el: HTMLCanvasElement) => void } & Pick<JSX.HTMLAttributes<HTMLCanvasElement>, 'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerLeave' | 'onDblClick'>) {
+export function Canvas(p: { h: number; draw: (c: CanvasRenderingContext2D, w: number, h: number) => void; label: string; class?: string; ref?: (el: HTMLCanvasElement) => void } & Pick<JSX.HTMLAttributes<HTMLCanvasElement>, 'onPointerDown' | 'onPointerMove' | 'onPointerUp' | 'onPointerLeave' | 'onDblClick'> & { /** Keys for what the pointer does here. It then takes the focus. */ keys?: (e: KeyboardEvent) => boolean; onBlur?: () => void }) {
   let el!: HTMLCanvasElement;
   const [w, setW] = createSignal(0);
   onMount(() => { const o = new ResizeObserver(() => setW(el.clientWidth)); o.observe(el); onCleanup(() => o.disconnect()); p.ref?.(el); });
@@ -139,7 +139,7 @@ export function Canvas(p: { h: number; draw: (c: CanvasRenderingContext2D, w: nu
     c.font = '11px "Inter Variable", sans-serif'; c.textBaseline = 'middle';
     p.draw(c, width, h);
   });
-  return <canvas ref={el} class={p.class} role="img" aria-label={p.label} style={{ height: `${p.h}px` }} onPointerDown={p.onPointerDown} onPointerMove={p.onPointerMove} onPointerUp={p.onPointerUp} onPointerLeave={p.onPointerLeave} onDblClick={p.onDblClick} />;
+  return <canvas ref={el} class={p.class} role={p.keys ? 'application' : 'img'} tabIndex={p.keys ? 0 : undefined} onKeyDown={e => { if (!e.metaKey && !e.ctrlKey && !e.altKey && p.keys?.(e)) { e.preventDefault(); e.stopPropagation(); } }} onBlur={() => p.onBlur?.()} aria-label={p.label} style={{ height: `${p.h}px` }} onPointerDown={p.onPointerDown} onPointerMove={p.onPointerMove} onPointerUp={p.onPointerUp} onPointerLeave={p.onPointerLeave} onDblClick={p.onDblClick} />;
 }
 /** Diagonal lines over a rectangle, for time that was ready but blocked. */
 export function hatch(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string) {

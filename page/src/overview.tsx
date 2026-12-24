@@ -132,6 +132,12 @@ export function Overview() {
   };
   const cancel = (e: KeyboardEvent) => { if (e.key === 'Escape' && drag()) { from = -1; setDrag(undefined); } };
   onMount(() => { addEventListener('keydown', cancel); onCleanup(() => removeEventListener('keydown', cancel)); });
+  /** Left and right go through the named runs, Enter opens one. */
+  const keys = (e: KeyboardEvent) => {
+    if (e.key === 'Enter') { const v = hover()?.e; if (v) go({ v: 'who', s: `b:${v.i}`, p: undefined }); return !!v; }
+    const d = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!d || !names.length) return false;
+    const k = names.findIndex(m => m.e === hover()?.e), n = names[k < 0 ? 0 : Math.max(0, Math.min(names.length - 1, k + d))]; setHover({ x: x((n.e.t0 + n.e.t1) / 2), root: -1, e: n.e }); return true;
+  };
   const mix = createMemo(() => { const n = GROUPS.map(() => 0); for (const i of S.scope().ids) n[main[i]]++; return n; });
 
   return <section class="over">
@@ -139,7 +145,7 @@ export function Overview() {
       <For each={GROUPS}>{(g, i) => <span class="key" classList={{ zero: !mix()[i()] }}><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]} <b class="num" style={{ 'min-width': `${count(data.rec.roots.length).length}ch` }}>{count(mix()[i()])}</b></span>}</For>
       <span class="grow" /><span class="sub cut"><Show when={lit()} fallback="Drag to choose a time range.">{l => `In color: ${l().what}`}</Show></span></div>
     <div class="stack"><Canvas h={H} draw={draw} label={`${count(rec.roots.length)} ${noun()} over ${ms(end)}. The longest waits were behind ${top.map(e => `${bareName(e)}, ${ms(e.t1 - e.t0)}`).join('; ')}.`} />
-      <Canvas h={H} draw={over} label="Cursor" class="overplot" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} /></div>
+      <Canvas h={H} draw={over} label="The recording over time. Left and right step through the longest runs, Enter opens one." class="overplot" keys={keys} onBlur={() => setHover(undefined)} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} /></div>
   </section>;
 }
 /** An event in a tip: who ran, for how long, and who waited. */

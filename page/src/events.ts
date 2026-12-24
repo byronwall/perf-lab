@@ -7,6 +7,7 @@ import { a, data, named, noun, once, S, threadName } from './data.ts';
 import { at, view } from './state.ts';
 import { lane } from './request.ts';
 
+export type Part = { text: string; us: number; frame?: Id };
 export type Event = {
   i: number; thread: Id; /** A lock or a pool, or -1. */ resource: Id;
   /** The request that ran or held. -1: code of no request, or many holders. */ root: Id; node: Id;
@@ -16,6 +17,7 @@ export type Event = {
   /** When the queue was empty again. -1: not known. */ drained: number;
   /** Waiting after the end that would not be there without it: an estimate. -1: none. */ after: number;
   /** The function that ran, or the name of the lock or pool. */ name: string;
+  /** What the stretch was by samples, largest first. Empty for a lock or a pool. */ parts: Part[];
   /** The part of the stretch in which that one request ran. A low share: many short runs, one after the other. */ share: number;
 };
 const HELD = (s: Seg) => s.by.resource >= 0 && (s.cause === 'lock' || s.cause === 'pool' || s.cause === 'threadpool');
@@ -25,14 +27,16 @@ export const events = once((): Event[] => {
   // One long run can be in the list more than once, cut by a pause. It is one event.
   for (const s of [...a.stalls()].sort((x, y) => x.t0 - y.t0 || y.t1 - x.t1)) {
     const k = `${s.thread}|${s.root}|${s.node < 0}`; let had = open.get(k);
-    if (!had || s.t0 > had.e.t1 + 50) { had = { e: { thread: s.thread, resource: -1, root: s.root, node: s.node, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: s.site, share: 1 }, per: new Map(), top: 0 }; open.set(k, had); all.push(had); }
+    if (!had || s.t0 > had.e.t1 + 50) { had = { e: { thread: s.thread, resource: -1, root: s.root, node: s.node, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: s.site, share: 1, parts: [] }, per: new Map(), top: 0 }; open.set(k, had); all.push(had); }
     for (const v of s.victims) had.per.set(v.root, (had.per.get(v.root) ?? 0) + v.us);
+    for (const x of (s as { parts?: Part[] }).parts ?? []) { const l = had.e.parts.find(p => p.text === x.text); if (l) l.us += x.us; else had.e.parts.push({ ...x }); }
     had.e.t1 = Math.max(had.e.t1, s.t1); had.e.drained = Math.max(had.e.drained, s.drained); had.e.after = Math.max(had.e.after, s.after);
     if (s.waited > had.top) { had.top = s.waited; had.e.node = s.node; had.e.name = s.site; }
   }
   for (const { e, per } of all) {
     e.victims = [...per].filter(([r]) => r !== e.root).map(([root, us]) => ({ root, us })).sort((x, y) => y.us - x.us);
     e.waited = e.victims.reduce((s, v) => s + v.us, 0); e.name = named(e.name) || (e.node < 0 ? 'nothing recorded ran' : e.root >= 0 ? data.rec.roots[e.root].name : `code of no ${noun(1)}`);
+    for (const x of e.parts) x.text = named(x.text); e.parts.sort((x, y) => y.us - x.us);
     if (e.drained < e.t1) e.drained = -1;
     if (e.t1 - e.t0 > 5000) e.share = lane(e.thread, e.t0, e.t1, 0).reduce((s, b) => s + (b.root === e.root ? b.us : 0), 0) / (e.t1 - e.t0);
     out.push(e);
@@ -43,7 +47,7 @@ export const events = once((): Event[] => {
     let e: Omit<Event, 'i'> | undefined, per = new Map<Id, number>();
     const end = () => { if (e) { e.victims = [...per].map(([root, us]) => ({ root, us })).sort((x, y) => y.us - x.us); out.push(e); } };
     for (const s of list.sort((x, y) => x.t0 - y.t0)) {
-      if (!e || s.t0 > e.t1 + 200) { end(); per = new Map(); e = { thread: -1, resource: r, root: -1, node: -1, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: a.resources[r].name, share: 1 }; }
+      if (!e || s.t0 > e.t1 + 200) { end(); per = new Map(); e = { thread: -1, resource: r, root: -1, node: -1, t0: s.t0, t1: s.t1, waited: 0, victims: [], drained: -1, after: -1, name: a.resources[r].name, share: 1, parts: [] }; }
       e.t1 = Math.max(e.t1, s.t1); e.drained = e.t1; e.waited += s.t1 - s.t0; per.set(s.root, (per.get(s.root) ?? 0) + s.t1 - s.t0);
     }
     end();

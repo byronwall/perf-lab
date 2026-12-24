@@ -29,9 +29,10 @@ export function unpack<T>(p: Packed): T[] {
     else if (c.how === 'from') { const b = plain[c.from!] as number[]; for (let r = 0; r < p.size; r++) n[r] += b[r]; }
     plain[k] = n;
   }
-  const out = new Array<T>(p.size), last = keys.length;
-  for (let r = 0; r < p.size; r++) { const o: Record<string, unknown> = {}; for (let k = 0; k < last; k++) o[keys[k]] = plain[keys[k]][r]; out[r] = o as T; }
-  return out;
+  // A literal written for these keys: a loop over the keys takes six times as long for half a million rows.
+  if (!keys.length) return [];
+  const make = new Function('c', 'n', `const o = new Array(n), ${keys.map((k, i) => `c${i} = c[${JSON.stringify(k)}]`).join(', ')}; for (let r = 0; r < n; r++) o[r] = { ${keys.map((k, i) => `${JSON.stringify(k)}: c${i}[r]`).join(', ')} }; return o;`);
+  return make(plain, p.size) as T[];
 }
 /** The long lists of a recording, and the column that their other times are near. */
 export const LISTS = { nodes: 'init', runs: 't0', spans: 't0', samples: 't', pauses: 't0', holds: 'request' } as const;

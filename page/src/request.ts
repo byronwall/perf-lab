@@ -19,7 +19,13 @@ function apart(x: Line, min: number): Line[] {
   return out.map(({ segs }) => { const totals: Totals = {}; for (const s of segs) totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0; const cause = (Object.keys(totals) as Cause[]).reduce((p, q) => totals[q]! > totals[p]! ? q : p); let top = segs.find(s => s.cause === cause)!; for (const s of segs) if (s.cause === cause && s.t1 - s.t0 > top.t1 - top.t0) top = s; return { t0: segs[0].t0, t1: segs[segs.length - 1].t1, cause, node: top.node, segs, totals }; });
 }
 /** The ledger as blocks. What is shorter than `min` joins the block before it. */
-export function blocks(L: Ledger, min: number): Block[] {
+const cut_ = new WeakMap<Ledger, Map<number, Block[]>>();
+/** `least` is rounded to steps of a fifth, so that the parts of a view that ask for nearly the same blocks share them. */
+export function blocks(L: Ledger, least: number): Block[] {
+  const step = Math.round(Math.log(Math.max(1, least)) / Math.log(1.2)); let had = cut_.get(L); if (!had) cut_.set(L, had = new Map());
+  let out = had.get(step); if (!out) { if (had.size > 12) had.clear(); had.set(step, out = make(L, 1.2 ** step)); } return out;
+}
+function make(L: Ledger, min: number): Block[] {
   const out: Block[] = [];
   for (const x of lines(L, min / (L.t1 - L.t0 || 1)).flatMap(x => apart(x, min))) {
     const by = new Map<Id, number>(); let seg = x.segs[0], best = -1;
@@ -205,7 +211,7 @@ const models = new Map<Id, Steps>();
 /** The requests with the longest ledgers take the longest to open: build them while nothing else happens. */
 export function warm(): void {
   const g = a.graph, size = (i: Id) => a.ledger(i).segs.length + g.rnAt[i + 1] - g.rnAt[i], list = data.rec.roots.map((_, i) => i).sort((x, y) => size(y) - size(x)).slice(0, 12);
-  const next = () => { const i = list.shift(); if (i === undefined) return; model(i); setTimeout(next, 60); }; next();
+  const next = () => { const i = list.shift(); if (i === undefined) return; model(i); const L = whole(i); blocks(L, (L.t1 - L.t0) * 0.005); setTimeout(next, 60); }; next();
 }
 /** The rows of a request and of every request that its path went through. */
 export function model(i: Id): Steps {
