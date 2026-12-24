@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { connect } from 'node:net';
-import { constants, cpus } from 'node:os';
+import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { saveInfo, type RunInfo } from './load.ts';
 
@@ -35,15 +35,15 @@ export function empty(out: string) { mkdirSync(out, { recursive: true }); for (c
 
 export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
-/** Runs a command with the recorder loaded, and returns its exit code when it has written its files. A program that we stopped returns 0. */
-export async function record(cmd: string[], o: Options): Promise<number> {
+/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that ended by our signal returns 0. */
+export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false;
-  const done = new Promise<number>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(stopped ? 0 : c ?? 128 + constants.signals[s!]); }); });
+  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (stopped ? 0 : s!)); }); });
   const stop = () => { stopped = true; if (!over) try { process.kill(alone ? -p.pid! : p.pid!, 'SIGTERM'); } catch {} };
   const ignore = () => { if (alone) stop(); stopped = true; }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
   process.on('SIGINT', ignore);

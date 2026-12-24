@@ -46,10 +46,11 @@ function stack(below, deep = 16) {
 const types = new Map(), typeNames = [], delays = new Map(), loop = performance.nodeTiming.uvMetricsInfo ? performance.nodeTiming : null;
 const typeId = t => { let n = types.get(t); if (n === undefined) { types.set(t, n = typeNames.length); typeNames.push(t); } return n; };
 const PROMISE = typeId('PROMISE'), quiet = new Set(['TickObject', 'Microtask'].map(typeId)), promises = new Set();
+let made = null; const ends = new Map(); // the promises made during a timed call, and the span that ends when one of them settles
 function init(id, type, trigger, resource) {
   if (writing) return;
   const n = typeId(type);
-  if (n === PROMISE) promises.add(id);
+  if (n === PROMISE) { promises.add(id); if (made) made.set(resource, id); }
   put(INIT, id, n, trigger, now());
   // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
@@ -59,8 +60,8 @@ const hook = createHook({
   init,
   before(id) { if (!writing) put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
   after(id) { if (!writing) put(AFTER, id, 0, 0, now()); },
-  promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); },
-  destroy(id) { promises.delete(id); },
+  promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
+  destroy(id) { promises.delete(id); ends.delete(id); },
 });
 
 // ---- roots, spans, holds: used by the hooks below and by the SDK ----
@@ -88,10 +89,10 @@ function timed(owner, method, label) {
     if (writing || (method === 'readFileSync' && /^file:|node_modules/.test(String(a[0])))) return f.apply(this, a);
     const s = openSpan(...label(a, this)), cb = a.at(-1), end = () => closeSpan(s);
     if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; return f.apply(this, a); }
-    let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; }
-    // The program must get a promise that nobody has handled, or a failure that it does not catch would go unseen.
-    if (r?.constructor === Promise) return r.then(v => { end(); return v; }, e => { end(); throw e; });
-    if (r instanceof Promise) r.then(end, end); else end();
+    const outer = made, mine = made = new WeakMap(); let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; } finally { made = outer; }
+    // Nothing is attached to the program's promise: a handler would hide a failure that it does not catch, or change the order.
+    const id = r instanceof Promise ? mine.get(r) : undefined;
+    if (id === undefined) end(); else ends.set(id, s);
     return r;
   } }[method];
   Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;

@@ -78,7 +78,7 @@ gaps = dict.fromkeys([
     'Reads and writes of files are not recorded as I/O. They show only in the samples.',
 ])
 parents = {}
-messages = {'sent': [], 'got': []}  # [size:checksum, time, node] of each message between processes; load.ts pairs them
+messages = {'sent': [], 'got': []}  # [size:checksum, time, node, and for a sent one its pipe] of each message between processes; load.ts pairs them
 cmd = {'index': None, 'parent': os.environ.get('PERF_LAB_ROOT', ''), 'first': -1, 'name': None}
 lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
 dumped = False
@@ -2625,7 +2625,7 @@ def write():
     out = {
         'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
-        'messages': {k: [(m[0], m[1], at.get(m[2], -1)) for m in list(v)] for k, v in messages.items()},
+        'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
         'roots': out_roots,
         'nodes': out_nodes,

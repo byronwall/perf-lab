@@ -58,7 +58,8 @@ try {
     if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
     const code = await record(cmd, { out, title: o.title, light: o.light, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
-    report(out); process.exitCode = code; // as without the recorder
+    // The caller sees the same end as without the recorder.
+    try { report(out); } finally { if (typeof code === 'string') process.kill(process.pid, code); else process.exitCode = code; }
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
     await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
@@ -68,4 +69,4 @@ try {
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
   else { say(HELP); process.exitCode = 2; }
-} catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exitCode = 1; }
+} catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exitCode ||= 1; }
