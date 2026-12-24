@@ -84,6 +84,9 @@ type Plan = {
   answered: Map<Id, Id[]>;
   /** For each root: the recorded roots that it waited for, with the time of each wait. */
   inside: Map<Id, [Id, Us][]>;
+  /** For each root: roots of another process with no recorded parent that lie in one of its waits for a socket or a child, with
+   *  no root that is known to answer that wait. One of them may be the answer. With the time of the overlap. */
+  near: Map<Id, [Id, Us][]>;
   /** An I/O call with no recorded end, whose callback came after idle time of its loop: how much sooner the estimate of its end is
    *  than the time that the replay takes (the end of that idle time). The ledger calls the busy part of that time a queue. */
   slack: Float64Array; slackRoots: Set<Id>;
@@ -119,7 +122,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), side: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), side: new Map(), answered: new Map(), inside: new Map(), near: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -318,9 +321,17 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       if (q) q.push(x); else P.races.set(nd.root, [x]);
     });
   }
+  const pidOf = roots.map(R => { const r = R.first >= 0 ? firstRun(g, R.first) : -1; return r >= 0 ? g.rec.threads[runs[r].thread].pid : -1; });
+  const loose = roots.map((_, k) => k).filter(k => (roots[k].parent ?? -1) < 0 && roots[k].t1 >= 0 && pidOf[k] >= 0).sort((x, y) => roots[x].t0 - roots[y].t0);
   roots.forEach((R, i) => {
     if (R.t1 < 0 || R.last < 0) return;
     const L = ledgerOf(i), on = new Set(L.path);
+    if (loose.length > 1) for (const x of L.segs) {
+      if (x.via || x.inside !== undefined || x.t1 - x.t0 < 1000 || (x.cause !== 'net' && x.cause !== 'io' && x.cause !== 'child')) continue;
+      let lo = 0, hi = loose.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (roots[loose[m]].t0 < x.t0 - 1000) lo = m + 1; else hi = m; }
+      for (; lo < loose.length && roots[loose[lo]].t0 < x.t1; lo++) { const k = loose[lo], K = roots[k]; if (k !== i && pidOf[k] !== pidOf[i] && K.t1 <= x.t1 + 1000) { const l = P.near.get(i); if (l) l.push([k, Math.min(K.t1, x.t1) - Math.max(K.t0, x.t0)]); else P.near.set(i, [[k, Math.min(K.t1, x.t1) - Math.max(K.t0, x.t0)]]); } }
+    }
     // The ledger says where the time in a queue is only a bound: a callback after an estimated end, with idle time before it.
     if (L.segs.some(x => x.est && x.known === 'bound' && (x.cause === 'queued' || x.cause === 'self'))) P.slackRoots.add(i);
     let fx = -1;
@@ -500,16 +511,19 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     if (out) return out;
     out = new Float64Array(runs.length);
     const has = rec.stacks.map((s, i) => s.some(f => g.fn[f] === g.fn[fn]) && !offCpu(rec, i));
+    // A collection has no caller in its stack. The code of the run made the garbage, so each function gets its part of it.
+    const isGc = rec.stacks.map(s => s.length > 0 && /garbage collect/i.test(rec.frames[s[s.length - 1]].name) && !s.some(f => rec.frames[f].kind === 'own')), gc = new Float64Array(runs.length);
     let r = 0;
     for (const s of rec.samples) {
-      if (!has[s.stack]) continue;
+      if (!has[s.stack] && !isGc[s.stack]) continue;
+      const to = has[s.stack] ? out : gc;
       // A sample stands for the time since the sample before it. Every run in that time gets its part.
       const a = s.t - s.us, end = g.trAt[s.thread + 1];
       if (r >= end || r < g.trAt[s.thread] || runs[r].t0 >= a) { let lo = g.trAt[s.thread], hi = end; while (lo < hi) { const k = (lo + hi) >> 1; if (runs[k].t1 <= a) lo = k + 1; else hi = k; } r = lo; }
       while (r < end && runs[r].t1 <= a) r++;
-      for (let k = r; k < end && runs[k].t0 < s.t; k++) out[k] += Math.min(runs[k].t1, s.t) - Math.max(runs[k].t0, a);
+      for (let k = r; k < end && runs[k].t0 < s.t; k++) to[k] += Math.min(runs[k].t1, s.t) - Math.max(runs[k].t0, a);
     }
-    for (let i = 0; i < out.length; i++) out[i] = runs[i].t1 > runs[i].t0 ? Math.min(1, out[i] / (runs[i].t1 - runs[i].t0)) : 0;
+    for (let i = 0; i < out.length; i++) { const d = runs[i].t1 - runs[i].t0, rest = d - gc[i]; out[i] = d > 0 ? Math.min(1, (out[i] + (rest > 0 ? gc[i] * Math.min(1, out[i] / rest) : 0)) / d) : 0; }
     shares.set(fn, out);
     return out;
   };
@@ -626,6 +640,21 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         // known. Say what is sure: between no change and all of that change.
         const d = base!.el[k] - A.el[k];
         if (Math.abs(d) > EPS) return out('bound', 'A request that this one waited for changes. The recording does not show which of its code this request waited for.', d < 0 ? was - d : was, d < 0 ? was : Math.max(0, was - Math.min(d, us)));
+      }
+      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) {
+        // A root that this one began, but did not wait for when it ended (it lost a race, or its answer was read in parts). If it
+        // now ends before a step of this root that went on without it, the code may take another branch.
+        const mine = P.inside.get(i);
+        for (const k of g.kids.get(i) ?? []) {
+          const d = Number.isNaN(A.el[k]) || roots[k].t1 < 0 || mine?.some(y => y[0] === k) ? 0 : base!.el[k] - A.el[k];
+          if (d <= EPS) continue;
+          const e0 = roots[k].t1, e1 = e0 - d;
+          if ((roots[i].t1 > e1 && roots[i].t1 <= e0) || ledgerOf(i).segs.some(x => x.cause === 'run' && !x.via && x.t0 > e1 && x.t0 <= e0)) return out('invalid', `${roots[k].name}, which this request began, now ends before a step that went on without its answer. If the code raced the two, it takes the other branch.`);
+        }
+        // A root of another process with no recorded link, inside a wait of this root for a socket: it may be the answer.
+        let may = 0;
+        for (const [k, us] of P.near.get(i) ?? []) { const d = Number.isNaN(A.el[k]) ? 0 : base!.el[k] - A.el[k]; if (d > EPS) may += Math.min(d, us); }
+        if (may > Math.max(EPS, 0.01 * was)) return out('bound', 'A request in another process changes, and it ran inside a wait of this request for a socket. No recorded link says that it is the answer. If it is, this request is as much faster.', was, Math.max(0, was - may));
       }
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
       if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');

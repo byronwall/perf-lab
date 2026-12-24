@@ -230,8 +230,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   joins.reverse();
   // A call that another recorded process answered: the root that this root began, which lies in the wait.
   // An answer can come in parts (the head, then the body; a stream): then the root lies in several waits of one node, and the code
-  // that read each part runs between them. So: at least 80% of the root between the first and the last of those waits, and at
-  // least half of it in the waits themselves.
+  // that read each part runs between them.
   if (kids) {
     const by = new Map<Id, Seg[]>();
     for (const s of segs) if (!s.via && (s.cause === 'net' || s.cause === 'child' || s.cause === 'io')) { const l = by.get(s.node); if (l) l.push(s); else by.set(s.node, [s]); }
@@ -241,8 +240,9 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       if (K.t1 < 0) continue;
       const o = ws.map(s => Math.max(0, Math.min(K.t1, s.t1) - Math.max(K.t0, s.t0))), hit = ws.filter((_, n) => o[n] > 0);
       if (!hit.length) continue;
-      const hull = Math.min(K.t1, hit[hit.length - 1].t1) - Math.max(K.t0, hit[0].t0), sum = o.reduce((x, y) => x + y, 0);
-      if (hull >= 0.8 * (K.t1 - K.t0) && (hit.length === 1 || sum >= 0.5 * (K.t1 - K.t0))) ws.forEach((s, n) => { if (o[n] > (most.get(s) ?? 0)) { most.set(s, o[n]); s.inside = k; } });
+      // The root is known to be a child of this one. Half of it in the waits of one node is enough to say which node: the caller
+      // can go on with the first part of the answer while the root still writes the rest.
+      if (o.reduce((x, y) => x + y, 0) >= 0.5 * (K.t1 - K.t0)) ws.forEach((s, n) => { if (o[n] > (most.get(s) ?? 0)) { most.set(s, o[n]); s.inside = k; } });
     }
   }
   const off: Off[] = [];
