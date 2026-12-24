@@ -97,7 +97,7 @@ type Plan = {
    *  promise): only the loser of a race (or of `any`) looks so. With `all`, the last one settles the promise. The next step of an
    *  async function makes a node or settles its function's promise. If a loser now runs before the winner, the code takes the other
    *  branch. */
-  races: Map<Id, [Id, Id][]>;
+  races: Map<Id, [number, Id, Us][]>; /** Each group of reactions made side by side that did nothing: their runs, by start. */ side: Map<number, Int32Array>;
 };
 type Mods = { f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
 type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id>; /** Holds that took a resource with no room, because no node waits for them. */ over: Set<Id> };
@@ -119,7 +119,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), side: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -304,11 +304,18 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     const made = (n: Id) => nodes[n].creator * 2 ** 21 + (runHolding(g, nodes[n].creator, nodes[n].init) & (2 ** 21 - 1)), side = new Map<number, Id[]>();
     const isR = (n: Id) => nodes[n].kind === 'reaction' && nodes[n].trigger >= 0 && nodes[n].creator >= 0 && firstRun(g, n) >= 0;
     const busy = new Uint8Array(nodes.length); // the node made a node, or settled a promise that is not its own
-    nodes.forEach((nd, n) => { if (nd.creator >= 0) busy[nd.creator] = 1; if (nd.settler >= 0 && nd.settler !== n) busy[nd.settler] = 1; if (isR(n)) { const k = made(n), l = side.get(k); if (l) l.push(n); else side.set(k, [n]); } });
+    nodes.forEach((nd, n) => { if (nd.creator >= 0) busy[nd.creator] = 1; if (nd.settler >= 0 && nd.settler !== n) busy[nd.settler] = 1; });
+    // Only the reactions that did nothing can be losers. A join keeps its group and its time, never each pair: a batch of a
+    // thousand promises has a million pairs.
+    nodes.forEach((nd, n) => { if (isR(n) && !busy[n]) { const k = made(n), l = side.get(k); if (l) l.push(firstRun(g, n)); else side.set(k, [firstRun(g, n)]); } });
+    for (const [k, l] of side) P.side.set(k, Int32Array.from(l.sort((x, y) => runs[x].t0 - runs[y].t0)));
     nodes.forEach((nd, p) => {
       const w = nd.settler;
       if (w < 0 || w === p || nd.settled < 0 || nd.root < 0 || !isR(w) || nodes[w].creator !== nd.creator || made(w) !== made(p)) return;
-      for (const b of side.get(made(w))!) if (b !== w && b !== p && !busy[b] && runs[firstRun(g, b)].t0 > nd.settled) { const l = P.races.get(nd.root), x: [Id, Id] = [firstRun(g, b), firstRun(g, w)]; if (l) l.push(x); else P.races.set(nd.root, [x]); }
+      const l = P.side.get(made(w));
+      if (!l || runs[l[l.length - 1]].t0 <= nd.settled) return;
+      const x: [number, Id, Us] = [made(w), firstRun(g, w), nd.settled], q = P.races.get(nd.root);
+      if (q) q.push(x); else P.races.set(nd.root, [x]);
     });
   }
   roots.forEach((R, i) => {
@@ -560,6 +567,16 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     // The same with each estimated I/O end taken as true: that callback was ready then, and waited in the queue of its loop.
     const early = (x: Mods): Mods => { const wf = x.wf ? x.wf.slice() : new Float64Array(M).fill(1); for (let r = 0; r < M; r++) if (P.slack[r] > 0) wf[r] *= (P.wait[r] - P.slack[r]) / P.wait[r]; return { ...x, wf }; };
     let soonA: Sim | undefined;
+    // When the first loser of a join starts now: the least start among the reactions of its group that ran after the join.
+    const sufMin = new Map<number, Float64Array>();
+    const firstLoser = (key: number, at: Us): number => {
+      const l = P.side.get(key)!;
+      let m = sufMin.get(key);
+      if (!m) { m = new Float64Array(l.length + 1).fill(Infinity); for (let j = l.length - 1; j >= 0; j--) m[j] = Math.min(m[j + 1], Number.isNaN(A.start[l[j]]) ? Infinity : A.start[l[j]]); sufMin.set(key, m); }
+      let lo = 0, hi = l.length;
+      while (lo < hi) { const k = (lo + hi) >> 1; if (runs[l[k]].t0 <= at) lo = k + 1; else hi = k; }
+      return m[lo];
+    };
     const soon = () => { baseSoon ??= simulate(P, early(none()), true); soonA ??= simulate(P, early(m), true); return [baseSoon, soonA]; };
     const asks = new Map<Id, Id[]>();
     if (!invalid) for (const r of P.cross) if (P.hand[r] >= 0) { const i = nodes[runs[r].node].root, l = asks.get(i); if (l) l.push(r); else asks.set(i, [r]); }
@@ -591,7 +608,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
-      for (const [lost, won] of P.races.get(i) ?? []) if (A.start[lost] < A.start[won] - EPS) return out('invalid', 'Two pieces of work were in a race. The one that lost now ends first, so the code takes another branch.');
+      for (const [key, won, at] of P.races.get(i) ?? []) if (firstLoser(key, at) < A.start[won] - EPS) return out('invalid', 'Two pieces of work were in a race. The one that lost now ends first, so the code takes another branch.');
       // A change on the path before a run that comes from outside: the replay holds that run at its time, so it shows no gain from the
       // change. In a real run the call that the run answers goes out sooner. So: between that gain and none.
       const fx = P.fixedAt.get(i);
