@@ -1,0 +1,48 @@
+import { spawn } from 'node:child_process';
+import { mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { connect } from 'node:net';
+import { cpus } from 'node:os';
+import { join, resolve } from 'node:path';
+import { saveInfo } from './load.ts';
+
+const RECORD = resolve(import.meta.dirname, '../record');
+
+export function recorderEnv(out: string, light = false): NodeJS.ProcessEnv {
+  const e = process.env;
+  return { ...e, PERF_LAB_OUT: resolve(out), ...(light ? { PERF_LAB_MODE: 'light' } : {}),
+    NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
+    PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
+}
+
+const open = (port: number) => new Promise<boolean>(ok => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); ok(true); }); s.once('error', () => ok(false)); });
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+
+export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string; /** The server is ready when this port answers. */ port?: number; seconds?: number };
+
+/** Runs a command with the recorder loaded, and returns when it has written its files. */
+export async function record(cmd: string[], o: Options): Promise<number> {
+  mkdirSync(o.out, { recursive: true });
+  for (const f of readdirSync(o.out)) if (/^proc-.*\.json$/.test(f)) rmSync(join(o.out, f));
+  if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
+  saveInfo(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores` });
+  const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
+  const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
+  let over = false;
+  const done = new Promise<number>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (s ? 0 : 1)); }); });
+  const stop = () => { if (!over) try { process.kill(alone ? -p.pid! : p.pid!, 'SIGTERM'); } catch {} };
+  const ignore = () => { if (alone) stop(); }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
+  process.on('SIGINT', ignore);
+  try {
+    if (o.drive) {
+      const end = Date.now() + 60_000;
+      if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
+      if (over) throw new Error('the program ended before the requests could start');
+      const code = await new Promise<number>(ok => spawn('/bin/sh', ['-c', o.drive!], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
+      if (code) console.error(`The --drive command exited with ${code}.`);
+      stop();
+    } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
+    const hard = o.drive || o.seconds ? setTimeout(() => { console.error('The program did not stop in 30 s, so it was killed. Its recording may be missing.'); try { process.kill(-p.pid!, 'SIGKILL'); } catch {} }, 30_000) : undefined;
+    const code = await done; clearTimeout(hard);
+    return code;
+  } finally { process.off('SIGINT', ignore); }
+}

@@ -1943,6 +1943,11 @@ def hook_select(m):
     patch('select', m, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
 
 
+def is_local(host):
+    """Only a program on this machine can hold a recorder. No other host gets the header."""
+    return str(host).strip('[]').lower() in ('localhost', '::1') or str(host).startswith('127.')
+
+
 def hook_http_client(m):
     h, C = m.__name__, m.HTTPConnection
 
@@ -1954,7 +1959,7 @@ def hook_http_client(m):
     @safe
     def pass_root(self):
         mine = note_of(self)
-        if mine and not mine[1]:
+        if mine and not mine[1] and is_local(self.host):
             mine[1] = True
             self.putheader(HEADER, ref(here()))
 
@@ -2000,7 +2005,9 @@ def hook_httpx(m):
         return f'{r.method} {url_of(r.url)}'
 
     def header(a, k):
-        (a[1] if len(a) > 1 else k['request']).headers.setdefault(HEADER, ref(here()))
+        r = a[1] if len(a) > 1 else k['request']
+        if is_local(r.url.host):
+            r.headers.setdefault(HEADER, ref(here()))
 
     def send(orig):
         slow = blocking('net', 'httpx', what)(orig)
