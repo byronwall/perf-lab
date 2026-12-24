@@ -64,6 +64,9 @@ export function CauseTable(p: { totals: Totals; known?: Partial<Record<Cause, 'm
   </div>;
 }
 
+/** What a stretch of many short pieces was made of. */
+export const Parts = (p: { totals: Totals }) => <div class="kv"><For each={(Object.entries(p.totals) as [Cause, number][]).sort((x, y) => y[1] - x[1]).slice(0, 5)}>{([c, us]) => <><span><Dot c={c} />{CAUSE_TEXT[c]}</span><span>{ms(us)}</span></>}</For></div>;
+
 export const Cross = () => <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-label="Remove"><path d="M3 3l6 6M9 3l-6 6" /></svg>;
 
 /* ---------- entities ---------- */

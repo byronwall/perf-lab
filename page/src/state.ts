@@ -25,12 +25,19 @@ export const num = (k: Field): number | undefined => { const x = at(k); return x
 export const pair = (k: Field): [number, number] | undefined => { const m = /^(\d+)-(\d+)$/.exec(at(k) ?? ''); return m ? [+m[1], +m[2]] : undefined; };
 export const range = (a: number, b: number) => `${Math.round(Math.min(a, b))}-${Math.round(Math.max(a, b))}`;
 
+let quiet = false;
+/** Runs `f`. What it changes makes no history entry: a move through a list with the keys is one step, not twenty. */
+export const quietly = (f: () => void) => { quiet = true; try { f(); } finally { quiet = false; } };
+/** Goes back over the last step, when it was a step in this page. */
+export const back = () => { if (history.state?.n) history.back(); };
+
 /** Changes fields. An undefined value removes one. A step the user would want to go back over makes a history entry. */
 export function go(change: { [K in Field]?: string | number | undefined }, how: 'push' | 'replace' = 'push') {
   const next: State = { ...state() };
   for (const [k, v] of Object.entries(change) as [Field, string | number | undefined][]) if (v === undefined) delete next[k]; else next[k] = String(v);
   const hash = '#' + new URLSearchParams(next as Record<string, string>).toString();
   if (hash === location.hash) return;
-  history[how === 'push' ? 'pushState' : 'replaceState'](null, '', hash);
+  const n = (history.state?.n ?? 0) as number, push = how === 'push' && !quiet;
+  history[push ? 'pushState' : 'replaceState']({ n: push ? n + 1 : n }, '', hash);
   set(next);
 }

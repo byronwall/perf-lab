@@ -7,7 +7,7 @@ import { GROUP_OF } from './look.ts';
 import { at, go, view } from './state.ts';
 import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
 import { hidden, model, moments, sampled, whole } from './request.ts';
-import { tenth, CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
+import { tenth, CAUSE_OF, openFinding, pickFinding, nearIn, placeIn, shown, Spread } from './views/Findings.tsx';
 import { FrameInfo } from './views/Code.tsx';
 import { EventInfo, PairInfo, ResourceInfo, WhoStart } from './views/Who.tsx';
 import { CauseInfo, SlowStart } from './views/Slow.tsx';
@@ -15,6 +15,7 @@ import { first, WhatIfInfo } from './views/WhatIf.tsx';
 import { RangeInfo } from './views/Threads.tsx';
 import { CompareInfo } from './views/Compare.tsx';
 import { eventOf } from './events.ts';
+import { near } from './near.ts';
 import { darkFrom } from './overview.tsx';
 import type { Id } from '../../src/recording.ts';
 
@@ -47,6 +48,9 @@ export function Inspector() {
 
 const Nothing = () => <Show when={!S.scope().all} fallback={<><h3>No finding.</h3><p class="sub">No wait and no code of this recording is long enough to report. Choose a {noun(1)} to see where its time went.</p></>}><h3>No finding in this selection.</h3><p class="sub">{many(S.scope().ids.length, noun(1))} of {count(data.rec.roots.length)} are in it.</p><div class="acts"><button class="btn" onClick={() => go({ t: undefined, k: undefined })}>Show the whole recording</button></div></Show>;
 
+/** A whole command line. It wraps, so nothing of it is cut. */
+const Command = (p: { text: string }) => <pre class="lines cmd">{p.text}</pre>;
+
 /* ---------- a finding ---------- */
 export function FindingInfo(p: { f: Finding }) {
   const f = () => p.f, place = createMemo(() => placeIn(f())), ex = () => f().exemplar;
@@ -73,9 +77,10 @@ export function FindingInfo(p: { f: Finding }) {
     <Head t="Evidence" />
     <div class="ev"><For each={f().evidence.filter(e => e.text)}>{e => {
       const act = () => e.root !== undefined && e.root >= 0 ? () => openRoot(e.root!, { f: f().id, s: e.t0 !== undefined && e.t1 !== undefined && e.root === ex() ? `s:${e.t0 - data.rec.roots[e.root!].t0}-${e.t1 - data.rec.roots[e.root!].t0}` : undefined }) : e.resource !== undefined && e.resource >= 0 ? () => go({ v: 'who', s: `x:${e.resource}` }) : e.frame !== undefined && e.frame >= 0 ? () => go({ s: `n:${e.frame}` }) : undefined;
-      return <Show when={act()} fallback={<p>{e.text}</p>}><button class="row evrow" onClick={() => act()!()}><span>{e.text}</span><span class="sub num">{e.root !== undefined && e.root >= 0 ? `#${e.root}` : e.resource !== undefined && e.resource >= 0 ? 'who' : 'code'}</span></button></Show>;
+      const call = e.node !== undefined && e.node >= 0 && data.rec.nodes[e.node].io?.kind === 'child' ? data.rec.nodes[e.node].io!.detail : '';
+      return <><Show when={act()} fallback={<p>{e.text}</p>}><button class="row evrow" onClick={() => act()!()}><span>{e.text}</span><span class="sub num">{e.root !== undefined && e.root >= 0 ? `#${e.root}` : e.resource !== undefined && e.resource >= 0 ? 'who' : 'code'}</span></button></Show><Show when={call && !e.text.includes(call)}><Command text={call} /></Show></>;
     }}</For></div>
-    <Show when={place() >= 0}><Head t="Code" sub={<Place f={place()} />} /><Code f={place()} /></Show>
+    <Show when={place() >= 0}><Head t="Code" sub={<Place f={place()} />} /><Code f={place()} /><Show when={place() === nearIn(f()) && f().evidence.every(e => e.frame === undefined || e.frame < 0)}><p class="sub">The call has no stack of its own. A CPU sample shows this function just before it.</p></Show></Show>
     <Head t="Next" /><p class="next">{f().next}</p>
     <Show when={f().roots.length > 1}><Head t={`Affected ${noun()}`} n={f().roots.length} /><Some of={f().roots} most={6}>{i => <RootRow i={i} max={Math.max(...f().roots.slice(0, 200).map(elapsed))} more={{ f: f().id }} />}</Some></Show>
   </>;
@@ -119,7 +124,7 @@ function BlockInfo(p: { i: Id }) {
   const who = createMemo(() => { const m = new Map<Id, number>(); for (const { s, us } of segs()) { const b = blamed(s); if (b >= 0 && b !== p.i) m.set(b, (m.get(b) ?? 0) + us); } return [...m].sort((x, y) => y[1] - x[1]); });
   const thread = () => segs().find(x => x.s.thread >= 0)?.s.thread ?? -1, fns = createMemo(() => GROUP_OF[cause()] === 'blocked' || cause() === 'run' ? sampled(best()?.thread ?? thread(), span()[0], span()[1]).slice(0, 5) : []);
   const node = () => { const b = best(); return b && b.node >= 0 ? data.rec.nodes[b.node] : undefined; };
-  const place = () => fns()[0]?.f ?? (best()?.via ? placeOf(best()!.via!.stack) : node() ? spot(a.graph, stackOf(a.graph, best()!.node))?.frame ?? -1 : -1);
+  const place = () => fns()[0]?.f ?? (best()?.via ? placeOf(best()!.via!.stack) : node() ? spot(a.graph, stackOf(a.graph, best()!.node))?.frame ?? near(a, best()!.node) : -1);
   const row = createMemo(() => { const b = best(); return b ? model(p.i).rowOf(b) : undefined; });
   const inside = () => (best() as { in?: Id[] } | undefined)?.in?.at(-1) ?? p.i, when = () => { const b = best(); return b && b.node >= 0 && b.cause !== 'run' && b.cause !== 'gc' ? moments(b.node) : undefined; };
   const known = () => { const k = best()?.known ?? 'none'; return { measured: 'Measured.', inferred: 'Inferred: the recording proves who, not each instant.', bound: `The end is known only as an interval${best()?.stall ? `: up to ${ms(best()!.stall)} may be time in a queue` : ''}.`, none: 'No recorded event says what ended this wait.' }[k]; };
@@ -129,7 +134,7 @@ function BlockInfo(p: { i: Id }) {
     <div class="kick"><Dot c={cause()} />{CAUSE_TEXT[cause()]}<span class="grow" /><button class="btn quiet" onClick={() => go({ s: undefined })}>Whole {noun(1)}</button></div>
     <h3><span class="num">{ms(all())}</span>. {(totals()[cause()] ?? 0) < all() * 0.75 ? `Many short pieces. The most is ${CAUSE_TEXT[cause()]}: ${ms(totals()[cause()] ?? 0)}.` : say()}</h3>
     <dl class="kv2"><dt>When</dt><dd class="num">{ms(span()[0] - L().t0)} to {ms(span()[1] - L().t0)}, {pct(all() / (L().t1 - L().t0 || 1))} of the time</dd><Show when={inside() !== p.i}><dt>In</dt><dd><RootLink i={inside()} /></dd></Show><Show when={when()}>{m => <><dt>Started</dt><dd class="num">{ms(m().start - L().t0)}</dd><dt>Ready</dt><dd class="num">{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().hi - L().t0)}</dd><dt>Ran</dt><dd class="num">{ms(m().ran - L().t0)}<Show when={m().ran - m().hi > 500}>, {m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().ran - m().hi)} later</Show></dd></>}</Show><Show when={row()}><dt>Step</dt><dd class="mono wrap">{row()!.label || row()!.sub}</dd></Show>
-      <Show when={node()?.io?.detail}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ v: 'who', s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
+      <Show when={node()?.io?.detail && node()!.io!.detail !== row()?.label}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ v: 'who', s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
     <Show when={best()?.inside !== undefined && [best()!.inside!]}>{k => { const kid = () => k()[0], way = () => best()!.t1 - best()!.t0 - elapsed(kid()); return <><Head t="Inside the call" sub={<RootLink i={kid()} />} /><CauseTable totals={a.ledger(kid()).totals} /><p class="sub">The other process took <span class="num">{ms(elapsed(kid()))}</span> of the <span class="num">{ms(best()!.t1 - best()!.t0)}</span>.<Show when={way() > 0}> The way there and back took <span class="num">{ms(way())}</span>.</Show></p></>; }}</Show>
     <Show when={Object.keys(totals()).length > 1}><CauseTable totals={totals()} /></Show>
     <Show when={best() && hidden(best()!)}>{h => <><Head t="The thread was busy" /><p>Up to <b class="num">{ms(h().stall)}</b> of this wait can be a queue: the answer may have been there while this ran.</p><RootLine i={h().root} us={h().us} c="queued" /></>}</Show>

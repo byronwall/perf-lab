@@ -10,11 +10,12 @@ import ReplayWorker from './worker.ts?worker&inline';
 
 export let data: PageData;
 export let a: Analysis;
+let calls = new Map<string, string>();
 export let main: Uint8Array;
 let worker: Worker | undefined;
 
 export function start(d: PageData, bytes: Uint8Array<ArrayBuffer>) {
-  data = d; const c = d.compare?.result; for (const f of [...d.findings, ...(c ? [...c.gone, ...c.fresh, ...c.still.flat()] : [])]) { const c = f.change?.[0]; if (c && 'speed' in c && 'fn' in c.speed) f.title = f.title.replace(/\(anonymous\)(?! \()/, fnName(c.speed.fn!)); f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
+  data = d; calls = callsOf(d); const c = d.compare?.result; for (const f of [...d.findings, ...(c ? [...c.gone, ...c.fresh, ...c.still.flat()] : [])]) { const t = f.change?.map(targetOf)[0]; if (t?.fn !== undefined) f.title = f.title.replace(/\(anonymous\)(?! \()/, fnName(t.fn)); f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
   a = analyze(d.rec);
   main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(mainGroup(L.totals)));
   S = makeScope();
@@ -31,6 +32,9 @@ function startWorker(bytes: Uint8Array<ArrayBuffer>) {
 }
 /** True when the browser does not let the page start a worker: replays then stay empty, and the page says so. */
 export const [stuck, setStuck] = createSignal(false);
+
+/** What a change is about: a speed-up, or code that leaves the loop. */
+export const targetOf = (c: Change): { root?: Id; fn?: Id } | undefined => 'speed' in c ? c.speed as { root?: Id; fn?: Id } : 'away' in c ? (c as { away: { root?: Id; fn?: Id } }).away : undefined;
 
 /** Made at first use and kept. */
 export function once<T>(f: () => T) { let v: T | undefined; return () => v ??= f(); }
@@ -49,6 +53,23 @@ export const elapsed = (i: Id) => { const r = data.rec.roots[i]; return (r.t1 < 
 export { ms };
 /** A thread by name, with the process when another thread has the same name. */
 export const threadName = (i: Id) => { const t = data.rec.threads[i]; return !t ? '' : data.rec.threads.some((x, j) => j !== i && x.name === t.name && x.pid === t.pid) ? `${t.name} ${data.rec.threads.slice(0, i + 1).filter(x => x.name === t.name).length}` : data.rec.threads.some((x, j) => j !== i && x.name === t.name) ? `${t.name} ${t.pid}` : t.name; };
+
+/* ---------- commands ---------- */
+/** A command line without `env` and assignments. */
+export const program = (t: string) => t.replace(/^(?:\S*\/)?env\s+(?=\S)/, '').replace(/^(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S*)\s+)+/, '');
+/** What to call a command in a sentence: the program and its first word, such as `git hash-object`. */
+export function shortCmd(t: string): string {
+  const w = program(t).match(/"[^"]*"|'[^']*'|\S+/g) ?? []; let i = 1; while (w[i]?.startsWith('-')) i += /^-[Cc]$/.test(w[i]) ? 2 : 1;
+  const bare = (x = '') => x.split('/').pop()!, next = bare(w[i]); return next && next.length <= 24 && !/["'\s]/.test(next) ? `${bare(w[0])} ${next}` : bare(w[0]) || t;
+}
+/** Every command line of the recording, whole and as the engine shortens it, with its name. */
+function callsOf(d: PageData): Map<string, string> {
+  const all = new Set<string>(), out = new Map<string, string>(); for (const n of d.rec.nodes) if (n.io?.kind === 'child' && n.io.detail) all.add(n.io.detail);
+  for (const t of all) { const s = shortCmd(t); if (s === t) continue; out.set(t, s); if (t.length > 80) out.set(`${t.slice(0, 45)} … ${t.slice(-30)}`, s); if (t.length > 120) out.set(`${t.slice(0, 70)} … ${t.slice(-45)}`, s); } return out;
+}
+const short = (t: string) => { if (!calls.size || !t.includes(' ')) return t; const s = calls.get(t); if (s) return s; for (const [k, v] of calls) if (t.includes(k)) t = t.replaceAll(k, v); return t; };
+/** What an I/O call asked for, in a few words. */
+export const callName = (io?: { detail: string }) => io ? calls.get(io.detail) ?? io.detail : '';
 
 /* ---------- places in the code ---------- */
 const RECORDER = /\/perf-lab\/record\//;
@@ -92,7 +113,7 @@ export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
 export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : tidy(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
-export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d|\()/g, noun(1));
+export const tidy = (t: string) => named(short(t)).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d|\()/g, noun(1));
 /** The root that a segment blames, or -1. */
 export const blamed = (s: Seg): Id => s.via ? s.via.root : s.cause === 'queued' || s.cause === 'self' || s.by.resource >= 0 ? s.by.root : -1;
 

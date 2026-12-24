@@ -2,13 +2,13 @@
 import { createMemo, For, Show, type JSX } from 'solid-js';
 import { arrival, CAUSE_TEXT, type Cause, type Deep, type Finding, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, count, data, elapsed, ms, noun, pct, threadName } from './data.ts';
-import { blocks, lane, mixed as isMix, model, share, whole } from './request.ts';
+import { a, count, data, elapsed, ms, noun, targetOf, threadName, type Totals } from './data.ts';
+import { blocks, lane, mixed as isMix, model, whole } from './request.ts';
 import { bareName, events, mixed, type Event } from './events.ts';
-import { colorOf, inkOn, P } from './look.ts';
-import { Head, hideTip, openRoot, RootCard, ticks, tip } from './ui.tsx';
+import { colorOf, inkOn, mix, P } from './look.ts';
+import { Head, hideTip, openRoot, Parts, RootCard, ticks, tip } from './ui.tsx';
 
-export type Bar = { t0: number; t1: number; color: string; /** The start or the end is an estimate. */ est?: boolean; pale?: boolean; text?: string; tip?: () => JSX.Element };
+export type Bar = { t0: number; t1: number; color: string; /** The start or the end is an estimate. */ est?: boolean; pale?: boolean; text?: string; tip?: () => JSX.Element; /** Many short pieces: the bar shows how much each cause had. */ parts?: Totals };
 export type PRow = { label: string; sub?: string; root?: Id; bars: Bar[]; value?: string; strong?: boolean; head?: string };
 export const fit = (t: string, w: number) => { const n = Math.floor((w - 8) / 6.1); return n < 3 ? '' : t.length <= n ? t : n < 7 ? '' : t.slice(0, n - 1) + '…'; };
 
@@ -26,8 +26,8 @@ export function pieces(segs: (Seg | Deep)[], t0: number, t1: number, least: numb
   }
   return out;
 }
-const named = (x: ReturnType<typeof pieces>[number]) => { const s = (x.sum.get(x.cause) ?? 0) / (x.t1 - x.t0 || 1); return s < 0.75 ? `mixed, ${pct(s)} ${CAUSE_TEXT[x.cause]}` : CAUSE_TEXT[x.cause]; };
-export const causeBars = (segs: (Seg | Deep)[], t0: number, t1: number, least: number, pale?: (s: Seg) => boolean): Bar[] => pieces(segs, t0, t1, least, pale).map(x => ({ t0: x.t0, t1: x.t1, color: colorOf(x.cause), est: x.est, pale: pale?.(x.seg), text: named(x), tip: () => <><b>{named(x)} <span class="right">{x.est ? 'about ' : ''}{ms(x.t1 - x.t0)}</span></b><Show when={x.est}><div class="sub">Hatched: when the answer was there is an estimate.</div></Show></> }));
+const stack = (t?: Totals) => { let at = 0; const all = Object.values(t ?? {}).reduce((x, y) => x + y, 0) || 1; return (Object.entries(t ?? {}) as [Cause, number][]).sort((x, y) => y[1] - x[1]).map(([c, us]) => { const r = { c, y: at, h: us / all }; at += r.h; return r; }); };
+export const causeBars = (segs: (Seg | Deep)[], t0: number, t1: number, least: number, pale?: (s: Seg) => boolean): Bar[] => pieces(segs, t0, t1, least, pale).map(x => ({ t0: x.t0, t1: x.t1, color: colorOf(x.cause), est: x.est, pale: pale?.(x.seg), text: CAUSE_TEXT[x.cause], parts: (x.sum.get(x.cause) ?? 0) < (x.t1 - x.t0) * 0.75 ? Object.fromEntries(x.sum) : undefined, tip: () => <><b>{CAUSE_TEXT[x.cause]} <span class="right">{x.est ? 'about ' : ''}{ms(x.t1 - x.t0)}</span></b><Show when={x.sum.size > 1}><Parts totals={Object.fromEntries(x.sum)} /></Show><Show when={x.est}><div class="sub">Hatched: when the answer was there is an estimate.</div></Show></> }));
 
 const ROW = 24, AXIS = 20;
 export function Picture(p: { win: [number, number]; /** The time that the axis calls 0. */ zero?: number; width: number; left?: number; rows: PRow[]; /** A span to mark through all rows, and times to name. */ band?: [number, number]; marks?: { t: number; text: string }[]; /** Keep the place of this many rows. */ keep?: number; label: string }) {
@@ -44,8 +44,8 @@ export function Picture(p: { win: [number, number]; /** The time that the axis c
       <Show when={r.root !== undefined && r.root >= 0}><rect class="rowhit" x="0" y={y} width={p.width} height={ROW} rx="4" onPointerMove={e => tip(e, () => <RootCard i={r.root!} />, 340)} onPointerLeave={hideTip} onClick={() => openRoot(r.root!)} /></Show>
       <text x="6" y={y + ROW / 2} class="lab" classList={{ strong: r.strong }} dominant-baseline="middle">{cut(r.label, LEFT() - 14 - (r.sub ? r.sub.length * 6.2 + 8 : 0))}<Show when={r.sub}><tspan class="dim" dx="6">{r.sub}</tspan></Show></text>
       <g transform={`translate(${LEFT()} 0)`}><For each={r.bars}>{b => { const x0 = () => Math.max(0, x(b.t0)), w = () => Math.max(0.8, Math.min(W(), x(b.t1)) - x0()), h = r.strong ? 18 : 14; return <g class="mark" onPointerMove={e => b.tip && tip(e, b.tip, 260)} onPointerLeave={hideTip} onClick={() => r.root !== undefined && r.root >= 0 && openRoot(r.root)}>
-        <rect x={x0()} width={Math.max(0.8, w() - (w() > 4 ? 0.8 : 0))} y={y + (ROW - h) / 2} height={h} fill={b.color} fill-opacity={b.pale ? 0.38 : 1} rx={w() > 6 ? 2 : 0} /><Show when={b.est}><rect x={x0()} width={w()} y={y + (ROW - h) / 2} height={h} fill="url(#est)" /></Show>
-        <Show when={b.text && w() > 40 && fit(b.text, w())}><text x={x0() + 5} y={y + ROW / 2 + 0.5} class="on" classList={{ halo: b.est }} fill={b.est ? P().ink : b.pale ? P().muted : inkOn(b.color)} dominant-baseline="middle">{fit(b.text!, w())}</text></Show></g>; }}</For></g>
+        <rect x={x0()} width={Math.max(0.8, w() - (w() > 4 ? 0.8 : 0))} y={y + (ROW - h) / 2} height={h} fill={b.color} fill-opacity={b.pale ? 0.38 : 1} rx={w() > 6 ? 2 : 0} /><For each={stack(b.parts)}>{q => <rect x={x0()} width={Math.max(0.8, w() - (w() > 4 ? 0.8 : 0))} y={y + (ROW - h) / 2 + q.y * h} height={q.h * h} fill={b.pale ? mix(P().panel, colorOf(q.c), 0.38) : colorOf(q.c)} />}</For><Show when={b.est}><rect x={x0()} width={w()} y={y + (ROW - h) / 2} height={h} fill="url(#est)" /></Show>
+        <Show when={b.text && w() > 40 && fit(b.text, w())}><text x={x0() + 5} y={y + ROW / 2 + 0.5} class="on" classList={{ halo: b.est || !!b.parts }} fill={b.est || b.parts ? P().ink : b.pale ? P().muted : inkOn(b.color)} dominant-baseline="middle">{fit(b.text!, w())}</text></Show></g>; }}</For></g>
       <Show when={r.value}><text x={p.width - 4} y={y + ROW / 2} class="lab num" classList={{ strong: r.strong }} text-anchor="end" dominant-baseline="middle">{r.value}</text></Show>
     </g>}</For>
     <g transform={`translate(${LEFT()} 0)`} pointer-events="none"><For each={p.marks?.filter(m => m.t >= p.win[0] && m.t <= p.win[1])}>{m => <><line x1={x(m.t)} x2={x(m.t)} y1={AXIS} y2={H() - 13} stroke={P().ink} stroke-opacity=".5" stroke-dasharray="3 3" /><text x={x(m.t)} y={H() - 3} class="axis" text-anchor={x(m.t) > W() - 90 ? 'end' : x(m.t) < 60 ? 'start' : 'middle'}>{m.text}</text></>}</For></g>
@@ -87,14 +87,14 @@ export function Proof(p: { f: Finding; width: number }) {
     const r = data.rec.roots[ex], held = f.kind === 'lock-wait' || f.kind === 'pool-wait' || f.kind === 'threadpool-queue', took = f.cost.find(c => c.root === ex)?.us ?? f.at[1] - f.at[0];
     if (held || f.kind === 'loop-blocked') {
       const res = f.evidence.find(e => e.resource !== undefined && e.resource >= 0)?.resource, mine = (e: Event) => e.victims.find(v => v.root === ex)?.us ?? 0;
-      const by = new Set((f.change ?? []).flatMap(c => 'speed' in c && 'root' in c.speed ? [c.speed.root!] : [])), sum = (e: Event) => e.victims.reduce((s, v) => s + v.us, 0);
+      const by = new Set((f.change ?? []).flatMap(c => targetOf(c)?.root ?? [])), sum = (e: Event) => e.victims.reduce((s, v) => s + v.us, 0);
       const worst = by.size ? events().filter(e => e.resource < 0 && by.has(e.root) && !mixed(e)).sort((x, y) => sum(y) - sum(x))[0] : undefined;
       if (worst && sum(worst) > took * 0.3) { const m = eventRows(worst, 4); return { ...m, rows: m.rows.slice(0, KEEP), zero: worst.t0, band: [worst.t0, worst.t1], what: 'its worst run, and who waited for it' }; }
       const e = events().filter(e => (held ? e.resource >= 0 && (res === undefined || e.resource === res) : e.resource < 0) && mine(e) > 0 && e.t1 > f.at[0] - 1 && e.t0 < f.at[1] + 1).sort((x, y) => mine(y) - mine(x))[0];
       if (e && mine(e) > took * 0.3) { const m = eventRows(e, held ? 3 : 5); return { ...m, rows: m.rows.slice(0, KEEP), zero: held ? m.win[0] : e.t0, band: held ? undefined : [e.t0, e.t1], what: held ? 'who had it, and who waited' : 'one run, and who waited for it' }; }
     }
     const t0 = r.t0, end = t0 + (elapsed(ex) || 1), L = whole(ex), least = (end - t0) / 260, name = (i: Id) => ({ label: data.rec.roots[i].name, sub: `#${i}`, root: i });
-    const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: b.est * 2 > b.t1 - b.t0, text: isMix(b) ? `mixed, ${pct(share(b))} ${CAUSE_TEXT[b.cause]}` : CAUSE_TEXT[b.cause], tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b></> })) });
+    const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: b.est * 2 > b.t1 - b.t0, text: CAUSE_TEXT[b.cause], parts: isMix(b) ? b.totals : undefined, tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b><Show when={isMix(b)}><Parts totals={b.totals} /></Show></> })) });
     const zero = t0, win: [number, number] = [t0, end];
     const call = f.kind === 'arrival' && r.parent !== undefined && r.parent >= 0 ? a.ledger(r.parent).segs.find(s => s.inside === ex) : undefined;
     if (call) {

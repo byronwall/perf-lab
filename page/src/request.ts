@@ -2,7 +2,7 @@
 import { blind, darkFrom } from './overview.tsx';
 import { CAUSE_TEXT, ready, stackOf, steps as lines, type Cause, type Deep, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, type Totals } from './data.ts';
+import { a, callName, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, type Totals } from './data.ts';
 import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
@@ -115,7 +115,7 @@ function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, dee
     if (!first && nd.kind === 'io' && !held && !placeName(n) && !nd.io?.detail && !g.spanOf.has(n)) continue; // a handle of the runtime, open to the end
     if (!first && nd.kind === 'timer' && !placeName(n)) continue; // a guard timer of the runtime that never fired
     const cause: Cause = held && !nd.io ? (a.resources[g.holds[g.nodeHold[n]].resource].kind === 'lock' ? 'lock' : a.resources[g.holds[g.nodeHold[n]].resource].kind === 'pool' ? 'pool' : 'threadpool') : nd.kind === 'timer' ? 'timer' : nd.io ? (nd.io.kind === 'other' ? 'io' : nd.io.kind) : 'unknown';
-    const label = held && !nd.io ? a.resources[g.holds[g.nodeHold[n]].resource].name : (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nd.io?.detail || '';
+    const label = held && !nd.io ? a.resources[g.holds[g.nodeHold[n]].resource].name : (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || callName(nd.io);
     const run: [number, number][] = first ? [[first.t0, Math.min(first.t1, end)]] : [];
     // The same wait again, later: one row. At the same time: a row of its own.
     const tk = `${cause}|${label}`, kin = (twins.get(fn) ?? twins.set(fn, new Map()).get(fn)!), alike = kin.get(tk) ?? kin.set(tk, []).get(tk)!, twin = alike.find(w => w.t1 <= nd.init + 1);

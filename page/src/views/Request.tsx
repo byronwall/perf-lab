@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
 import { a, count, culprit, data, elapsed, fileOf, fnName, fnText, many, ms, noun, once, ordered, pct, S, threadName } from '../data.ts';
-import { CAUSE_TEXT, type Cause, type Seg as LSeg } from '../../../src/engine/index.ts';
+import { CAUSE_TEXT, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
-import { at, go, pair, range } from '../state.ts';
+import { at, go, pair, quietly, range } from '../state.ts';
 import { chain } from '../events.ts';
-import { clipMid, hideTip, openRoot, RootLink, ticks, tip } from '../ui.tsx';
-import { blocks, hidden, lane, mixed, model, moments, share, whole, type Block, type Row } from '../request.ts';
+import { clipMid, hideTip, openRoot, Parts, RootLink, ticks, tip } from '../ui.tsx';
+import { blocks, hidden, lane, mixed, model, moments, whole, type Block, type Row } from '../request.ts';
 import { darkFrom } from '../overview.tsx';
 import { usedThreads } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
@@ -76,7 +76,7 @@ function Canvas(p: { i: Id }) {
   const about = (b: Block) => b.est > (b.t1 - b.t0) * 0.3 ? 'about ' : '';
   const blockTip = (b: Block) => () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{about(b)}{ms(b.t1 - b.t0)}</span></b><Show when={b.at !== p.i}><div>In {nameOf(b.at)}</div></Show><Show when={who(b)}><div class="mono wrap">{who(b)}</div></Show>
     <Show when={hidden(b.seg)}>{h => <div>Up to {ms(h().stall)} of it can be a queue: {nameOf(h().root)} ran for {ms(h().us)}.</div>}</Show>
-    <Show when={Object.keys(b.totals).length > 1}><div class="sub">{Object.entries(b.totals).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([c, us]) => `${CAUSE_TEXT[c as LSeg['cause']]} ${ms(us)}`).join(', ')}</div></Show>
+    <Show when={Object.keys(b.totals).length > 1}><Parts totals={b.totals} /></Show>
     <Show when={b.est > 0}><div class="sub">Hatched: {ms(b.est)} of it is an estimate.</div></Show>
     <Show when={b.root >= 0 && b.root !== p.i}><div class="sub">Double-click opens #{b.root}.</div></Show></>;
   const events = (b: Block) => ({ onPointerMove: (e: PointerEvent) => !drag() && tip(e, blockTip(b), 280), onPointerLeave: hideTip, onClick: () => pick(b.t0, b.t1), onDblClick: () => { const r = b.root >= 0 && b.root !== p.i ? b.root : b.at; if (r !== p.i) openRoot(r); } });
@@ -97,15 +97,14 @@ function Canvas(p: { i: Id }) {
   const key = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === ']' ) step(1); else if (e.key === '[') step(-1);
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const bs = bars().filter(b => (b.t1 - b.t0) / perPx() >= 5), k = bs.findIndex(b => isOn(b)), n = bs[k < 0 ? 0 : k + (e.key === 'ArrowRight' ? 1 : -1)]; if (n) { pick(n.t0, n.t1); e.preventDefault(); } }
-    else if (e.key === 'Escape') { if (zoom()) go({ z: undefined }); else if (at('s')) go({ s: undefined }); }
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const bs = bars().filter(b => (b.t1 - b.t0) / perPx() >= 5), k = bs.findIndex(b => isOn(b)), n = bs[k < 0 ? 0 : k + (e.key === 'ArrowRight' ? 1 : -1)]; if (n) { quietly(() => pick(n.t0, n.t1)); e.preventDefault(); } }
   };
   onMount(() => { addEventListener('keydown', key); onCleanup(() => removeEventListener('keydown', key)); });
   createEffect(on(() => p.i, () => { hideTip(); box.scrollTop = 0; }, { defer: true }));
 
   const same = createMemo(() => { const k = S.kinds().find(k => k.name === r().name), d = k?.ids.filter(i => data.rec.roots[i].t1 >= 0) ?? []; return { n: d.length, faster: d.filter(i => elapsed(i) < elapsed(p.i)).length }; });
   const ups = createMemo(() => { const out: Id[] = []; for (let u = r().parent; u >= 0 && out.length < 6; u = data.rec.roots[u].parent) out.push(u); return out; });
-  const Label = (q: { b: Block; w: number }) => { const t = () => { if (mixed(q.b)) { const n = `${ms(q.b.t1 - q.b.t0)} mixed`, c = `${pct(share(q.b))} ${CAUSE_TEXT[q.b.cause]}`; const o = q.b.at !== p.i ? `${ms(q.b.t1 - q.b.t0)} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${o}: ${c}`, o, `${n}: ${c}`, n, ms(q.b.t1 - q.b.t0)); } const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
+  const Label = (q: { b: Block; w: number }) => { const t = () => { if (mixed(q.b)) { const n = ms(q.b.t1 - q.b.t0); return fits(q.w, q.b.at !== p.i ? `${n} in ${data.rec.roots[q.b.at].name}` : '', `${n} of short pieces`, n); } const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
   const Shades = (q: { h: number }) => <g transform={`translate(${LEFT} 0)`} pointer-events="none">
     <Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <><rect x={c().x} width={c().w} y="0" height={q.h} fill={P().panel} fill-opacity=".72" /><rect x={c().x} width={c().w} y="0" height={q.h} fill="url(#cut)" opacity=".4" /></>}</Show>
     <Index each={cuts()}>{c => <g><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill={P().panel} /><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill="url(#cut)" opacity=".45" /></g>}</Index>
@@ -183,9 +182,9 @@ function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: numbe
   createEffect(on(() => p.L, () => { el.scrollTop = 0; }, { defer: true }));
   createEffect(on(() => at('s'), () => queueMicrotask(() => el.querySelector('.st.on')?.scrollIntoView({ block: 'nearest' }))));
   return <section class="story" ref={el}><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>In</span><span>Step</span></div>
-    <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
+    <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onPointerMove={e => mixed(b) && tip(e, () => <><b>In this time <span class="right">{ms(b.t1 - b.t0)}</span></b><Parts totals={b.totals} /></>, 260)} onPointerLeave={() => mixed(b) && hideTip()} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
       <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><Show when={mixed(b)} fallback={<i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} />}><For each={ordered(b.totals)}>{c => <i style={{ width: `${b.totals[c]! / max() * 100}%`, background: colorOf(c), 'border-radius': 0 }} />}</For></Show></span>
-      <span class="cut">{mixed(b) ? `mixed, ${pct(share(b))} ${CAUSE_TEXT[b.cause]}` : CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
+      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
 }
 
 function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; t0: number; pick: (a: number, b: number) => void }) {
@@ -195,7 +194,8 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
   const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 7); return clipMid(name(), n); };
   const left = () => { const n = Math.floor((room() - cut().length * 7 - 8) / 5.9); return extra() && n > 4 ? extra().length > n ? extra().slice(0, n - 1) + '…' : extra() : ''; };
   const childBlocks = createMemo(() => child() ? blocks(a.ledger(w().child!), p.px * 3) : []), when = () => w().kind === 'wait' ? moments(w().node) : undefined;
-  const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${fnText(w().place)}`}</div></Show>
+  const call = () => { const d = w().kind === 'wait' ? data.rec.nodes[w().node]?.io?.detail ?? '' : ''; return d !== w().label && d.length < 600 ? d : d === w().label ? '' : `${d.slice(0, 600)}…`; };
+  const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${fnText(w().place)}`}</div></Show><Show when={call()}><div class="mono wrap">{call()}</div></Show>
     <Show when={when()}>{m => <div class="kv"><span>Started</span><span>{ms(m().start - p.t0)}</span><span>Ready</span><span>{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().hi - p.t0)}</span><span>Its code ran</span><span>{ms(m().ran - p.t0)}</span></div>}</Show>
     <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times; these are of the first.` : ''}</div><Show when={child()}><div class="sub">Click opens #{w().child}.</div></Show></>;
   const click = () => { hideTip(); if (child()) openRoot(w().child!); else if (w().path.length) { const l = w().path.reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x); p.pick(l.t0, l.t1); } else p.pick(w().t0, w().t1); };
