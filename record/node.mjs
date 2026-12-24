@@ -1,0 +1,265 @@
+/* Records a stock Node 22+ program. Loaded with NODE_OPTIONS=--import, so it also loads in child processes and workers.
+
+   While the program runs, this only appends numbers to a log. At exit it replays the log once and writes one ProcessFile
+   (src/recording.ts). Nothing is printed. A hook that fails turns itself off and leaves a line in `gaps`. */
+import { AsyncLocalStorage, createHook, executionAsyncId } from 'node:async_hooks';
+import { subscribe } from 'node:diagnostics_channel';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { Session } from 'node:inspector';
+import Module, { syncBuiltinESMExports } from 'node:module';
+import { join } from 'node:path';
+import { PerformanceObserver, performance } from 'node:perf_hooks';
+import { isMainThread, threadId } from 'node:worker_threads';
+
+const OUT = process.env.PERF_LAB_OUT;
+const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
+const MOST = 12e6, MOST_STACKS = 150_000, W = 5;
+const now = () => performance.now();
+const START = now(), ORIGIN = performance.timeOrigin;
+const us = ms => Math.round((ORIGIN + ms) * 1000);
+const gaps = [];
+const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
+
+// ---- the log ----
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12;
+const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
+let cur = log[0], at = 0, count = 0, on = false, writing = false;
+function put(op, a, b, c, t) {
+  if (count >= MOST) return;
+  if (at === CHUNK) { log.push(cur = new Float64Array(CHUNK)); at = 0; }
+  cur[at] = op; cur[at + 1] = a; cur[at + 2] = b; cur[at + 3] = c; cur[at + 4] = t;
+  at += W; count++;
+}
+
+// ---- stacks: V8 keeps the frames now and writes the text only when it is read, at exit ----
+const errors = [], capture = Error.captureStackTrace;
+function stack(below, deep = 16) {
+  if (errors.length >= MOST_STACKS) return -1;
+  const old = Error.stackTraceLimit, e = {};
+  Error.stackTraceLimit = deep; capture(e, below); Error.stackTraceLimit = old;
+  return errors.push(e) - 1;
+}
+
+// ---- async steps ----
+const types = new Map(), typeNames = [], delays = new Map(), loop = performance.nodeTiming.uvMetricsInfo ? performance.nodeTiming : null;
+const typeId = t => { let n = types.get(t); if (n === undefined) { types.set(t, n = typeNames.length); typeNames.push(t); } return n; };
+const PROMISE = typeId('PROMISE'), quiet = new Set(['TickObject', 'Microtask'].map(typeId)), promises = new Set();
+function init(id, type, trigger, resource) {
+  if (writing) return;
+  const n = typeId(type);
+  if (n === PROMISE) promises.add(id);
+  put(INIT, id, n, trigger, now());
+  // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
+  const s = quiet.has(n) || (n === PROMISE && (LIGHT || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
+  put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
+}
+const hook = createHook({
+  init,
+  before(id) { if (!writing) put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  after(id) { if (!writing) put(AFTER, id, 0, 0, now()); },
+  promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); },
+  destroy(id) { promises.delete(id); },
+});
+
+// ---- roots, spans, holds: used by the hooks below and by the SDK ----
+const keys = { map: new Map(), n: 0, get(k) { return this.map.get(k); }, set(k) { this.map.set(k, this.n++); }, delete(k) { this.map.delete(k); } };
+let handoffs = 0;
+const roots = [], spans = [], holds = [], resources = [];
+const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
+const current = () => inRoot.getStore() ?? -1;
+// the root of the code that runs now, for the header and the environment of children
+const ref = () => { const r = current(); return r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
+const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
+
+function openRoot(kind, name, attrs, parent) { const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
+function closeRoot(r, failed) { if (roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
+function openSpan(name, attrs = {}) { const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
+function closeSpan(s, attrs) { if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
+function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
+function ask(res) { const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
+function grant(h) { put(GRANT, h, 0, 0, now()); }
+function release(h) { if (h != null) put(RELEASE, h, 0, 0, now()); }
+/** Wraps a call that returns a promise or takes a callback last, and times it as a named part. */
+function timed(owner, method, label) {
+  const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
+  const w = { [method](...a) {
+    if (writing || (method === 'readFileSync' && /^file:|node_modules/.test(String(a[0])))) return f.apply(this, a);
+    const s = openSpan(...label(a, this)), cb = a.at(-1), end = () => closeSpan(s);
+    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; return f.apply(this, a); }
+    let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; }
+    if (typeof r?.then === 'function' && r instanceof Promise) r.then(end, end); else end();
+    return r;
+  } }[method];
+  Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
+}
+
+function hooks() {
+  const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/') };
+  subscribe('http.server.request.start', ({ request: q, response: s }) => {
+    const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
+    inRoot.enterWith(r); inSpan.enterWith(-1);
+    s.once('finish', () => { roots[r].attrs.status = s.statusCode; closeRoot(r, s.statusCode >= 500); });
+    s.once('close', () => { if (!s.writableFinished) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
+  });
+  const calls = new WeakMap(), begin = (q, name) => calls.set(q, openSpan(name, { io: 'net' })), end = q => { const s = calls.get(q); if (s != null) { calls.delete(q); closeSpan(s); } };
+  subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perf-lab-root', r); });
+  for (const c of ['undici:request:trailers', 'undici:request:error']) subscribe(c, ({ request: q }) => end(q));
+  subscribe('http.client.request.start', ({ request: q }) => { begin(q, `${q.method} ${q.host}${url(q.path)}`); const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perf-lab-root', r); });
+  subscribe('http.client.response.finish', ({ request: q }) => end(q));
+
+  const get = process.getBuiltinModule, fs = get('fs'), short = p => String(p?.path ?? p).replace(process.cwd() + '/', '');
+  attempt('File names', () => { for (const [o, l] of [[fs.promises, ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'open', 'mkdir', 'rm', 'rename', 'copyFile', 'access']], [fs, ['readFile', 'writeFile', 'appendFile', 'readdir', 'readFileSync', 'writeFileSync', 'readdirSync']]]) for (const m of l) timed(o, m, a => [`${m} ${short(a[0])}`, { io: 'fs' }]); });
+  attempt('Child processes', () => {
+    const P = get('child_process').ChildProcess.prototype, spawn = P.spawn;
+    P.spawn = function (o) {
+      const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), { io: 'child' }), r = ref();
+      if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERF_LAB_ROOT=${r}`);
+      this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once('error', () => closeSpan(s));
+      return spawn.call(this, o);
+    };
+  });
+  attempt('SQLite statements', () => { const q = get('sqlite'); if (q) { const sql = new WeakMap(), D = q.DatabaseSync.prototype, prep = D.prepare; D.prepare = function (t, ...a) { const s = prep.call(this, t, ...a); sql.set(s, t); return s; }; timed(D, 'exec', a => [a[0], { io: 'db' }]); for (const m of ['all', 'get', 'run']) timed(q.StatementSync.prototype, m, (_, s) => [sql.get(s) ?? 'statement', { io: 'db' }]); } });
+  syncBuiltinESMExports();
+
+  const known = {
+    'better-sqlite3'(D) { const S = new D(':memory:').prepare('select 1').constructor.prototype; for (const m of ['all', 'get', 'run']) timed(S, m, (_, s) => [s.source, { io: 'db' }]); },
+    pg(pg) { timed(pg.Client.prototype, 'query', a => [String(a[0]?.text ?? a[0]), { io: 'db' }]); },
+    'pg-pool'(P) {
+      const C = P.prototype.connect, pools = new WeakMap();
+      P.prototype.connect = function (cb) {
+        if (!pools.has(this)) pools.set(this, resource('pg pool', 'pool', this.options.max));
+        const h = ask(pools.get(this)), got = c => { grant(h); const rel = c.release; c.release = function (...a) { release(h); c.release = rel; return rel.apply(this, a); }; return c; };
+        if (cb) return C.call(this, (e, c, d) => { if (c) { got(c); d = c.release; } cb(e, c, d); });
+        return C.call(this).then(got);
+      };
+    },
+  };
+  attempt('Database libraries', () => { const load = Module._load; Module._load = function (name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; }; });
+}
+
+// ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
+let session, marks = [];
+const post = (m, p) => { let r, e; session.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(e.message); return r; };
+function perfLabMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
+function profile() { session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
+
+const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
+
+function finish() {
+  if (writing || !on) return; writing = true;
+  const end = now(), last = executionAsyncId();
+  attempt('The recording', () => {
+    hook.disable();
+    const text = JSON.stringify(build(end, last));
+    mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
+  });
+  if (gaps.some(g => g.startsWith('The recording'))) try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {}
+}
+
+// ---- at exit: the log becomes nodes and runs ----
+const NET = /^(TCP|TLS|UDP|HTTP|JSSTREAM)/, FS = /^(FS|FILEHANDLE|STATWATCHER)/, POOL = /^(PBKDF2|SCRYPT|RANDOMBYTES|KEYPAIRGEN|HASHREQ|SIGNREQ|CIPHERREQ|DERIVEBITS|CHECKPRIME|ZLIB|ARGON2)/, SHARED = /^(TCPWRAP|TLSWRAP|TCPSERVERWRAP|TTYWRAP|UDPWRAP)$/;
+function kindOf(type) {
+  if (type === 'Timeout') return ['timer'];
+  if (type === 'TickObject' || type === 'Microtask') return ['tick'];
+  if (type === 'Immediate') return ['immediate'];
+  const io = NET.test(type) ? 'net' : FS.test(type) ? 'fs' : /ADDRINFO|QUERY.*WRAP|CARES/.test(type) ? 'dns' : /^PROCESSWRAP|^PIPE/.test(type) ? 'child' : POOL.test(type) ? 'threadpool' : null;
+  return io ? ['io', io] : /WRAP$|REQ$|^WORKER|^MESSAGEPORT|^FSEVENT|^DIRHANDLE/.test(type) ? ['io', 'other'] : ['tick'];
+}
+
+function build(end, last) {
+  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [];
+  const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
+  const frame = (name, file, line) => {
+    file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
+    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perf-lab\/sdk\//.test(file) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
+    return f;
+  };
+  const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
+  const parsed = i => {
+    if (i < 0) return -1; const t = errors[i].stack; if (text.has(t)) return text.get(t);
+    const l = []; for (const x of String(t).split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
+    const s = l.length ? stackOf(l) : -1; text.set(t, s); return s;
+  };
+  const make = (kind, type, t, creator, root, io) => nodes.push({ kind, type, init: us(t), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...(io ? { io: { kind: io, detail: '' } } : {}) }) - 1;
+
+  // `stackNow` holds the nodes that run now. A run inside another run (AsyncResource, a request that starts inside the socket's
+  // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
+  const boot = make('entry', 'program start', 0, -1, -1), stackNow = [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
+  byId.set(1, boot); let open = { node: boot, t0: 0, turn: 0 }, turn = 0, booting = true;
+  const close = t => { if (open) { if (t > open.t0) runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); open = null; } };
+  const start = (node, t) => { open = { node, t0: t, turn }; };
+  const top = () => stackNow.at(-1);
+  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top().node, root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
+  for (const [ci, c] of log.entries()) for (let i = 0; i < (ci === log.length - 1 ? at : CHUNK); i += W) {
+    const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
+    switch (op) {
+      case INIT: {
+        if (b < 0) { const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
+        const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: -1, root: -1, exec: 0 };
+        const n = make(kind, type, t, from.node, SHARED.test(type) ? -1 : from.root, io); byId.set(a, n);
+        if (b === PROMISE && x !== from.exec) nodes[n].trigger = byId.get(x) ?? -1;
+        break;
+      }
+      case BEFORE: {
+        if (b >= 0) turn = b;
+        let n = byId.get(a); if (n === undefined) byId.set(a, n = make('entry', 'unknown', t, -1, -1));
+        if (booting) { booting = false; close(t); stackNow.length = 0; }
+        if (stackNow.length) { inner(a, a, nodes[n].type, nodes[n].root, t); break; }
+        stackNow.push({ id: a, exec: a, node: n, root: nodes[n].root }); start(n, t); break;
+      }
+      case AFTER: {
+        const k = stackNow.findLastIndex(e => e.id === a); if (k < 0) break;
+        const done = top().node; close(t); stackNow.length = k;
+        if (k) { const o = top(); o.node = make('tick', nodes[o.node].type, t, done, o.root); start(o.node, t); } // the rest of the outer run
+        break;
+      }
+      case SETTLE: { const n = nodes[byId.get(a)]; if (n) { n.settled = us(t); n.settler = top()?.node ?? -1; } break; }
+      case ROOT: {
+        const r = roots[a], o = top(); let n = -1; // a job's own steps start at the ENTER that follows
+        if (o && r.kind === 'http') { n = make('tick', 'request', t, o.node, a); close(t); o.node = n; o.root = a; start(n, t); }
+        R[a] = { kind: r.kind, name: r.name, t0: us(t), t1: -1, first: n, last: -1, failed: r.failed, attrs: r.attrs, parent: -1 }; break;
+      }
+      case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
+      case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
+      case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
+      case SPAN: S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs }; break;
+      case SPANEND: S[a].t1 = us(t); break;
+      case ASK: H[a] = { resource: holds[a].resource, root: top()?.root ?? -1, request: us(t), grant: -1, release: -1, stack: parsed(holds[a].stack) }; break;
+      case GRANT: H[a].grant = us(t); break;
+      case RELEASE: H[a].release = us(t); break;
+    }
+  }
+  if (count >= MOST) gaps.push(`The log was full after ${MOST / 1e6} million events. The end of the recording is missing.`);
+  if (errors.length >= MOST_STACKS) gaps.push(`Only the first ${MOST_STACKS.toLocaleString('en')} steps have a source line.`);
+  const lastNode = top()?.node ?? runs.at(-1)?.node ?? boot; close(end);
+  if (!roots.length) { // a command: everything it does is one root
+    for (const n of nodes) n.root = 0;
+    for (const s of S) s.root = 0; for (const h of H) h.root = 0;
+    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(0), t1: us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
+  }
+
+  attempt('CPU samples', () => {
+    perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
+    for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
+    const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perfLabMarker') seen.push(t); });
+    const mid = seen.filter(x => x - seen[0] < 50_000); if (!mid.length) throw new Error('no sample hit the clock marker');
+    const shift = us((marks[0][0] + marks[0][1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
+    t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
+  });
+  return { pid: process.pid, argv: process.argv, start: us(0), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
+    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' })), spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
+}
+
+if (OUT) {
+  attempt('CPU samples', profile);
+  attempt('GC', () => new PerformanceObserver(l => pauses.push(...l.getEntries())).observe({ entryTypes: ['gc'] }));
+  attempt('Library names', hooks);
+  hook.enable(); on = true;
+  process.nextTick(() => {}); // its `before` marks the end of the program's first synchronous part
+  process.on('exit', finish);
+  if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { if (process.listenerCount(s) > 1) return; finish(); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
+  // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
+  globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
+    note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++ };
+}
