@@ -87,6 +87,9 @@ type Plan = {
   /** An I/O call with no recorded end, whose callback came after idle time of its loop: how much sooner the estimate of its end is
    *  than the time that the replay takes (the end of that idle time). The ledger calls the busy part of that time a queue. */
   slack: Float64Array; slackRoots: Set<Id>;
+  /** For each root: the start of the last run on its path that comes from outside the recording (a callback of a socket or timer
+   *  that no request owns), other than its first. That run keeps its time, so a change on the path before it cannot move the end. */
+  fixedAt: Map<Id, Us>;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
   /** For each root: the races that the recording shows, as [run of a loser, run of the winner]. Reactions made side by side in one
@@ -116,7 +119,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(), inside: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -185,6 +188,9 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       // A later run of a node, and a run with no cause, come from outside: they keep their time.
       // But a later callback of one I/O call or timer (more data, the close of a pipe) is part of that call: it moves with the call.
       const later = j > g.nrAt[n];
+      // The first code of a request or a program that runs again (a thread switch or a blocking call cut it): it goes on where the
+      // run before it stopped, after a pause that keeps its length.
+      if (nd.kind === 'entry' && later && nd.root >= 0 && roots[nd.root].first === n && runs[g.nr[j - 1]].thread === run.thread && runs[g.nr[j - 1]].t1 <= run.t0) { const q = g.nr[j - 1]; P.pred[r] = q; P.off[r] = runs[q].t1 - runs[q].t0; P.wait[r] = Math.max(0, hi - runs[q].t1); continue; }
       if (nd.kind === 'entry' || (later && (nd.root < 0 || (nd.kind !== 'io' && nd.kind !== 'timer')))) continue;
       // The next tick of a timer that repeats follows the start of the tick before it.
       if (later && nd.kind === 'timer' && nd.delay >= 0) { const q = g.nr[j - 1]; P.pred[r] = q; P.off[r] = 0; P.wait[r] = Math.max(0, hi - runs[q].t0); continue; }
@@ -241,6 +247,16 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
     if (a >= 0 && outside(a) && a !== c.run && runs[a].t0 >= c.at && runs[a].thread !== runs[c.callRun].thread) { P.pred[a] = c.callRun; P.off[a] = c.at - runs[c.callRun].t0; P.wait[a] = Math.max(0, P.hi[a] - c.at); }
   }
+  // A root that another root began (a child process, a worker), with no call that the ledger links: its first code follows the last
+  // code of that root before it, after a delay that keeps its length. So faster code in the parent starts the child sooner.
+  roots.forEach((K, k) => {
+    const p = K.parent ?? -1, a = K.first >= 0 ? firstRun(g, K.first) : -1;
+    if (p < 0 || a < 0 || !outside(a)) return;
+    let b = -1;
+    for (let i = g.rnAt[p]; i < g.rnAt[p + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = g.nr[j]; if (runs[r].t0 <= runs[a].t0 && r !== a && (b < 0 || runs[r].t0 > runs[b].t0)) b = r; }
+    if (b < 0 || runs[b].thread === runs[a].thread) return;
+    P.pred[a] = b; P.off[a] = Math.min(runs[b].t1, runs[a].t0) - runs[b].t0; P.wait[a] = Math.max(0, P.hi[a] - runs[b].t0 - P.off[a]);
+  });
   // A callback of I/O with no recorded end, or of an answer from a recorded process, that came after idle time of its loop: the
   // replay takes it as ready when that idle time ended. The estimate of its end is sooner, and the ledger goes by the estimate.
   for (let r = 0; r < M; r++) {
@@ -300,6 +316,9 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     const L = ledgerOf(i), on = new Set(L.path);
     // The ledger says where the time in a queue is only a bound: a callback after an estimated end, with idle time before it.
     if (L.segs.some(x => x.est && x.known === 'bound' && (x.cause === 'queued' || x.cause === 'self'))) P.slackRoots.add(i);
+    let fx = -1;
+    for (const x of L.segs) if (!x.via && x.node >= 0) for (const t of [x.t0, x.t1]) { const r = runHolding(g, x.node, t); if (r >= 0 && r !== P.r0[i] && P.pred[r] < 0 && P.runHold[r] < 0 && runs[r].t0 > R.t0 && runs[r].t0 > fx) fx = runs[r].t0; }
+    if (fx >= 0) P.fixedAt.set(i, fx);
     // A timer that never ran and was due before the root ended was cancelled: it is no contender.
     for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' && nodes[o.node].init + nodes[o.node].delay > L.t1 : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
@@ -573,6 +592,18 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
       for (const [lost, won] of P.races.get(i) ?? []) if (A.start[lost] < A.start[won] - EPS) return out('invalid', 'Two pieces of work were in a race. The one that lost now ends first, so the code takes another branch.');
+      // A change on the path before a run that comes from outside: the replay holds that run at its time, so it shows no gain from the
+      // change. In a real run the call that the run answers goes out sooner. So: between that gain and none.
+      const fx = P.fixedAt.get(i);
+      if (fx !== undefined && (m.f || m.wf)) {
+        let gain = 0;
+        for (const x of ledgerOf(i).segs) {
+          if (x.via || x.node < 0 || x.t1 > fx) continue;
+          if (x.cause === 'run') { const r = m.f ? runHolding(g, x.node, x.t0) : -1; if (r >= 0) gain += (x.t1 - x.t0) * (1 - m.f![r]); }
+          else if (m.wf && x.by.resource < 0 && x.cause !== 'queued' && x.cause !== 'self' && x.cause !== 'gc' && x.cause !== 'unknown') { const r = firstRun(g, x.node); if (r >= 0) gain += (x.t1 - x.t0 - x.stall) * (1 - m.wf[r]); }
+        }
+        if (gain > Math.max(100, 0.01 * was) && was - now < 0.5 * gain) return out('bound', 'A step on the path of this request is a callback from outside the recording: a socket or a timer that no request owns. The replay keeps it at its time, so it cannot show what the change before it saves.', now, Math.max(0, Math.min(low, now - gain)));
+      }
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) for (const [k, us] of P.inside.get(i) ?? []) {
         // It waited for a request that changes, and the replay moved nothing here: the link from that answer to this code is not
         // known. Say what is sure: between no change and all of that change.
