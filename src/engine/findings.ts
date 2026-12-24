@@ -1,7 +1,7 @@
 /** Ranked findings over the whole recording. Each one says what happened, how it is known, what a fix would save and what then
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
-import { site, frameText, runHolding, type Graph, type Cause } from './graph.ts';
+import { frameText, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, type Ledger, type Seg } from './ledger.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 
@@ -33,6 +33,8 @@ export type Finding = {
   exemplar: Id; at: [Us, Us];
   /** The change that `saving` replays. */
   change?: Change[];
+  /** Under 5% of every affected root and under 5 ms: noise, to fold away. */
+  minor: boolean;
 };
 
 export const CAUSE_TEXT: Record<Cause, string> = {
@@ -66,18 +68,31 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   const tsAt = new Int32Array(rec.threads.length + 1);
   for (const s of samples) tsAt[s.thread + 1]++;
   for (let i = 0; i < rec.threads.length; i++) tsAt[i + 1] += tsAt[i];
-  const topFn = (th: Id, t0: Us, t1: Us): { frame: Id; us: number } | undefined => {
+  const byRoot = new Map(ledgers.map(L => [L.root, L]));
+  /** The longest run of segments around s that are next to each other and pass `ok`: one wait or one stretch of code, in one piece. */
+  const stretch = (root: Id, s: Seg, ok: (x: Seg) => boolean): [Us, Us] => {
+    const segs = byRoot.get(root)!.segs;
+    let a = segs.indexOf(s), b = a;
+    while (a > 0 && ok(segs[a - 1])) a--;
+    while (b < segs.length - 1 && ok(segs[b + 1])) b++;
+    return [segs[a].t0, segs[b].t1];
+  };
+  const frameOf = (n: Id) => spot(g, stackOf(g, n))?.frame ?? -1;
+  const topFn = (th: Id, t0: Us, t1: Us): { frame: Id; text: string; us: number } | undefined => {
     if (th < 0) return undefined;
     let lo = tsAt[th], hi = tsAt[th + 1];
     while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= t0) lo = m + 1; else hi = m; }
-    const sum = new Map<Id, number>();
-    for (; lo < tsAt[th + 1] && samples[lo].t - samples[lo].us < t1; lo++) { const f = site(rec, samples[lo].stack); if (f >= 0 && rec.frames[f].kind === 'own') sum.set(f, (sum.get(f) ?? 0) + Math.min(samples[lo].t, t1) - Math.max(samples[lo].t - samples[lo].us, t0)); }
-    let best: { frame: Id; us: number } | undefined;
-    for (const [frame, us] of sum) if (!best || us > best.us) best = { frame, us };
+    const sum = new Map<string, { frame: Id; text: string; us: number }>();
+    for (; lo < tsAt[th + 1] && samples[lo].t - samples[lo].us < t1; lo++) {
+      const f = offCpu(rec, samples[lo].stack) ? undefined : spot(g, samples[lo].stack), us = Math.min(samples[lo].t, t1) - Math.max(samples[lo].t - samples[lo].us, t0);
+      if (f) { const x = sum.get(f.text); if (x) x.us += us; else sum.set(f.text, { ...f, us }); }
+    }
+    let best: { frame: Id; text: string; us: number } | undefined;
+    for (const x of sum.values()) if (!best || x.us > best.us) best = x;
     return best;
   };
-  const where = (n: Id) => { const f = n >= 0 ? site(rec, nodes[n].stack) : -1; return f >= 0 ? frameText(rec, f) : ''; };
-  const what = (n: Id) => nodes[n].io?.detail || where(n) || nodes[n].type;
+  const where = (n: Id) => placeOf(g, n);
+  const what = (n: Id) => (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nodes[n].io?.detail || where(n) || nodes[n].type;
 
   for (const L of ledgers) {
     const i = L.root, E = L.t1 - L.t0, name = roots[i].name;
@@ -90,7 +105,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         x.set.add(s.via.root); x.doing.set(s.doing!, (x.doing.get(s.doing!) ?? 0) + s.t1 - s.t0);
       } else if (s.cause === 'queued') {
         if (s.by.node < 0 || s.by.root === i) continue;
-        const x = hit('loop-blocked', s.by.root >= 0 ? roots[s.by.root].name : `|${site(rec, nodes[s.by.node].stack)}`, i, s);
+        const x = hit('loop-blocked', s.by.root >= 0 ? roots[s.by.root].name : `|${frameOf(s.by.node)}`, i, s);
         if (s.by.root >= 0) x.set.add(s.by.root); else x.nodes.set(-1, [...new Set([...(x.nodes.get(-1) ?? []), s.by.node])]);
       } else if (s.cause === 'lock' || s.cause === 'pool') { if (s.by.root >= 0) hit(`${s.cause}-wait`, `r${s.by.resource}`, i, s).set.add(s.by.root); else hit(`${s.cause}-wait`, `r${s.by.resource}`, i, s); }
       else if (s.cause === 'threadpool' && s.by.resource >= 0) hit('threadpool-queue', `r${s.by.resource}`, i, s);
@@ -113,7 +128,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
     close();
     if (bestUs >= Math.max(1000, 0.05 * E)) {
-      const x = hit('serial-awaits', `${name}|${best.map(s => site(rec, nodes[s.node].stack)).join()}`, i, best.reduce((a, b) => b.t1 - b.t0 > a.t1 - a.t0 ? b : a), bestUs);
+      const x = hit('serial-awaits', `${name}|${best.map(s => frameOf(s.node)).join()}`, i, best.reduce((a, b) => b.t1 - b.t0 > a.t1 - a.t0 ? b : a), bestUs);
       x.nodes.set(i, best.map(s => s.node)); x.num.set(i, best.map(s => s.t1 - s.t0));
       for (const s of best) taken.add(s.node);
     }
@@ -124,43 +139,53 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       const sibs = L.off.filter(o => o.slack >= 0 && o.t1 >= 0 && nodes[o.node].creator === nd.creator && runHolding(g, nd.creator, nodes[o.node].init) === run);
       const next = Math.max(0, ...sibs.map(o => o.t1 - o.t0));
       if (!sibs.length || d < 2 * next || d - next < Math.max(1000, 0.05 * E) || taken.has(s.node)) continue;
-      const x = hit('slow-branch', `${name}|${site(rec, nd.stack)}`, i, s, d - next);
+      const x = hit('slow-branch', `${name}|${frameOf(s.node)}`, i, s, d - next);
       x.nodes.set(i, [s.node]); x.num.set(i, [d, next, sibs.length]); taken.add(s.node);
     }
-    for (const s of waits) if (s.cause !== 'timer' && !taken.has(s.node) && s.t1 - s.t0 >= Math.max(2000, 0.5 * E)) hit('slow-wait', `${name}|${s.cause}|${site(rec, nodes[s.node].stack)}`, i, s).nodes.set(i, [s.node]);
+    for (const s of waits) if (s.cause !== 'timer' && !taken.has(s.node) && s.t1 - s.t0 >= Math.max(2000, 0.5 * E)) {
+      // One call can be several nodes, such as a child process and its pipes: all I/O that the same run began.
+      const nd = nodes[s.node], run = runHolding(g, nd.creator, nd.init), mates = [s.node];
+      for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) { const m = g.rn[k]; if (m !== s.node && nodes[m].io && nodes[m].creator === nd.creator && firstRun(g, m) >= 0 && runHolding(g, nd.creator, nodes[m].init) === run) mates.push(m); }
+      hit('slow-wait', `${name}|${s.cause}|${frameOf(s.node)}`, i, s).nodes.set(i, mates);
+    }
   }
 
   const out: Finding[] = [];
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
-    if (x.total < 1000 || !list.some(([r, p]) => p.us >= (x.kind === 'unknown' ? 0.1 : 0.03) * elapsed(r))) continue;
+    if (x.total < 500 || (x.kind === 'unknown' && !list.some(([r, p]) => p.us >= 0.1 * elapsed(r)))) continue;
     const [ex, top] = list[0], s = top.seg, E = elapsed(ex), name = roots[ex].name, n = list.length;
     const many = n > 1 ? `${plural(n, 'root')} waited ${ms(x.total)} in all.` : '';
     const f: Finding = {
       id: '', key: x.key, kind: x.kind, title: '', evidence: [], known: s.known, how: '', limits: '', next: '', roots: rootIds, exemplar: ex, at: [s.t0, s.t1],
+      minor: !list.some(([r, p]) => p.us >= 5000 || p.us >= 0.05 * elapsed(r)),
       saving: { us: x.total, worst: top.us, verdict: 'bound', replayed: false, text: '' },
     };
     const ev = (text: string, more: Partial<Evidence> = {}) => { if (text) f.evidence.push({ text, ...more }); };
     const res = s.by.resource >= 0 ? g.resources[s.by.resource] : undefined;
     switch (x.kind) {
       case 'loop-blocked': {
-        const fn = topFn(s.thread, s.t0, s.t1), who = s.by.root, code = fn ? frameText(rec, fn.frame) : where(s.by.node) || nodes[s.by.node].type;
+        // The whole wait in the queue, also when GC or other runs cut it into pieces.
+        const [a, b] = f.at = stretch(ex, s, y => y.node === s.node && !y.via && (y.cause === 'queued' || y.cause === 'self' || y.cause === 'gc'));
+        const fn = topFn(s.thread, a, b), who = s.by.root;
         f.title = `${who < 0 ? 'Code of no request' : roots[who].name === name ? `Another ${name}` : 'Another request'} blocked the loop for ${ms(top.us)} of ${name} (${ms(E)}).`;
-        ev(`${label(ex)} was ready ${ms(s.t0 - roots[ex].t0)} after its start. Its code ran ${ms(s.t1 - s.t0)} later.`, { root: ex, t0: s.t0, t1: s.t1 });
-        ev(`In between, the loop ran ${label(who)}: ${code}${fn ? ` ${ms(fn.us)}` : ''}.`, { root: who, node: s.by.node, t0: s.t0, t1: s.t1, frame: fn?.frame });
+        ev(`${label(ex)} was ready ${ms(a - roots[ex].t0)} after its start. Its code ran ${ms(b - a)} later.`, { root: ex, t0: a, t1: b });
+        ev(`In between, the loop ran ${label(who)}${fn ? `: ${fn.text} ${ms(fn.us)}` : where(s.by.node) ? `: ${where(s.by.node)}` : ''}.`, { root: who, node: s.by.node, t0: a, t1: b, frame: fn?.frame });
         ev(many);
-        f.how = s.known === 'measured' ? 'Measured: the recorder timed each run on the thread.' : 'Inferred from samples of the thread.';
+        f.how = s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
         f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...(x.nodes.get(-1) ?? []).map(code => ({ speed: { code }, k: Infinity }))];
         f.saving.text = `${ms(top.us)} on this root, if that code leaves the loop.`;
         f.next = `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
         break;
       }
       case 'own-code': {
-        const fn = topFn(s.thread, s.t0, s.t1);
+        // One stretch of code, also when GC or a new callback cuts it into pieces.
+        const [a, b] = f.at = stretch(ex, s, y => !y.via && (y.cause === 'run' || y.cause === 'self' || y.cause === 'gc'));
+        const fn = topFn(s.thread, a, b);
         f.title = `${name} runs its own code for ${ms(top.us)} of ${ms(E)}.`;
-        ev(fn ? `The longest run is ${ms(s.t1 - s.t0)}. Samples put ${ms(fn.us)} of it in ${frameText(rec, fn.frame)}.` : `The longest run is ${ms(s.t1 - s.t0)}${where(s.node) ? `, from ${where(s.node)}` : ''}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1, frame: fn?.frame });
+        ev(fn ? `The longest stretch with no wait is ${ms(b - a)}. Samples put ${ms(fn.us)} of it in ${fn.text}.` : `The longest stretch with no wait is ${ms(b - a)}${where(s.node) ? `, from ${where(s.node)}` : ''}.`, { root: ex, node: s.node, t0: a, t1: b, frame: fn?.frame });
         ev(n > 1 ? `${plural(n, 'root')} ran ${ms(x.total)} of own code in all.` : '');
-        f.known = 'measured'; f.how = 'Measured: the recorder timed each run on the path.';
+        f.known = 'measured'; f.how = 'The recorder timed each run on the path.';
         f.change = rootIds.map(root => ({ speed: { root }, k: 2 }));
         f.saving.us = x.total / 2; f.saving.worst = top.us / 2;
         f.saving.text = `${ms(top.us / 2)} on this root, if the code is 2 times faster.`;
@@ -199,12 +224,13 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const thing = !res ? (lock ? 'a lock' : 'a pool') : lock ? `the lock ${res.name}` : pool ? `the pool ${res.name} (size ${res.capacity})` : `the thread pool (size ${res.capacity})`;
         f.title = pool || lock ? `${name} waited ${ms(top.us)} of ${ms(E)} for ${thing}.` : `${name} waited ${ms(top.us)} of ${ms(E)} in the queue of ${thing}.`;
         ev(res && res.site >= 0 ? `It waits at ${frameText(rec, res.site)}. ${lock ? 'One request has it at a time.' : `Up to ${res.capacity} requests have it at a time.`}` : '', { resource: s.by.resource, frame: res?.site });
-        if (holder >= 0) ev(`${label(holder)} had it while ${label(ex)} waited.`, { root: holder, t0: s.t0, t1: s.t1, resource: s.by.resource });
+        if (holder === ex) ev(`${label(ex)} started ${g.holds.filter(h => h.resource === s.by.resource && h.root === ex).length} jobs at one time. The pool runs ${res!.capacity} at a time.`, { root: ex, resource: s.by.resource });
+        else if (holder >= 0) ev(`${label(holder)} had it while ${label(ex)} waited.`, { root: holder, t0: s.t0, t1: s.t1, resource: s.by.resource });
         const did = [...x.doing].sort((a, b) => b[1] - a[1])[0];
         if (did) ev(`The holders spent ${Math.round(100 * did[1] / x.total)}% of that time in ${CAUSE_TEXT[did[0]]}.`);
         ev(many);
         f.known = !res || res.inferred ? 'inferred' : 'measured';
-        f.how = !res ? 'Inferred.' : !res.inferred ? 'Measured: the recorder saw each request, grant and release.' : res.kind === 'threads' ? 'Inferred: 4 threads is the libuv default. The recorder does not see when a job starts.' : `Inferred: a run of the holder settled the promise of each waiter${lock ? ', one at a time' : ''}.`;
+        f.how = !res ? '' : !res.inferred ? 'The recorder saw each request, grant and release.' : res.kind === 'threads' ? '4 threads is the libuv default. The recorder does not see when a job starts.' : `A run of the holder settled the promise of each waiter${lock ? ', one at a time' : ''}.`;
         if (res && res.site < 0) f.change = [{ capacity: s.by.resource, n: 1e9 }];
         f.saving.text = `Up to ${ms(top.us)} on this root, with no wait for it.`;
         f.limits = res?.kind === 'threads' ? 'The CPU cores: more threads do not make more of them.' : 'How long each holder keeps it, and what the holders wait for.';
@@ -218,7 +244,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const did = [...x.doing].sort((a, b) => b[1] - a[1])[0];
         ev(`That work was ${Math.round(100 * did[1] / x.total)}% ${CAUSE_TEXT[did[0]]}.`);
         ev(many);
-        f.known = 'measured'; f.how = 'Measured: the recorder saw which run settled the promise.';
+        f.known = 'measured'; f.how = 'The recorder saw which run settled the promise.';
         f.saving = { us: 0, worst: 0, verdict: 'bound', replayed: false, text: 'None from the wait itself: the work is needed once.' };
         f.limits = 'How long the shared work takes.';
         f.next = 'Make the shared work faster, or start it sooner.';
@@ -230,8 +256,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         ev(`The call is ${what(node)}.`, { root: ex, node, t0: s.t0, t1: s.t1 });
         ev(s.stall ? `Up to ${ms(s.stall)} of it may be time in a busy loop's queue.` : '');
         ev(n > 1 ? `${plural(n, 'root')} waited ${ms(x.total)} in all.` : '');
-        f.how = s.known === 'bound' ? 'The end of the wait is known only as an interval.' : 'Measured: the recorder timed the call.';
-        f.change = rootIds.map(r => ({ speed: { node: x.nodes.get(r)![0] }, k: 2 }));
+        f.how = s.known === 'bound' ? 'The end of the wait is known only as an interval.' : 'The recorder timed the call.';
+        f.change = rootIds.flatMap(r => x.nodes.get(r)!.map(node => ({ speed: { node }, k: 2 })));
         f.saving.us = x.total / 2; f.saving.worst = top.us / 2;
         f.saving.text = `${ms(top.us / 2)} on this root, if the call is 2 times faster.`;
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
@@ -242,7 +268,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.title = `Garbage collection paused ${name} for ${ms(top.us)} of ${ms(E)}.`;
         ev(`The longest pause on its path is ${ms(s.t1 - s.t0)}.`, { root: ex, t0: s.t0, t1: s.t1 });
         ev(n > 1 ? `${plural(n, 'root')} lost ${ms(x.total)} in all.` : '');
-        f.known = 'measured'; f.how = 'Measured: the runtime reports each pause.';
+        f.known = 'measured'; f.how = 'The runtime reports each pause.';
         f.saving.text = `Up to ${ms(top.us)} on this root, with no pauses.`;
         f.limits = 'Some pauses stay while the code allocates.';
         f.next = 'Take a heap profile. Allocate less on this path.';
@@ -264,19 +290,20 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   if (off) out.push(off);
 
   // A replay costs about one pass over all runs. Give it to the findings with the most to save.
-  out.sort((a, b) => b.saving.us - a.saving.us);
+  const rank = (a: Finding, b: Finding) => +a.minor - +b.minor || b.saving.us - a.saving.us || (a.kind === 'off-path-cpu' ? -1 : 0);
+  out.sort(rank);
   let left = opts.replays ?? Math.max(2, Math.min(12, Math.floor(3e6 / (runs.length + 1))));
   for (const f of out) {
-    if (!f.change || left-- <= 0) continue;
+    if (!f.change || f.minor || left-- <= 0) continue;
     const r = replay(f.change), o = r.of(f.exemplar);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     let us = 0;
     for (const i of f.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
     f.saving = { us, worst: o.saves, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(o.saves)}`) };
     if (o.verdict === 'bound') f.limits = o.why;
-    else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now > 0) f.limits = `Then ${CAUSE_TEXT[lim.cause]} is ${ms(lim.now)} of its ${ms(o.now)}${lim.now > lim.was ? ` (was ${ms(lim.was)})` : ''}.`; }
+    else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now > 0) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }
-  out.sort((a, b) => b.saving.us - a.saving.us || (a.kind === 'off-path-cpu' ? -1 : 0));
+  out.sort(rank);
   out.forEach((f, i) => f.id = `F${i + 1}`);
   return out;
 }
@@ -299,8 +326,8 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
     if (fn < 0) return;
     total.set(fn, (total.get(fn) ?? 0) + t1 - t0); on.set(fn, (on.get(fn) ?? 0) + o);
   };
-  if (samples.length) for (const s of samples) add(s.thread, site(rec, s.stack), s.t - s.us, s.t);
-  else for (const r of runs) add(r.thread, site(rec, nodes[r.node].stack), r.t0, r.t1);
+  if (samples.length) { for (const s of samples) if (!offCpu(rec, s.stack)) add(s.thread, spot(g, s.stack)?.frame ?? -1, s.t - s.us, s.t); }
+  else for (const r of runs) add(r.thread, spot(g, stackOf(g, r.node))?.frame ?? -1, r.t0, r.t1);
   let best = -1;
   for (const [fn, us] of total) if (us >= 0.05 * all && us >= 5000 && on.get(fn)! <= 0.02 * us && (best < 0 || us > total.get(best)!)) best = fn;
   if (best < 0 || !n) return undefined;
@@ -309,7 +336,7 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
     id: '', key: `off-path-cpu|${name}`, kind: 'off-path-cpu', roots: [], exemplar: -1, at: [0, 0],
     title: `Do not optimize ${name}. It is ${Math.round(100 * us / all)}% of CPU and on no critical path.`,
     evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'root')}.` }],
-    known: 'measured', how: samples.length ? 'Measured: samples joined to the runs of each ledger.' : 'Measured: runs joined to each ledger.',
+    known: 'measured', how: samples.length ? 'Samples are joined to the runs of each ledger.' : 'Runs are joined to each ledger.', minor: false,
     saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: '0 ms for every recorded root, at any speed-up.' },
     limits: 'No root waits for this code.', next: 'None. Ignore its rank in the flame graph.',
   };

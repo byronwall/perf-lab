@@ -1,7 +1,7 @@
 /** Who delays whom. Each instant that a root spends in a queue, or waits for a lock, a pool or another root's work, goes to the
  *  root that ran or held at that instant. Holders of a recorded resource share an instant equally. */
 import type { Id } from '../recording.ts';
-import { holders, site, type Graph } from './graph.ts';
+import { holders, spot, stackOf, type Graph } from './graph.ts';
 import type { Ledger } from './ledger.ts';
 
 export type How = 'loop' | 'lock' | 'pool' | 'threadpool' | 'shared' | 'request';
@@ -47,7 +47,7 @@ export function blame(g: Graph, ledgers: Ledger[]): Blame {
     out.push(r);
     if (r.culprit === r.victim) continue;
     if (r.culprit >= 0) inflicted[r.culprit] += r.us;
-    const at = r.node >= 0 ? site(g.rec, nodes[r.node].stack) : -1, name = r.culprit >= 0 ? roots[r.culprit].name : '', k = `${name}|${r.how}|${r.resource}|${at}`;
+    const at = r.node >= 0 ? spot(g, stackOf(g, r.node))?.frame ?? -1 : -1, name = r.culprit >= 0 ? roots[r.culprit].name : '', k = `${name}|${r.how}|${r.resource}|${at}`;
     let x = groups.get(k);
     if (!x) groups.set(k, x = { name, how: r.how, resource: r.resource, site: at, us: 0, victims: [], culprits: [], worst: r });
     x.us += r.us;

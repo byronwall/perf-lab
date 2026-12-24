@@ -3,7 +3,7 @@
  *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
  *  order of arrival). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, runHolding, firstRun, runOfRoot, type Graph, type Cause } from './graph.ts';
+import { graph, ready, runHolding, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -280,7 +280,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     let out = shares.get(fn);
     if (out) return out;
     out = new Float64Array(runs.length);
-    const has = rec.stacks.map(s => s.includes(fn));
+    const has = rec.stacks.map((s, i) => s.includes(fn) && !offCpu(rec, i));
     let r = 0;
     for (const s of rec.samples) {
       if (!has[s.stack]) continue;
@@ -366,7 +366,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       for (const s of now.segs) { const k = key(s), x = sum.get(k); if (x) x.now += s.t1 - s.t0; else sum.set(k, { cause: s.cause, root: s.by.root, resource: s.by.resource, node: s.by.node, was: 0, now: s.t1 - s.t0 }); }
       for (const s of was.segs) { const x = sum.get(key(s)); if (x) x.was += s.t1 - s.t0; }
       let best: Limit | undefined;
-      for (const x of sum.values()) if (x.now - x.was > (best ? best.now - best.was : 0)) best = x;
+      for (const x of sum.values()) if (x.now - x.was > (best ? best.now - best.was : 0.01 * (now.t1 - now.t0))) best = x;
       if (!best) for (const x of sum.values()) if (x.cause !== 'run' && x.now > (best?.now ?? 0)) best = x;
       return best;
     };

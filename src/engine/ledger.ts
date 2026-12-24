@@ -153,7 +153,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   let cpuOnPath = 0, cpu = 0;
   for (const s of segs) {
     totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0;
-    if (s.cause === 'run' && s.root === rootId) cpuOnPath += s.t1 - s.t0;
+    // A run of shared plumbing (root -1) on the path is the root's own code.
+    if (s.cause === 'run' && !s.via) { cpuOnPath += s.t1 - s.t0; if (s.root !== rootId) cpu += s.t1 - s.t0; }
     if (s.node >= 0 && !on.has(s.node)) { on.add(s.node); path.push(s.node); }
   }
   joins.reverse();

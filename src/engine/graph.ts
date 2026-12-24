@@ -29,6 +29,12 @@ export type Graph = {
   /** A promise that another root settled as one grant of a home-made lock or pool. */
   handover: Map<Id, Id>;
   turns: boolean[];
+  /** The first reaction that waits for each promise. */
+  waiter: Int32Array;
+  /** For each frame of the user's code: the frames of the user's code that call it, in any stack. */
+  callers: Map<Id, Set<Id>>;
+  /** The span that names a node: `GET http://...`, a SQL text. */
+  spanOf: Map<Id, Id>;
 };
 
 const cache = new WeakMap<Recording, Graph>();
@@ -51,11 +57,13 @@ export function graph(rec: Recording): Graph {
   if (T > 1) for (let n = 0; n < N; n++) if (nrAt[n + 1] - nrAt[n] > 1) nr.subarray(nrAt[n], nrAt[n + 1]).sort((a, b) => runs[a].t0 - runs[b].t0);
   const starts = (list: { thread: Id }[]) => { const at = new Int32Array(T + 1); for (const x of list) at[x.thread + 1]++; for (let i = 0; i < T; i++) at[i + 1] += at[i]; return at; };
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
-  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1);
-  for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) waiters[nd.trigger]++; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
+  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
+  for (const st of rec.stacks) { let last = -1; for (const f of st) if (rec.frames[f].kind === 'own') { if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
+  rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
+  for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
-    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, holdNode: new Int32Array(0),
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, callers, spanOf, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
@@ -74,17 +82,39 @@ export function graph(rec: Recording): Graph {
   return g;
 }
 
-/** The innermost frame of the user's own code, else the innermost frame. */
+/** The innermost frame of the user's own code. A frame of the runtime or of a library is never a site: -1. */
 export function site(rec: Recording, stack: Id): Id {
   const s = stack >= 0 ? rec.stacks[stack] : undefined;
-  if (!s?.length) return -1;
-  for (let i = s.length - 1; i >= 0; i--) if (rec.frames[s[i]].kind === 'own') return s[i];
-  return s[s.length - 1];
+  if (s) for (let i = s.length - 1; i >= 0; i--) if (rec.frames[s[i]].kind === 'own') return s[i];
+  return -1;
 }
 export function frameText(rec: Recording, f: Id): string {
   const fr = rec.frames[f];
   return !fr ? '' : fr.file ? `${fr.name} (${fr.file.split('/').pop()}:${fr.line})` : fr.name;
 }
+/** A stack with a frame of the user's code for a node: its own, else that of the reaction that waits for it. -1: none. */
+export function stackOf(g: Graph, n: Id): Id {
+  for (let i = 0; n >= 0 && i < 6; i++, n = g.waiter[n]) if (site(g.rec, g.rec.nodes[n].stack) >= 0) return g.rec.nodes[n].stack;
+  return -1;
+}
+/** Where in the user's code a stack is. A helper that several functions call hides the caller, so then the caller is named and the
+ *  helper added: `loadUser → sleep (server.mjs:42)`. `frame` is the named frame. The CLI, the findings and the page all use this. */
+export function spot(g: Graph, stack: Id): { frame: Id; text: string } | undefined {
+  const rec = g.rec, s = stack >= 0 ? rec.stacks[stack] : undefined;
+  if (!s) return undefined;
+  let i = s.length - 1;
+  while (i >= 0 && rec.frames[s[i]].kind !== 'own') i--;
+  if (i < 0) return undefined;
+  let j = i - 1;
+  while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || s[j] === s[i])) j--;
+  if (j < 0 || (g.callers.get(s[i])?.size ?? 0) < 2) return { frame: s[i], text: frameText(rec, s[i]) };
+  const c = rec.frames[s[j]];
+  return { frame: s[j], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})` };
+}
+/** Where in the user's code a node was made, in words. '' when no frame of the user's code is known. */
+export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n))?.text ?? '';
+/** A sample that is not work: the thread was off the CPU. */
+export const offCpu = (rec: Recording, stack: Id): boolean => { const s = rec.stacks[stack]; return !!s?.length && rec.frames[s[s.length - 1]].name === '(off CPU)'; };
 
 /** The last run of node n that starts before t. */
 export function runBefore(g: Graph, n: Id, t: Us): Id {
@@ -227,7 +257,7 @@ function handovers(g: Graph) {
     if (p < 0 || nd.root < 0) continue;
     const pn = nodes[p], s = pn.settler;
     if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1) continue;
-    const from = nodes[s].root, key = site(g.rec, nd.stack >= 0 ? nd.stack : pn.stack);
+    const from = nodes[s].root, key = site(g.rec, stackOf(g, n) >= 0 ? stackOf(g, n) : pn.stack);
     if (from < 0 || from === nd.root || key < 0) continue;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push({ p, from, to: nd.root, begin: nd.init, at: pn.settled });

@@ -1,0 +1,228 @@
+// The analysis engine. Expected numbers come from the hand derivation in the design (TASK-0243, fable.md, section B), from
+// patients/truth.json, and from a second run of a generated world. None come from the engine's own output.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { analyze, ledger, cohort, type Seg, type Change } from '../src/engine/index.ts';
+import { builder, oracle, ms } from './build.ts';
+import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
+
+const sum = (segs: Seg[], f: (s: Seg) => boolean) => segs.filter(f).reduce((a, s) => a + s.t1 - s.t0, 0) / 1000;
+const merge = (p: Path): Path => { const o: Path = []; for (const x of p) { const l = o[o.length - 1]; if (l && l.c === x.c && l.t1 === x.t0) l.t1 = x.t1; else o.push({ ...x }); } return o; };
+const near = (got: number, want: number, tol: number, what: string) => assert.ok(Math.abs(got - want) <= tol, `${what}: ${got}, expected ${want} ± ${tol}`);
+
+test('oracle: the ledger, the slack, the blame and the replay table of the 100 ms trace', () => {
+  const o = oracle(), a = analyze(o.rec), L = a.ledger(o.A);
+  // Walk from 100: RUN 96-100, db 76-96, RUN 75-76, HELD P by C 55-75, RUN 53-55, RUN 51-53, QUEUED 30-51 (B 20, own 1), net 2-30, RUN 0-2.
+  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.by.root]), [
+    [0, 2, 'run', o.A], [2, 30, 'net', o.A], [30, 50, 'queued', o.B], [50, 51, 'self', o.A], [51, 53, 'run', o.A], [53, 55, 'run', o.A],
+    [55, 75, 'pool', o.C], [75, 76, 'run', o.A], [76, 96, 'db', o.A], [96, 100, 'run', o.A],
+  ]);
+  assert.deepEqual(L.totals, { run: ms(11), net: ms(28), queued: ms(20), self: ms(1), pool: ms(20), db: ms(20) });
+  assert.deepEqual(L.off.map(x => [x.node, x.slack]), [[o.n.F1, ms(41)]], 'F1 is off the path, slack 41');
+  assert.deepEqual([L.cpu, L.cpuOnPath], [ms(12), ms(11)], "A's CPU is 12; 11 is on the path");
+
+  const b = a.blame(), mine = b.rows.filter(r => r.victim === o.A).map(r => [r.culprit, r.how, r.us]).sort();
+  assert.deepEqual(mine, [[o.A, 'loop', ms(1)], [o.B, 'loop', ms(20)], [o.C, 'pool', ms(20)]]);
+  assert.deepEqual([b.inflicted[o.B], b.inflicted[o.C]], [ms(20), ms(20)]);
+
+  const fastB: Change = { speed: { root: o.B }, k: 2 }, fastQuery: Change = { speed: { node: o.n.cq }, k: 2 };
+  for (const [changes, now] of [[[], 100], [[fastB], 100], [[fastQuery], 81], [[fastB, fastQuery], 67.5]] as [Change[], number][]) {
+    const out = a.replay(changes).of(o.A);
+    assert.deepEqual([out.now / 1000, out.verdict], [now, 'replay']);
+  }
+  // The ledger says "20 ms behind B". The replay says 0, because the wait for the pool grows from 20 to 40.
+  assert.deepEqual(a.replay([fastB]).limit(o.A), { cause: 'pool', root: o.C, resource: 0, node: -1, was: ms(20), now: ms(40) });
+  assert.equal(a.replay([{ speed: { root: o.B }, k: 0 }]).of(o.A).verdict, 'invalid');
+});
+
+test('oracle: the slow 5% against the middle', () => {
+  const row = (root: number, own: number, loop: number, pool: number, io: number, unknown: number) => ({ root, elapsed: own + loop + pool + io + unknown, totals: { own, loop, pool, io, unknown }, attrs: { import: loop > 100 ? 'yes' : 'no' } });
+  const items = [
+    ...Array.from({ length: 40 }, (_, i) => row(i, 30, 0, 0, 60, 0)), ...Array.from({ length: 20 }, (_, i) => row(40 + i, 38, 4, 0, 70, 8)),
+    ...Array.from({ length: 35 }, (_, i) => row(60 + i, 40, 20, 0, 130, 10)), ...Array.from({ length: 5 }, (_, i) => row(95 + i, 40, 310, 290, 200, 60)),
+  ];
+  const c = cohort('GET /api/board', items);
+  assert.deepEqual([c.slowMean, c.midMean, c.gap], [900, 120, 780]);
+  assert.deepEqual(Object.fromEntries(c.rows.map(r => [r.cause, r.diff])), { own: 2, loop: 306, pool: 290, io: 130, unknown: 52 });
+  assert.equal(c.rows.reduce((a, r) => a + r.diff, 0), c.gap);
+  assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, slow: 1, all: 0.05 });
+  assert.equal(cohort('x', items.slice(0, 39)).enough, false);
+  const same = cohort('x', Array.from({ length: 50 }, (_, i) => row(i, 10, 0, 0, 5, 0)));
+  assert.ok(same.rows.every(r => r.diff === 0 && r.range[0] === 0 && r.range[1] === 0), 'equal groups: every difference is 0');
+});
+
+test('generated worlds: the ledger is the true path, and it obeys the invariants', () => {
+  let roots = 0, foreign = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const r = simulate(world(seed, seed % 3 === 0)), a = analyze(r.rec), g = a.graph;
+    const blamed = new Map<number, number>();
+    for (const row of a.blame().rows) blamed.set(row.victim, (blamed.get(row.victim) ?? 0) + row.us);
+    r.rec.roots.forEach((R, i) => {
+      const L = a.ledger(i), tag = `seed ${seed} root ${i}`;
+      roots++;
+      // The generator kept the path forward in time. The engine found it backward, from the recording alone.
+      assert.deepEqual(merge(L.segs.map(s => ({ t0: s.t0, t1: s.t1, c: s.via ? 'foreign' : s.cause }))), merge(r.truth[i]), tag);
+      // 1. The segments tile the root to the microsecond.
+      assert.equal(L.segs[0].t0, R.t0, tag); assert.equal(L.segs[L.segs.length - 1].t1, R.t1, tag);
+      L.segs.forEach((s, k) => assert.ok(s.t1 > s.t0 && (k === 0 || s.t0 === L.segs[k - 1].t1), tag));
+      // 2. Code that ran lies inside one recorded run of its node. Time in a queue is covered by other runs.
+      for (const s of L.segs) {
+        const inRun = (n: number) => r.rec.runs.some(x => x.node === n && x.t0 <= s.t0 && s.t1 <= x.t1);
+        if ((s.doing ?? s.cause) === 'run') assert.ok(inRun(s.node), tag);
+        if (['self', 'queued'].includes(s.doing ?? s.cause)) assert.ok(s.by.node >= 0 && s.by.node !== s.node && inRun(s.by.node), tag);
+      }
+      // 3. Code of the root on the path is not more than the root's CPU time.
+      assert.ok(L.cpuOnPath <= L.cpu, tag);
+      // Blame: the rows of a victim sum to its time in queues and in waits for others.
+      near(blamed.get(i) ?? 0, sum(L.segs, s => !!s.via || ['self', 'queued', 'lock', 'pool'].includes(s.cause)) * 1000, 1e-6, tag);
+      // 4, corrected: the ledger reads only the nodes on the path and the runs that stood in its way. Without the rest it is the same.
+      const keep = new Set(L.segs.flatMap(s => [s.node, s.by.node]));
+      if (!L.segs.some(s => s.via || s.cause === 'lock' || s.cause === 'pool')) assert.deepEqual(ledger({ ...r.rec, runs: r.rec.runs.filter(x => keep.has(x.node)) }, i).segs, L.segs, tag);
+      foreign += L.segs.some(s => s.via) ? 1 : 0;
+      // The unchanged replay gives back the recording.
+      assert.equal(a.replay([]).of(i).now, R.t1 - R.t0, tag); assert.ok(a.gate(i), tag);
+    });
+    void g;
+  }
+  assert.ok(roots > 700 && foreign > 60, `${roots} roots, ${foreign} with a wait for another root`);
+});
+
+test('generated worlds: a replay with the verdict "replay" equals a second run with the change made', () => {
+  let exact = 0, bound = 0;
+  for (let seed = 1; seed <= 150; seed++) {
+    const w = world(seed, false, true), base = simulate(w), a = analyze(base.rec), r = rng(seed * 7);
+    const root = r.int(0, w.scripts.length - 1), key = r.pick([...base.waits.keys()]), k = r.pick([3, 0.5]);
+    const cases: [Change, Parameters<typeof simulate>[1]][] = [
+      [{ speed: { root }, k: 2 }, { cpu: new Map([[root, 2]]) }],
+      [{ speed: { node: base.waits.get(key)! }, k }, { wait: new Map([[key, k]]) }],
+    ];
+    for (const [change, mods] of cases) {
+      const rp = a.replay([change]), again = simulate(w, mods);
+      base.rec.roots.forEach((_, i) => {
+        const o = rp.of(i), tag = `seed ${seed} root ${i} ${JSON.stringify(change)}`;
+        assert.notEqual(o.verdict, 'invalid', tag);
+        if (o.verdict === 'bound') { bound++; assert.ok(o.low - 1 <= again.elapsed[i] && again.elapsed[i] <= o.now + 1, `${tag}: ${again.elapsed[i]} not in ${o.low}..${o.now}`); return; }
+        near(o.now, again.elapsed[i], 1e-6 * again.elapsed[i], tag);
+        if (Math.abs(o.saves) > 1) exact++;
+      });
+    }
+    // A faster part never makes the root that owns it slower, with the thread to itself or not: k = 1 is the identity.
+    assert.equal(a.replay([{ speed: { root }, k: 1 }]).saves, 0);
+  }
+  assert.ok(exact > 600 && bound < exact / 10, `${exact} changed roots were exact, ${bound} were bounds`);
+});
+
+const one = (steps: Step[], at = 0, name = 'GET /x') => ({ name, at, steps });
+const cb: [number, number] = [50, 10];
+const make = (scripts: World['scripts'], mutexes = [1, 2]) => { const r = simulate({ scripts, resources: [], mutexes }); return { ...r, a: analyze(r.rec) }; };
+
+test('a race: the loser is not on the path, and a change that lets it win is invalid', () => {
+  const b = builder(), R = b.root('GET /race', 0, 30.5), e = b.entry(R, 0);
+  const p1 = b.promise(R, 1, e), p2 = b.promise(R, 1, e), pr = b.promise(R, 1, e), t1 = b.timer(R, 1, 29, e), t2 = b.timer(R, 1, 199, e), A = b.reaction(R, 1, e, pr);
+  b.settle(p1, 30.1, t1); b.settle(pr, 30.1, t1); b.settle(p2, 200.1, t2);
+  b.run(e, 0, 1); b.run(t1, 30, 30.2); b.run(A, 30.2, 30.5); b.run(t2, 200, 200.2);
+  Object.assign(b.rec.roots[R], { first: e, last: A });
+  const a = analyze(b.done()), L = a.ledger(R);
+  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause]), [[0, 1, 'run'], [1, 30, 'timer'], [30, 30.1, 'run'], [30.1, 30.2, 'self'], [30.2, 30.5, 'run']]);
+  assert.ok(!L.path.includes(t2));
+  assert.deepEqual(L.off, [{ node: t2, cause: 'timer', t0: ms(1), t1: ms(200), slack: -1 }]);
+  assert.equal(a.replay([{ speed: { node: t1 }, k: 2 }]).of(R).verdict, 'replay');
+  assert.equal(a.replay([{ speed: { node: t1 }, k: 0.1 }]).of(R).verdict, 'invalid', 'the 290 ms timer would lose to the 199 ms one');
+});
+
+test('a promise that was settled before the await: the cause is the code that awaited, not the code that settled', () => {
+  const b = builder(), R = b.root('GET /x', 0, 3), X = b.root('GET /other', 0, 0.6), e = b.entry(R, 0), x = b.entry(X, 0.4);
+  const p = b.promise(X, 0.5, x, 0.5, x), A = b.reaction(R, 1, e, p);
+  b.run(x, 0.4, 0.6, 1); b.run(e, 0, 2); b.run(A, 2, 3);
+  Object.assign(b.rec.roots[R], { first: e, last: A });
+  b.rec.threads.push({ name: 't1', pid: 1, runtime: 'node', loop: true });
+  assert.deepEqual(ledger(b.done(), R).segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.root]), [[0, 1, 'run', R], [1, 2, 'self', R], [2, 3, 'run', R]]);
+});
+
+test('a shared promise: the others wait for work of the request that began it', () => {
+  const shared: Step = { shared: 0, d: 90_000, cb }, { a, rec } = make([one([{ cpu: 100 }, shared], 0), one([{ cpu: 100 }, shared], 5000), one([{ cpu: 100 }, shared], 6000)]);
+  near(sum(a.ledger(0).segs, s => s.cause === 'timer'), 90, 0.2, 'the first request waits for its own timer');
+  for (const i of [1, 2]) {
+    const L = a.ledger(i), waited = L.segs.filter(s => s.via);
+    near(sum(waited, s => s.cause === 'shared' && s.doing === 'timer' && s.root === 0 && s.via!.root === 0), 90 - rec.roots[i].t0 / 1000 + rec.roots[0].t0 / 1000, 0.5, `root ${i} waits for the timer of root 0`);
+    assert.ok(waited.every(s => s.cause === 'shared' && s.known === 'measured'));
+  }
+  const f = a.findings().find(x => x.kind === 'other-root')!;
+  assert.deepEqual([f.roots.slice().sort(), f.saving.us], [[1, 2], 0]);
+});
+
+test('a home-made lock and pool with no hold records: named from the hand-over between roots', () => {
+  const hold = (m: number, d: number): Step[] => [{ cpu: 100 }, { mutex: m, body: [{ wait: 'timer', d, cb }] }];
+  const lock = make(Array.from({ length: 4 }, (_, i) => one(hold(0, 40_000), i * 100, 'GET /lock')));
+  // truth.json: walls 40, 80, 120, 160; the cause is a wait for another request; the holder is a lock.
+  [40, 80, 120, 160].forEach((wall, i) => near(lock.elapsed[i] / 1000, wall, 1, `lock ${i}`));
+  [0, 40, 80, 120].forEach((wait, i) => near(sum(lock.a.ledger(i).segs, s => s.cause === 'lock' && s.known === 'inferred'), wait, 1, `lock wait ${i}`));
+  const seg = lock.a.ledger(2).segs.filter(s => s.cause === 'lock');
+  assert.deepEqual([...new Set(seg.map(s => s.root))].sort(), [0, 1], 'root 2 waits for the work of roots 0 and 1');
+  assert.equal(seg[seg.length - 1].via!.root, 1, 'root 1 hands over to root 2');
+  assert.deepEqual(lock.a.resources.map(r => [r.name, r.kind, r.capacity, r.inferred]), [['acquire0', 'lock', 1, true]]);
+  const f = lock.a.findings()[0];
+  assert.deepEqual([f.kind, f.known, f.roots, f.saving.verdict], ['lock-wait', 'inferred', [3, 2, 1], 'bound']);
+
+  const pool = make(Array.from({ length: 6 }, (_, i) => one(hold(1, 50_000), i * 100, 'GET /pool')));
+  [50, 50, 100, 100, 150, 150].forEach((wall, i) => near(pool.elapsed[i] / 1000, wall, 1.5, `pool ${i}`));
+  assert.deepEqual(pool.a.resources.map(r => [r.kind, r.capacity]), [['pool', 2]]);
+  near(sum(pool.a.ledger(5).segs, s => s.cause === 'pool'), 100, 1.5, 'the last request waits 100 ms for the pool');
+  // One hand-over proves neither a lock nor a pool.
+  const two = make([one(hold(0, 40_000)), one(hold(0, 40_000), 100)]);
+  near(sum(two.a.ledger(1).segs, s => s.cause === 'request'), 40, 1, 'one hand-over is a wait for another request');
+});
+
+test('GC inside a run, and a wait whose end is only an interval', () => {
+  const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', 12, 50), e = b.entry(R, 0), h = b.entry(H, 12), q = b.io(R, 'net', 10, -1, e);
+  b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(3), t1: ms(5), detail: 'major' });
+  b.run(e, 0, 10); b.run(h, 12, 50); b.run(q, 50, 60);
+  Object.assign(b.rec.roots[R], { first: e, last: q });
+  const L = ledger(b.done(), R);
+  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.known, s.stall / 1000]), [
+    [0, 3, 'run', 'measured', 0], [3, 5, 'gc', 'measured', 0], [5, 10, 'run', 'measured', 0],
+    // Nothing says when the reply came in. The loop was busy for 38 of the 40 ms, so up to 38 ms may be time in its queue.
+    [10, 50, 'net', 'bound', 38], [50, 60, 'run', 'measured', 0],
+  ]);
+  assert.equal(L.cpuOnPath, ms(18));
+});
+
+test('a root that had not ended: the ledger says what it waited for when the recording stopped', () => {
+  const b = builder(), R = b.root('GET /slow', 0, -1), e = b.entry(R, 0), p = b.promise(R, 2, e), t = b.timer(R, 2, 500, e);
+  b.reaction(R, 2, e, p); b.run(e, 0, 2);
+  Object.assign(b.rec.roots[R], { first: e });
+  const rec = b.done(); rec.meta.end = ms(100);
+  const a = analyze(rec), L = a.ledger(R);
+  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.node, s.known]), [[0, 2, 'run', e, 'measured'], [2, 100, 'timer', t, 'inferred']]);
+  assert.ok(L.open);
+  assert.equal(a.replay([]).of(R).verdict, 'invalid');
+});
+
+test('findings: the planted faults of patients/truth.json, with what a fix would save', () => {
+  const w = (d: number): Step => ({ wait: 'timer', d: d * 1000, cb });
+  const { a, elapsed } = make([
+    one([{ cpu: 100 }, w(30), w(50), w(40)], 0, 'GET /serial'),
+    one([{ cpu: 100 }, { all: [[w(10)], [w(15)], [w(100)], [w(12)]] }], 200_000, 'GET /fanout'),
+    one([{ cpu: 100 }, w(10)], 400_000, 'GET /victim'), one([{ cpu: 120_000 }], 403_000, 'GET /hog'),
+  ]);
+  const fs = a.findings(), by = (kind: string) => fs.find(f => f.kind === kind)!;
+  near(elapsed[2] / 1000, 123, 1, 'the victim is ready after 10 ms and ends when the hog does');
+  // victim: blocked by the event loop, blamed hog. Without the hog on the loop it takes its 10 ms.
+  const loop = by('loop-blocked');
+  assert.deepEqual([loop.exemplar, loop.roots, loop.saving.verdict, loop.known], [2, [2], 'replay', 'measured']);
+  near(loop.saving.us / 1000, 113, 1, 'saving of the victim');
+  near((loop.at[1] - loop.at[0]) / 1000, 113, 1, 'the wait in the queue, in one piece');
+  // serial: 3 independent steps; together they take 50 ms of the 120.
+  const serial = by('serial-awaits');
+  assert.deepEqual([serial.exemplar, serial.known, serial.saving.verdict], [0, 'inferred', 'replay']);
+  near(a.replay(serial.change!).of(0).now / 1000, 50, 1, 'serial, what if parallel');
+  // fanout: the 100 ms branch is critical; without it the 15 ms branch sets the time. That next constraint makes it a bound.
+  const branch = by('slow-branch'), out = a.replay(branch.change!).of(1);
+  assert.deepEqual([branch.exemplar, out.verdict, branch.saving.verdict], [1, 'bound', 'bound']);
+  near(out.now / 1000, 15, 1, 'fanout without the critical branch');
+  near(branch.saving.us / 1000, 85, 1, 'saving of the fan-out');
+  // hog: its own code is its path.
+  assert.deepEqual([by('own-code').exemplar, by('own-code').saving.verdict], [3, 'replay']);
+  near(by('own-code').saving.us / 1000, 60, 1, 'the hog at twice the speed');
+  for (const f of fs) for (const s of [f.title, f.how, f.limits, f.next, f.saving.text, ...f.evidence.map(e => e.text)]) for (const part of s.split(/(?<=[.:]) /)) assert.ok(part.split(' ').length <= 20, `over 20 words: ${part}`);
+});

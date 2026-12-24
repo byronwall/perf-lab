@@ -1,13 +1,13 @@
 /** The analysis engine. `analyze(rec)` gives the CLI and the page the same answers. Nothing here reads a file or needs Node. */
 import type { Recording, Id, Us } from '../recording.ts';
-import { graph, site, frameText, CAUSES, type Cause } from './graph.ts';
+import { graph, where, CAUSES, type Cause } from './graph.ts';
 import { ledger, type Ledger, type Seg } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem } from './cohort.ts';
 import { findings, type Finding } from './findings.ts';
 
-export { graph, site, frameText, CAUSES, ready, pieces } from './graph.ts';
+export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
 export { ledger } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit } from './ledger.ts';
@@ -37,7 +37,7 @@ export function analyze(rec: Recording) {
     if (s.by.resource >= 0) return g.resources[s.by.resource].name;
     if (s.via) return rec.roots[s.via.root].name;
     if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no root' : 'nothing recorded';
-    return nd?.io?.detail || (nd && site(rec, nd.stack) >= 0 ? frameText(rec, site(rec, nd.stack)) : '') || nd?.type || '';
+    return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || nd?.type || '';
   };
   const groups = (): RootGroup[] => {
     if (gs) return gs;
