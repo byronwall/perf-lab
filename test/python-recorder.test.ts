@@ -1,0 +1,189 @@
+// Runs the stock Python patient under the recorder and compares what was recorded with patients/truth-python.json.
+// PERF_LAB_PYTHON picks the interpreter: a path, or a version that `uv` knows. The default is python3.
+import { test, before } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { get } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ProcessFile, Root, Run, Id } from '../src/recording.ts';
+
+const repo = join(import.meta.dirname, '..');
+const truth = JSON.parse(readFileSync(join(repo, 'patients/truth-python.json'), 'utf8'));
+const want = process.env.PERF_LAB_PYTHON ?? 'python3';
+const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
+const files: ProcessFile[] = [];
+let p: ProcessFile, exit: { code: number | null; signal: string | null }, stderr = '', stdout = '';
+
+type Part = { why: 'run' | 'queued' | 'wait' | 'held' | 'unknown'; what: string; root: Id; t0: number; t1: number };
+
+/** Walks back from the end of a root and gives each microsecond one reason. The engine does this too; this copy is short on purpose. */
+function ledger(root: Id): Part[] {
+  const parts: Part[] = [], byNode = new Map<Id, Run[]>();
+  for (const r of p.runs) (byNode.get(r.node) ?? byNode.set(r.node, []).get(r.node)!).push(r);
+  const add = (why: Part['why'], what: string, id: Id, t0: number, t1: number) => { if (t1 > t0) parts.push({ why, what, root: id, t0, t1 }); };
+  const explain = (n: Id, t: number, stop: number) => {
+    for (let steps = 0; t > stop && steps < 10_000; steps++) {
+      const node = p.nodes[n], run = byNode.get(n)?.filter(r => r.t0 <= t).at(-1);
+      if (!node || !run) { add('unknown', '', -1, stop, t); return; }
+      add('run', site(node.stack), node.root, Math.max(run.t0, stop), t);
+      t = Math.min(t, run.t0);
+      const from = Math.max(node.init, stop), hold = node.hold === undefined ? undefined : p.holds[node.hold], trigger = p.nodes[node.trigger];
+      if (t <= stop) return;
+      if (hold && hold.grant >= 0) {
+        add('queued', '', node.root, Math.max(hold.grant, stop), t);
+        add('held', p.resources[hold.resource].name, node.root, Math.max(hold.request, stop), Math.min(t, hold.grant));
+        t = Math.min(t, Math.max(hold.request, stop));
+      } else if (trigger && trigger.settled > node.init) {
+        add('queued', '', node.root, Math.max(trigger.settled, stop), t);
+        explain(trigger.settler, Math.min(t, trigger.settled), from);
+        t = from;
+      } else {
+        const ready = Math.min(t, node.kind === 'timer' ? node.init + node.delay : node.kind === 'io' ? node.io?.done ?? node.init : node.init);
+        add('queued', '', node.root, Math.max(ready, stop), t);
+        add('wait', node.kind === 'timer' ? 'timer' : `${node.io?.kind}: ${node.io?.detail}`, node.root, from, ready);
+        t = from;
+      }
+      n = node.creator;
+    }
+  };
+  explain(p.roots[root].last, p.roots[root].t1, p.roots[root].t0);
+  return parts;
+}
+const site = (stack: Id) => p.stacks[stack]?.map(f => p.frames[f]).filter(f => f.kind === 'own').at(-1)?.name ?? '';
+const roots = (name: string) => p.roots.map((r, id) => ({ ...r, id })).filter(r => r.name === `GET /${name}`).sort((a, b) => a.t1 - b.t1);
+const wall = (r: Root) => (r.t1 - r.t0) / 1000;
+const sum = (parts: Part[], why: Part['why'], what?: string | RegExp) =>
+  parts.filter(x => x.why === why && (what === undefined || (typeof what === 'string' ? x.what === what : what.test(x.what)))).reduce((a, x) => a + x.t1 - x.t0, 0) / 1000;
+/** The Mac is often busy, so a time may be late, but never early. */
+const near = (ms: number, expected: number, what: string, late = 40) => assert.ok(ms > expected - 2.5 && ms < expected + late, `${what}: ${ms.toFixed(1)} ms, expected about ${expected}`);
+
+before(async () => {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-'));
+  const server = spawn(python, [join(repo, 'patients/server.py')], { env: { ...process.env, PORT: '0', PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+  server.stderr.on('data', d => stderr += d);
+  const port = await new Promise<number>((ok, no) => {
+    server.stdout.on('data', d => { stdout += d; const m = /listening (\d+)/.exec(stdout); if (m) ok(+m[1]); });
+    server.on('exit', () => no(new Error('the patient ended early: ' + stderr)));
+  });
+  const ask = (path: string, headers = {}) => new Promise<void>((ok, no) => get({ port, host: '127.0.0.1', path, agent: false, headers }, r => { r.resume(); r.on('end', ok); }).on('error', no));
+  execFileSync(process.execPath, [join(repo, 'patients/drive.mjs'), String(port)]);
+  await ask('/syncsleep', { 'x-perf-lab-root': '4242:7' });
+  for (const [path, n] of [['threadlock', 3], ['procpool', 2], ['semaphore', 4]] as const) await Promise.all(Array.from({ length: n }, () => ask('/' + path)));
+  const ended = new Promise<typeof exit>(ok => server.on('exit', (code, signal) => ok({ code, signal })));
+  server.kill('SIGTERM');
+  exit = await ended;
+  for (const f of readdirSync(out)) files.push(JSON.parse(readFileSync(join(out, f), 'utf8')));
+  p = files.find(f => f.pid === server.pid)!;
+  rmSync(out, { recursive: true });
+});
+
+test('the app lives and dies as it does without the recorder', () => {
+  assert.deepEqual(exit, { code: 0, signal: null });
+  assert.equal(stderr, '');
+  assert.match(stdout, /^listening \d+\n$/);
+  assert.deepEqual(p.gaps.filter(g => /hook removed|Error/.test(g)), []);
+});
+
+test('every file keeps the rules of the format', () => {
+  assert.equal(files.length, 2, 'the server and its pool worker');
+  for (const f of files) {
+    const id = (i: number, list: unknown[], what: string) => assert.ok(Number.isInteger(i) && i >= -1 && i < list.length, `${what} ${i}`);
+    for (const n of f.nodes) { id(n.creator, f.nodes, 'creator'); id(n.trigger, f.nodes, 'trigger'); id(n.settler, f.nodes, 'settler'); id(n.stack, f.stacks, 'stack'); id(n.root, f.roots, 'root'); }
+    f.runs.forEach((r, i) => {
+      const next = f.runs[i + 1];
+      assert.ok(r.t1 >= r.t0);
+      if (next?.thread === r.thread) assert.ok(next.t0 >= r.t1, `runs ${i} and ${i + 1} overlap by ${r.t1 - next.t0} us`);
+    });
+    for (const h of f.holds) assert.ok(h.grant < 0 || (h.request <= h.grant && (h.release < 0 || h.grant <= h.release)), JSON.stringify(h));
+    for (const s of f.samples) id(s.stack, f.stacks, 'sample stack');
+  }
+});
+
+test('the reasons fill every request, and almost none is unknown', () => {
+  for (const [id, r] of p.roots.entries()) {
+    if (r.kind !== 'http') continue;
+    const parts = ledger(id).sort((a, b) => a.t0 - b.t0);
+    parts.forEach((x, i) => assert.equal(x.t0, i ? parts[i - 1].t1 : r.t0, r.name));
+    assert.equal(parts.at(-1)!.t1, r.t1);
+    assert.equal(sum(parts, 'unknown'), 0, `${r.name} has unknown time`);
+  }
+});
+
+test('timers: clean, serial, fanout, race and shared', () => {
+  for (const name of ['clean', 'serial', 'fanout', 'race', 'shared']) for (const r of roots(name)) {
+    near(wall(r), truth[name].wall, name);
+    near(sum(ledger(r.id), 'wait', 'timer'), truth[name].wall, `${name} timer`, 6);
+  }
+  const steps = p.nodes.filter(n => n.root === roots('serial')[0].id && n.kind === 'timer').map(n => site(n.stack));
+  assert.deepEqual(steps, truth.serial.functions);
+  const critical = p.nodes.find(n => n.root === roots('fanout')[0].id && n.kind === 'timer' && Math.abs(n.delay - 100_000) < 1000)!;
+  assert.equal(site(critical.stack), truth.fanout.critical);
+  const shared = roots('shared'), owner = [...shared].sort((a, b) => a.t0 - b.t0)[0].id;
+  for (const r of shared) assert.equal(ledger(r.id).find(x => x.what === 'timer')!.root, owner, truth.shared.owner);
+});
+
+test('the victim waits for the loop while the hog runs', () => {
+  const [hog] = roots('hog'), [victim] = roots('victim'), parts = ledger(victim.id);
+  near(sum(ledger(hog.id), 'run'), truth.hog.wall, 'hog');
+  near(sum(parts, 'wait', 'timer'), truth.victim.ready_after, 'victim timer', 3);
+  const queued = parts.filter(x => x.why === 'queued').sort((a, b) => (b.t1 - b.t0) - (a.t1 - a.t0))[0];
+  const guilty = p.runs.filter(r => r.t0 < queued.t1 && r.t1 > queued.t0).sort((a, b) => (b.t1 - b.t0) - (a.t1 - a.t0))[0];
+  assert.equal(p.nodes[guilty.node].root, hog.id);
+  const seen = p.samples.filter(s => s.thread === guilty.thread && s.t > guilty.t0 && s.t <= guilty.t1);
+  const inside = seen.filter(s => p.stacks[s.stack].some(f => p.frames[f].name === truth.victim.function)).reduce((a, s) => a + s.us, 0);
+  assert.ok(inside > 0.8 * (guilty.t1 - guilty.t0), `samples put ${inside} us in ${truth.victim.function}`);
+});
+
+test('locks and pools: who waits, for how long, and behind whom', () => {
+  for (const name of ['lock', 'pool', 'semaphore', 'threadlock']) {
+    const t = truth[name], mine = roots(name);
+    assert.equal(mine.length, t.walls.length);
+    mine.forEach((r, i) => {
+      near(wall(r), t.walls[i], `${name} ${i}`);
+      near(sum(ledger(r.id), 'held', new RegExp(`^${t.resource} `)), t.walls[i] - t.walls[0], `${name} ${i} held`);
+    });
+    const resource = p.resources.findIndex(r => r.name.startsWith(t.resource + ' '));
+    assert.equal(p.resources[resource].capacity, t.size);
+    const holds = p.holds.filter(h => h.resource === resource);
+    for (const h of holds.filter(h => h.grant - h.request > 5000)) {
+      const holders = holds.filter(o => o !== h && o.grant < h.grant && o.release > h.request + 1000);
+      assert.ok(holders.length >= t.size, `${name}: the holders are known`);
+      for (const o of holders) assert.equal(p.roots[o.root].name, `GET /${t.holder}`);
+    }
+  }
+});
+
+test('thread pool: the queue apart from the work', () => {
+  const t = truth.threads, resource = p.resources.findIndex(r => r.name === t.resource), holds = p.holds.filter(h => h.resource === resource);
+  assert.equal(p.resources[resource].capacity, t.size);
+  assert.equal(holds.length, 8);
+  const shortest = Math.min(...holds.map(h => h.release - h.grant));
+  assert.equal(holds.filter(h => h.grant - h.request > shortest / 2).length, t.queued);
+  assert.equal(p.nodes.filter(n => n.io?.kind === 'threadpool' && n.io.detail === t.function).length, 8);
+});
+
+test('child process and process pool', () => {
+  const [child] = roots('child');
+  near(sum(ledger(child.id), 'wait', `child: ${truth.child.command}`), truth.child.wall, 'child');
+  const t = truth.procpool, mine = roots('procpool'), worker = files.find(f => f !== p)!;
+  mine.forEach((r, i) => { near(wall(r), t.walls[i], `procpool ${i}`, 80); near(sum(ledger(r.id), 'held', /^workers /), t.walls[i] - t.job, `procpool ${i} held`); });
+  const jobs = worker.roots.map((r, i) => ({ ...r, i })).filter(r => r.kind === 'job' && wall(r) > 50);
+  assert.deepEqual(jobs.map(j => worker.parents[j.i]).sort(), mine.map(r => `${p.pid}:${r.id}`).sort());
+  for (const j of jobs) assert.match(j.name, /crunch$/);
+});
+
+test('running code: chain has 20 turns, and a sync sleep on the loop is not work', () => {
+  const [chain] = roots('chain'), [sync] = roots('syncsleep');
+  near(sum(ledger(chain.id), 'run'), truth.chain.wall, 'chain');
+  assert.equal(new Set(p.runs.filter(r => p.nodes[r.node].root === chain.id && r.t1 - r.t0 > 3500).map(r => r.turn)).size, truth.chain.turns);
+  const span = p.spans.find(s => s.root === sync.id)!;
+  assert.equal(span.name, truth.syncsleep.call);
+  near((span.t1 - span.t0) / 1000, truth.syncsleep.wall, 'time.sleep');
+  assert.equal(span.attrs.blocks_loop, 1);
+  const during = p.samples.filter(s => s.t > span.t0 + 1000 && s.t <= span.t1 && p.stacks[s.stack].some(f => p.frames[f].name === truth.syncsleep.function));
+  const cpu = during.filter(s => p.frames[p.stacks[s.stack].at(-1)!].name !== '(off CPU)').reduce((a, s) => a + s.us, 0);
+  assert.ok(during.length > 3 && cpu < 5000, `${during.length} samples, ${cpu} us of CPU`);
+  assert.equal(p.parents[sync.id], '4242:7');
+});

@@ -1,0 +1,2447 @@
+"""The Python recorder of perf-lab: a stock Python 3.11 to 3.15 program, standard library only.
+
+It writes one `ProcessFile` (see src/recording.ts) to $PERF_LAB_OUT/proc-<pid>.json. How it maps Python to that format:
+
+- One run of an asyncio Handle is one run. A task that wakes is a `reaction`: init is the moment it began to wait, trigger is the
+  future it waited for, and that future's settler is the run that finished it.
+- On a thread without a loop, a blocking call ends the run and starts a node (io, timer or reaction) whose run is the code after the
+  call. So the thread waits; it does not work. On a loop's thread the same call blocks everyone, so the run goes on and a span says
+  what blocked it.
+- A sample has two parts: the CPU the thread used since the sample before, and the rest, under a last frame named OFF_CPU.
+
+Rows of numbers go to flat arrays: they cost little, and the garbage collector does not have to visit them.
+"""
+import _thread
+import atexit
+import contextvars
+import functools
+import gc
+import itertools
+import os
+import sys
+import threading
+import time
+from array import array
+from weakref import ref as weakref
+
+clock = time.perf_counter_ns
+_sleep = time.sleep
+OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
+START = (clock() + OFF) // 1000
+OUT = os.environ.get('PERF_LAB_OUT', '')
+SAMPLE_S = float(os.environ.get('PERF_LAB_SAMPLE_MS') or 5) / 1000
+MAX_NODES = int(os.environ.get('PERF_LAB_MAX_NODES') or 2_000_000)
+MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
+OFF_CPU = '(off CPU)'
+HEADER = 'x-perf-lab-root'
+CMD = -2  # the root of the whole command, until something needs its index
+HERE = os.path.abspath(__file__)
+STD = os.path.dirname(os.path.abspath(os.__file__)) + os.sep
+
+ENTRY, REACTION, TIMER, IO, TICK = range(5)
+KINDS = ('entry', 'reaction', 'timer', 'io', 'tick')
+# The columns of `nodes`.
+KIND, TYPE, INIT, CREATOR, TRIGGER, ROOTCOL, STACK, SETTLED, SETTLER, DELAY, IOCOL, DONE, HOLD = range(1, 14)
+WIDTH = 14
+
+ROOT = contextvars.ContextVar('perf_lab_root', default=CMD)
+LABEL = contextvars.ContextVar('perf_lab_label', default=-1)  # what the current library call does: an io id
+
+node_ids = itertools.count()
+hold_ids = itertools.count()
+stack_ids = itertools.count()
+nodes = array('q')
+fixes = array('q')   # node, column, value: what became known later
+runs = array('q')    # node, thread, t0, t1, turn
+holds = array('q')   # id, resource, root, request, grant, release, stack
+pauses = []
+samples = array('q')  # thread, t, us, stack, off
+spans = []
+roots = []
+resources = []       # [name or None, site, fallback name, kind, capacity]
+open_holds = {}      # hold id -> [resource, entry]
+strings = {}         # type names
+ios = {}             # (kind, detail) -> id
+stacks = {}          # (code id, instruction, ...) innermost first -> id
+codes = {}           # code id -> code; the reference keeps the id valid
+states = []
+live = {}            # thread ident -> State
+pend = {}            # id(handle) -> (node, root, settled, task info, reader)
+readers = {}         # id(handle) -> Reader
+infos = {}           # id(task) -> [began to wait, in node, created, creator, root]
+hosts = {}           # address -> the name it was looked up by
+children = {}        # pid -> (command, is python)
+gaps = dict.fromkeys([
+    'The time a request spent in the kernel before the server read it is not seen. `kernel_wait_max_us` on a root is its upper limit.',
+    'Python does not say which thread holds the GIL. Time under the frame "(off CPU)" is a blocking call, a wait for the GIL, or a busy machine.',
+    'Reads and writes of files are not recorded as I/O. They show only in the samples.',
+])
+parents = {}
+cmd = {'index': None, 'parent': os.environ.get('PERF_LAB_ROOT', ''), 'first': -1}
+lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
+dumped = False
+tls = _thread._local()
+
+
+def now():
+    return (clock() + OFF) // 1000
+
+
+def gap(text):
+    gaps[text] = None
+
+
+# ---------------------------------------------------------------- patches
+
+patched = {}  # hook name -> [(object, attribute, original)]
+
+
+def fail(hook, e):
+    """A hook broke. Take it out, say so, and leave the app alone."""
+    gap(f'{hook}: hook removed on Python {sys.version.split()[0]}: {type(e).__name__}: {e}')
+    for obj, name, original in reversed(patched.pop(hook, [])):
+        try:
+            setattr(obj, name, original)
+        except Exception:
+            pass
+
+
+def patch(hook, obj, name, make):
+    original = getattr(obj, name)
+    new = make(original)
+    try:
+        functools.update_wrapper(new, original)
+        del new.__wrapped__
+    except AttributeError:
+        pass
+    setattr(obj, name, new)
+    patched.setdefault(hook, []).append((obj, name, original))
+
+
+def attempt(hook, fn, *args):
+    try:
+        fn(*args)
+    except Exception as e:
+        fail(hook, e)
+
+
+class Finder:
+    """Runs a hook right after its module is imported, so the recorder itself imports nothing for the app."""
+
+    def __init__(self, hooks):
+        self.hooks = hooks
+
+    def find_spec(self, name, path=None, target=None):
+        hook = self.hooks.get(name)
+        if hook is None:
+            return None
+        for finder in sys.meta_path:
+            if finder is self or not hasattr(finder, 'find_spec'):
+                continue
+            spec = finder.find_spec(name, path, target)
+            if spec is not None:
+                break
+        else:
+            return None
+        load = getattr(spec.loader, 'exec_module', None)
+        if load is None:
+            return spec
+        loader = spec.loader
+
+        def exec_module(module):
+            try:
+                del loader.exec_module
+            except AttributeError:
+                pass
+            load(module)
+            attempt(name, hook, module)
+        if isinstance(loader, type) or not hasattr(loader, '__dict__'):  # frozen modules share one loader
+            spec.loader = Loader(loader, exec_module)
+        else:
+            loader.exec_module = exec_module
+        return spec
+
+
+class Loader:
+    def __init__(self, loader, exec_module):
+        self._loader, self.exec_module = loader, exec_module
+
+    def create_module(self, spec):
+        return self._loader.create_module(spec)
+
+    def __getattr__(self, name):
+        return getattr(self._loader, name)
+
+
+# ---------------------------------------------------------------- state and rows
+
+class State:
+    """What one thread does now."""
+    __slots__ = ('tid', 'ident', 'name', 'node', 'root', 'running', 't0', 'turn', 'loop', 'isloop', 'hide', 'linger', 'settled',
+                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu')
+
+    def __init__(self):
+        self.ident = _thread.get_ident()
+        thread = threading._active.get(self.ident)
+        self.name = thread.name if thread else ''
+        self.node = self.last = -1
+        self.root = CMD
+        self.running = self.isloop = self.hide = self.io = False
+        self.t0 = self.end = self.poll = self.sampled = self.settled = 0
+        self.turn = self.loop = 0
+        self.busy = (0, 0, 0)
+        self.linger = None
+        self.settles = {}
+        self.cpu = None
+        with lock:
+            self.tid = len(states)
+            states.append(self)
+        live[self.ident] = self
+
+
+def state():
+    try:
+        return tls.state
+    except AttributeError:
+        tls.state = s = State()
+        return s
+
+
+def text(s):
+    return strings.setdefault(s, len(strings))  # a lost race only repeats an id, and dump() reads by id of the string kept
+
+
+def io_id(kind, detail):
+    key = (kind, detail)
+    i = ios.get(key)
+    if i is None:
+        with lock:
+            i = ios.setdefault(key, len(ios))
+    return i
+
+
+def node(kind, type_, init, creator, trigger, root, stack, settled=-1, settler=-1, delay=-1, io=-1, hold=-1):
+    n = next(node_ids)
+    if n - node_base[0] < MAX_NODES:
+        t = strings.get(type_)
+        if t is None:
+            with lock:
+                t = text(type_)
+        nodes.extend((n, kind, t, init, creator, trigger, root, stack, settled, settler, delay, io, -1, hold))
+    return n
+
+
+node_base = [0]
+
+
+def fix(n, column, value):
+    fixes.extend((n, column, value))
+
+
+def stack(f):
+    key = []
+    while f is not None and len(key) < 120:
+        code = f.f_code
+        i = id(code)
+        if i in STOP:
+            break
+        if code.co_filename != HERE:
+            key.append(i)
+            key.append(f.f_lasti)
+            if i not in codes:
+                codes[i] = code
+        f = f.f_back
+    return stack_id(tuple(key))
+
+
+def stack_id(key):
+    s = stacks.get(key)
+    return s if s is not None else stacks.setdefault(key, next(stack_ids))
+
+
+def task_stack(task):
+    """The awaits of a task that waits: its coroutine, what that awaits, and so on. Innermost first."""
+    key = []
+    c = task.get_coro()
+    while c is not None and len(key) < 120:
+        f = getattr(c, 'cr_frame', None)
+        if f is not None:
+            c = c.cr_await
+        else:
+            f = getattr(c, 'gi_frame', None) or getattr(c, 'ag_frame', None)
+            if f is None:
+                break
+            c = getattr(c, 'gi_yieldfrom', None) or getattr(c, 'ag_await', None)
+        code = f.f_code
+        if code.co_filename != HERE:
+            i = id(code)
+            key[:0] = (i, f.f_lasti)
+            if i not in codes:
+                codes[i] = code
+    return stack_id(tuple(key))
+
+
+def touch(ts, t):
+    """The node that runs on this thread. Code that a library runs right after a job still belongs to the job."""
+    if ts.linger is not None:
+        ts.linger[2] = t
+    return ts.node
+
+
+def flush(ts):
+    if ts.linger is not None:
+        n, t0, t1 = ts.linger
+        runs.extend((n, ts.tid, t0, t1, ts.turn))
+        ts.linger = None
+
+
+def begin(ts, n, root, t):
+    flush(ts)
+    ts.node, ts.root, ts.t0, ts.running = n, root, t, True
+
+
+def stop(ts, t):
+    if ts.running:
+        runs.extend((ts.node, ts.tid, ts.t0, t, ts.turn))
+        ts.last, ts.end = ts.node, t
+    ts.running = False
+
+
+def here():
+    """The root of the code that runs now."""
+    r = ROOT.get()
+    return r if r != CMD else state().root
+
+
+def ref(r):
+    """`pid:index`, which another process uses to name its parent."""
+    if r == CMD:
+        if cmd['index'] is None:
+            with lock:
+                if cmd['index'] is None:
+                    cmd['index'] = len(roots)
+                    roots.append(None)
+        r = cmd['index']
+    return f'{os.getpid()}:{r}'
+
+
+class Root:
+    __slots__ = ('kind', 'name', 't0', 't1', 'first', 'last', 'failed', 'attrs', 'scope', 'path')
+
+    def __init__(self, kind, name, t0, first):
+        self.kind, self.name, self.t0, self.first = kind, name, t0, first
+        self.t1 = self.last = -1
+        self.failed = False
+        self.attrs = {}
+        self.scope = self.path = None
+
+
+def open_root(kind, name, t0, first, parent=None):
+    r = Root(kind, name, t0, first)
+    with lock:
+        i = len(roots)
+        roots.append(r)
+    if parent:
+        parents[i] = parent
+    return i
+
+
+def close_root(i, failed=False):
+    r = roots[i]
+    if r.t1 < 0:
+        ts = state()
+        r.t1 = now()
+        r.last = touch(ts, r.t1)
+        r.failed = r.failed or failed
+
+
+def route(path):
+    """A path without ids and without a query string."""
+    out = []
+    for part in path.split('?', 1)[0].split('/')[:12]:
+        digits = sum(c in '0123456789' for c in part)
+        is_id = part.isdigit() or (len(part) >= 8 and digits and all(c in '0123456789abcdefABCDEF-' for c in part)) or len(part) > 40
+        out.append('{id}' if is_id else part)
+    return '/'.join(out)
+
+
+def split_root(ts, kind, name, type_, parent=None, t=None):
+    """A request begins on a thread that already runs."""
+    t = t or now()
+    before = ts.node
+    stop(ts, t)
+    i = open_root(kind, name, t, -1, parent)
+    n = node(ENTRY, type_, t, before, -1, i, stack(sys._getframe(1)))
+    roots[i].first = n
+    begin(ts, n, i, t)
+    return i
+
+
+def end_root(ts, i, root=CMD, failed=False):
+    close_root(i, failed)
+    t = roots[i].t1
+    if ts.running:
+        before = ts.node
+        stop(ts, t)
+        begin(ts, node(TICK, 'after the request', t, before, -1, root, -1), root, t)
+
+
+# ---------------------------------------------------------------- blocking calls
+
+def waited(ts, t0, kind, type_, io=-1, settled=-1, settler=-1, settler_root=CMD, delay=-1, hold=-1, depth=2):
+    """A call that blocked this thread from t0 until now has ended."""
+    t1 = now()
+    if t1 - t0 < MIN_WAIT:
+        return
+    f = sys._getframe(1)
+    for _ in range(depth - 1):
+        f = f.f_back or f  # Python itself may be the caller, as at exit
+    root = here()
+    if ts.loop:
+        what = next((k for k, v in ios.items() if v == io), None) if io >= 0 else None
+        while f.f_back is not None and (f.f_code.co_filename.startswith(STD) or f.f_code.co_filename == HERE):
+            f = f.f_back
+        attrs = {'blocks_loop': 1, 'site': f'{f.f_code.co_filename}:{f.f_lineno}'}
+        if what:
+            attrs['kind'], attrs['detail'] = what
+        if hold >= 0:
+            attrs['hold'] = hold
+        spans.append((type_, root, ts.node, t0, t1, attrs))
+        return
+    trigger = -1
+    before = ts.node
+    if settled >= t0:
+        trigger = node(REACTION, type_, t0, before, -1, settler_root, -1, settled, settler)
+        if root == CMD:  # a worker thread that took work from a queue works for whoever put it there
+            root = settler_root
+    n = node(kind, type_, t0, before, trigger, root, stack(f), delay=delay, io=io, hold=hold)
+    if io >= 0:
+        fix(n, DONE, t1)
+    stop(ts, t0)
+    begin(ts, n, root, t1)
+
+
+def blocking(kind, type_, detail):
+    """Wrap a function that blocks its thread. `detail(args, kwargs)` says what it waits for."""
+    def make(fn):
+        def call(*a, **k):
+            try:
+                ts = tls.state
+            except AttributeError:
+                return fn(*a, **k)
+            if ts.hide or not ts.running:
+                return fn(*a, **k)
+            ts.hide = True
+            t0 = (clock() + OFF) // 1000
+            try:
+                return fn(*a, **k)
+            finally:
+                ts.hide = False
+                try:
+                    if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
+                        waited(ts, t0, IO, type_, io_id(kind, detail(a, k)))
+                except Exception as e:
+                    gap(f'{type_}: {e!r}')
+        return call
+    return make
+
+
+def labelled(kind, type_, detail, before=None):
+    """Wrap a coroutine function of a library: a span, and a label for the socket reads under it."""
+    def make(fn):
+        async def call(*a, **k):
+            token = None
+            try:
+                if LABEL.get() == -1:
+                    what = detail(a, k)
+                    token = LABEL.set(io_id(kind, what))
+                    ts = state()
+                    n, root, t0 = ts.node, here(), now()
+                    if before:
+                        before(a, k)
+            except Exception as e:
+                gap(f'{type_}: {e!r}')
+            try:
+                return await fn(*a, **k)
+            finally:
+                if token is not None:
+                    try:
+                        LABEL.reset(token)
+                        spans.append((type_, root, n, t0, now(), {'kind': kind, 'detail': what}))
+                    except Exception as e:
+                        gap(f'{type_}: {e!r}')
+        return call
+    return make
+
+
+# ---------------------------------------------------------------- holds: locks, pools, limits
+
+class Res:
+    """A thing with a limited number of holders. Nothing is written until somebody waits for it."""
+    __slots__ = ('id', 'owners')
+
+    def __init__(self, kind, fallback, capacity, name=None, f=None):
+        while f is not None and f.f_back is not None and (f.f_code.co_filename.startswith((STD, '<')) or f.f_code.co_filename == HERE):
+            f = f.f_back
+        with lock:
+            self.id = len(resources)
+            resources.append([name, (f.f_code, f.f_lasti) if f else None, fallback, kind, capacity])
+        self.owners = []
+
+    def grant(self, request, grant, waits, root=None, key=None):
+        """An owner: [request, grant, root, hold id or -1, stack, key]."""
+        o = [request, grant, here() if root is None else root, -1, -1, key]
+        if waits:
+            self.show(o)
+        self.owners.append(o)
+        return o
+
+    def show(self, o):
+        if o[3] < 0:
+            o[3] = next(hold_ids)
+            o[4] = stack(sys._getframe(2))
+            open_holds[o[3]] = (self.id, o)
+
+    def contend(self):
+        """Somebody waits: now it matters who holds."""
+        for o in list(self.owners):
+            self.show(o)
+
+    def release(self, t, root=None, key=None):
+        owners = self.owners
+        if not owners:
+            return
+        i = 0
+        if len(owners) > 1:
+            for j, o in enumerate(owners):
+                if (o[5] == key) if key is not None else (o[2] == root):
+                    i = j
+                    break
+        write_hold(self.id, owners.pop(i), t)
+
+
+def write_hold(res, o, t):
+    if o[3] >= 0:
+        open_holds.pop(o[3], None)
+        holds.extend((o[3], res, o[2], o[0], o[1], t, o[4]))
+
+
+def never_granted(res, request, root):
+    holds.extend((next(hold_ids), res, root, request, -1, -1, stack(sys._getframe(2))))
+
+
+# ---------------------------------------------------------------- threading
+
+RawLock = type(_thread.allocate_lock())
+RawRLock = _thread.RLock
+
+
+def internal(f):
+    """The standard library's own locks protect a few instructions. Watching them costs more than they do."""
+    name = f.f_code.co_filename
+    return (name.startswith(STD) and 'site-packages' not in name and not name.startswith(STD + 'logging')) or name.startswith('<frozen')
+
+
+class LockMeta(type):
+    def __instancecheck__(cls, x):
+        return type.__instancecheck__(cls, x) or type(x) is cls._raw
+
+
+class Lock(metaclass=LockMeta):
+    __slots__ = ('_l', '_res', '_own', '_waiters', '_rel', '_site', '_depth', '__weakref__')
+    _raw = RawLock
+    _new = staticmethod(_thread.allocate_lock)
+    _label = 'threading.Lock'
+
+    def __new__(cls):
+        f = sys._getframe(1)
+        if internal(f):
+            return cls._new()
+        self = object.__new__(cls)
+        self._l = cls._new()
+        self._own = self._res = None
+        self._waiters = []
+        self._rel = (0, -1, CMD)
+        self._site = f
+        self._depth = 0
+        code = f.f_code
+        self._site = (code, f.f_lasti)
+        if code.co_filename.startswith('<'):  # a dataclass field: the class that made it is one frame up
+            self._site = (f.f_back.f_code, f.f_back.f_lasti) if f.f_back else self._site
+        return self
+
+    def acquire(self, blocking=True, timeout=-1):
+        if self._l.acquire(False):
+            self._depth += 1
+            if self._depth == 1:
+                try:
+                    ts = tls.state
+                    self._own = (clock(), ts.root, None)
+                except AttributeError:
+                    self._own = (clock(), CMD, None)
+            return True
+        if not blocking:
+            if timeout != -1:
+                return self._l.acquire(blocking, timeout)  # raises, as it should
+            return False
+        return self._wait(timeout)
+
+    def _wait(self, timeout):
+        ts = state()
+        t0 = now()
+        token = object()
+        self._waiters.append(token)
+        hidden, ts.hide = ts.hide, True
+        ok = False
+        try:
+            ok = self._l.acquire(True, timeout)
+        finally:
+            ts.hide = hidden
+            self._waiters.remove(token)
+            if ok:
+                self._depth = 1
+                self._own = (clock(), ts.root, None)
+            try:
+                t1 = now()
+                if t1 - t0 >= MIN_WAIT:
+                    if self._res is None:
+                        self._res = resource_at('lock', self._label, 1, self._site)
+                    root = here()
+                    h = next(hold_ids)
+                    s = stack(sys._getframe(2))
+                    if ok:
+                        o = [t0, t1, root, h, s, None]
+                        self._own = (clock(), root, o)
+                        open_holds[h] = (self._res, o)
+                    else:
+                        holds.extend((h, self._res, root, t0, -1, -1, s))
+                    if ts.running and not hidden:
+                        t, n, r = self._rel
+                        waited(ts, t0, REACTION, self._label, -1, t, n, CMD, hold=h, depth=3)
+            except Exception as e:
+                gap(f'{self._label}: {e!r}')
+        return ok
+
+    def release(self):
+        if self._depth == 1:
+            own = self._own
+            if self._waiters or (own and own[2]):
+                try:
+                    self._free(own)
+                except Exception as e:
+                    gap(f'{self._label}: {e!r}')
+            self._own = None
+            self._depth = 0
+            try:
+                self._l.release()
+            except RuntimeError:  # an RLock that another thread holds
+                self._own, self._depth = own, 1
+                raise
+        elif self._depth:
+            self._l.release()
+            self._depth -= 1
+        else:
+            self._l.release()  # raises, as it should
+
+    def _free(self, own):
+        ts = state()
+        t = now()
+        self._rel = (t, touch(ts, t), here())
+        if not own:
+            return
+        if self._res is None:
+            self._res = resource_at('lock', self._label, 1, self._site)
+        if own[2]:
+            write_hold(self._res, own[2], t)
+        else:
+            got = (own[0] + OFF) // 1000
+            holds.extend((next(hold_ids), self._res, own[1], got, got, t, stack(sys._getframe(2))))
+
+    __enter__ = acquire
+
+    def __exit__(self, *_):
+        self.release()
+
+    def __getattr__(self, name):
+        return getattr(object.__getattribute__(self, '_l'), name)
+
+    def __repr__(self):
+        return repr(self._l)
+
+    def _at_fork_reinit(self):
+        self._l._at_fork_reinit()
+        self._own, self._depth, self._waiters = None, 0, []
+
+
+class RLock(Lock):
+    __slots__ = ()
+    _raw = RawRLock
+    _new = staticmethod(RawRLock)
+    _label = 'threading.RLock'
+
+    def _release_save(self):
+        own, depth = self._own, self._depth
+        if self._waiters or (own and own[2]):
+            self._free(own)
+        self._own, self._depth = None, 0
+        return self._l._release_save(), depth
+
+    def _acquire_restore(self, saved):
+        self._l._acquire_restore(saved[0])
+        self._own, self._depth = (clock(), state().root, None), saved[1]
+
+
+def resource_at(kind, fallback, capacity, site, name=None):
+    with lock:
+        resources.append([name, site, fallback, kind, capacity])
+        return len(resources) - 1
+
+
+def hook_threading():
+    h = 'threading'
+    T = threading
+    patch(h, T, 'Lock', lambda o: Lock)
+    patch(h, T, 'RLock', lambda o: RLock)
+    names = {'Queue.get': 'queue.Queue.get', 'Queue.put': 'queue.Queue.put', 'Event.wait': 'threading.Event', 'Future.result': 'Future.result',
+             'Future.exception': 'Future.result', 'Semaphore.acquire': 'threading.Semaphore', 'Barrier._wait': 'threading.Barrier'}
+
+    def wait(orig):
+        def wait(self, timeout=None):
+            ts = state()
+            if ts.hide or not ts.running:
+                return orig(self, timeout)
+            ts.hide = True
+            t0 = now()
+            try:
+                return orig(self, timeout)
+            finally:
+                ts.hide = False
+                try:
+                    t, n, r = self.__dict__.get('_perf_lab') or (-1, -1, CMD)
+                    f = sys._getframe(1)
+                    waited(ts, t0, REACTION if t >= t0 else IO, names.get(f.f_code.co_qualname, 'threading.Condition'),
+                           -1 if t >= t0 else io_id('other', 'a wait that ended with a timeout'), t, n, r)
+                except Exception as e:
+                    gap(f'threading.Condition: {e!r}')
+        return wait
+
+    def notify(orig):
+        def notify(self, n=1):
+            if self._waiters:
+                ts = state()
+                t = now()
+                self._perf_lab = (t, touch(ts, t), here())
+            return orig(self, n)
+        return notify
+    T.Condition()._waiters
+    patch(h, T.Condition, 'wait', wait)
+    patch(h, T.Condition, 'notify', notify)
+
+    def sem_init(orig):
+        def __init__(self, value=1):
+            orig(self, value)
+            f = sys._getframe(1)
+            if not internal(f):
+                self._perf_lab = Res('pool', 'threading.Semaphore', value, f=f)
+        return __init__
+
+    def sem_acquire(orig):
+        def acquire(self, blocking=True, timeout=None):
+            res = self.__dict__.get('_perf_lab')
+            if res is None:
+                return orig(self, blocking, timeout)
+            if orig(self, False):
+                t = now()
+                res.grant(t, t, False)
+                return True
+            if not blocking:
+                return orig(self, blocking, timeout)
+            t0 = now()
+            res.contend()
+            ts = state()
+            before = ts.node
+            if orig(self, blocking, timeout):
+                o = res.grant(t0, now(), True)
+                if ts.node != before:
+                    fix(ts.node, HOLD, o[3])
+                return True
+            never_granted(res.id, t0, here())
+            return False
+        return acquire
+
+    def sem_release(orig):
+        def release(self, n=1):
+            res = self.__dict__.get('_perf_lab')
+            if res is not None:
+                for _ in range(n):
+                    res.release(now(), here())
+            return orig(self, n)
+        return release
+    S = T.Semaphore
+    patch(h, S, '__init__', sem_init)
+    patch(h, S, 'acquire', sem_acquire)
+    patch(h, S, '__enter__', lambda o: S.acquire)
+    patch(h, S, 'release', sem_release)
+    patch(h, T.BoundedSemaphore, 'release', sem_release)
+
+    def start(orig):
+        def start(self):
+            ts = state()
+            t = now()
+            self._perf_lab = [t, touch(ts, t), here(), stack(sys._getframe(1)), -1, -1]
+            hidden, ts.hide = ts.hide, True  # it waits until the thread has started; that is not a wait of the app
+            try:
+                return orig(self)
+            finally:
+                ts.hide = hidden
+        return start
+
+    def bootstrap(orig):
+        def _bootstrap_inner(self):
+            info = self.__dict__.get('_perf_lab')
+            ts = state()
+            ts.name = self.name
+            body = getattr(self, '_target', None) or type(self).run
+            if info is None or (getattr(body, '__module__', '') or '').startswith(('concurrent.', 'multiprocessing.')):
+                return orig(self)
+            t = now()
+            begin(ts, node(TICK, 'Thread', info[0], info[1], -1, info[2], info[3]), info[2], t)
+            try:
+                return orig(self)
+            finally:
+                t = now()
+                info[4], info[5] = t, ts.node
+                stop(ts, t)
+                ts.node = -1
+        return _bootstrap_inner
+
+    def join(orig):
+        def join(self, timeout=None):
+            ts = state()
+            if ts.hide or not ts.running:
+                return orig(self, timeout)
+            ts.hide = True
+            t0 = now()
+            try:
+                return orig(self, timeout)
+            finally:
+                ts.hide = False
+                info = self.__dict__.get('_perf_lab') or (0, -1, CMD, -1, -1, -1)
+                if info[4] >= t0:
+                    waited(ts, t0, REACTION, 'Thread.join', -1, info[4], info[5], info[2])
+                else:
+                    waited(ts, t0, IO, 'Thread.join', io_id('other', f'thread {self.name}'))
+        return join
+    patch(h, T.Thread, 'start', start)
+    patch(h, T.Thread, '_bootstrap_inner', bootstrap)
+    patch(h, T.Thread, 'join', join)
+    patch(h, T, '_shutdown', blocking('other', 'threading._shutdown', lambda a, k: 'threads that are still alive at exit'))
+
+
+# ---------------------------------------------------------------- asyncio
+
+STOP = set()  # ids of the code objects where a stack ends
+
+
+class Reader:
+    """A watched socket or pipe. asyncio runs the same handle again each time it is ready."""
+    __slots__ = ('node', 'used', 'io', 'type', 'end', 'last')
+
+
+def address(a):
+    if isinstance(a, tuple) and len(a) >= 2:
+        return f'{hosts.get(a[0], a[0])}:{a[1]}'
+    return str(a) if a else 'unix socket'
+
+
+def describe(cb, args, what):
+    """What a reader or writer callback is for: (type, io kind, detail)."""
+    name = getattr(cb, '__name__', '')
+    owner = getattr(cb, '__self__', None)
+    if name == '_accept_connection':
+        sock = args[1] if len(args) > 1 else None
+        return 'accept', 'net', 'a new connection on ' + address(sock.getsockname() if sock else None)
+    if name == '_sock_connect_cb':
+        return 'connect', 'net', 'connect to ' + address(args[2])
+    if name == '_do_wait':
+        return 'subprocess', 'child', children.get(args[0], ('a child process',))[0]
+    extra = getattr(owner, '_extra', None)
+    if isinstance(extra, dict):
+        if 'pipe' in extra:
+            return f'pipe {what}', 'child', 'pipe to a child process'
+        if getattr(owner, '_server', None) is not None:
+            return f'socket {what}', 'net', 'the client of this server'
+        return f'socket {what}', 'net', address(extra.get('peername'))
+    for a in args:
+        if hasattr(a, 'getpeername'):
+            try:
+                return f'socket {what}', 'net', address(a.getpeername())
+            except OSError:
+                break
+    return f'socket {what}', 'net', name or 'a socket'
+
+
+def hook_asyncio(asyncio):
+    h = 'asyncio'
+    from asyncio import base_events, events, locks, queues, streams, tasks
+    Loop, Handle = base_events.BaseEventLoop, events.Handle
+    TASK = tuple({tasks.Task, tasks._PyTask})
+    BUSY = 1000
+    monotonic = time.monotonic
+    probe = Handle.__init__, Handle._run, events.TimerHandle.__init__, Loop.run_forever, Loop._add_callback
+    del probe
+
+    def handle_init(orig):
+        def __init__(self, callback, args, loop, context=None):
+            orig(self, callback, args, loop, context)
+            try:
+                new_handle(self, callback, args)
+            except Exception as e:
+                fail(h, e)
+        return __init__
+
+    def new_handle(self, callback, args):
+        t = (clock() + OFF) // 1000
+        ts = state()
+        cur = ts.node
+        if ts.linger is not None:
+            ts.linger[2] = t
+        ctx = self._context
+        root = ctx.get(ROOT, CMD)
+        if root == CMD and cur >= 0:
+            root = ts.root
+        i = id(self)
+        readers.pop(i, None)
+        s = getattr(callback, '__self__', None)
+        if s is not None and isinstance(s, TASK):
+            info = infos.get(id(s))
+            if info is not None and info[0] and args and not isinstance(args[0], BaseException):
+                f = args[0]
+                p = ts.settles.get(id(f))
+                if p is None:
+                    owner = infos.get(id(f))
+                    name = type(f).__name__
+                    if owner is not None:
+                        p = node(REACTION, 'asyncio.Task', owner[2], owner[3], -1, owner[4], -1, t, cur)
+                    else:
+                        p = node(REACTION, 'asyncio.gather' if name == '_GatheringFuture' else 'asyncio.Future', info[0], info[1], -1, root, -1, t, cur)
+                    ts.settles[id(f)] = p
+                n = node(REACTION, 'asyncio.Task', info[0], info[1], p, root, task_stack(s))
+                if ts.io:  # the bytes that this task waited for: now it is known whose they are
+                    fix(cur, ROOTCOL, root)
+                    label = ctx.get(LABEL, -1)
+                    if label >= 0:
+                        fix(cur, IOCOL, label)
+            else:
+                # The first step, `sleep(0)`, or a task whose wait began inside an eager start.
+                n = node(TICK, 'asyncio.Task', t, cur, -1, root, stack(sys._getframe(2)) if info is None else task_stack(s))
+                if info is None:
+                    infos[id(s)] = info = [0, -1, t, cur, root]
+            pend[i] = (n, root, t, info, None)
+            return
+        pend[i] = (node(TICK, 'asyncio.Handle', t, cur, -1, root, stack(sys._getframe(2))), root, t, None, None)
+
+    def timer_init(orig):
+        def __init__(self, when, callback, args, loop, context=None):
+            orig(self, when, callback, args, loop, context)
+            try:
+                n = pend[id(self)][0]
+                fix(n, KIND, TIMER)
+                fix(n, TYPE, timer_name)
+                fix(n, DELAY, max(0, round((when - monotonic()) * 1e6)))
+            except Exception as e:
+                fail(h, e)
+        return __init__
+    with lock:
+        timer_name = text('asyncio.TimerHandle')
+
+    def handle_run(orig):
+        def _run(self):
+            e = pend.get(id(self))
+            if e is None:
+                return orig(self)
+            n, root, settled, info, reader = e
+            ts = state()
+            if ts.linger is not None:
+                flush(ts)
+            if ts.settles:
+                ts.settles = {}
+            ts.node, ts.root, ts.settled, ts.io, ts.running = n, root, settled, reader is not None, True
+            ts.t0 = (clock() + OFF) // 1000
+            try:
+                return orig(self)
+            finally:
+                t1 = (clock() + OFF) // 1000
+                runs.extend((ts.node, ts.tid, ts.t0, t1, ts.turn))
+                ts.last, ts.end = ts.node, t1
+                ts.running = ts.io = False
+                ts.node = -1
+                if info is not None:
+                    info[0], info[1] = t1, n
+                    s = getattr(self._callback, '__self__', None)
+                    if s is not None and s.done():
+                        infos.pop(id(s), None)
+                elif reader is not None:
+                    reader.end, reader.last = t1, n
+        return _run
+
+    def add_callback(orig):
+        def _add_callback(self, handle):
+            r = readers.get(id(handle))
+            if r is not None:
+                t = now()
+                ts = state()
+                if r.used:
+                    n = node(IO, r.type, r.end or t, r.last, -1, CMD, -1, io=r.io)
+                else:
+                    n, r.used = r.node, True
+                fix(n, DONE, ts.poll or t)
+                pend[id(handle)] = (n, CMD, t, None, r)
+            return orig(self, handle)
+        return _add_callback
+
+    def watch(what):
+        def make(orig):
+            def add(self, fd, callback, *args, **k):
+                handle = orig(self, fd, callback, *args, **k)
+                try:
+                    i = id(handle)
+                    if getattr(callback, '__name__', '') == '_read_from_self':
+                        pend.pop(i, None)
+                        return handle
+                    e = pend.get(i)
+                    if handle is not None and e is not None:
+                        r = Reader()
+                        type_, kind, detail = describe(callback, args, what)
+                        r.node, r.used, r.io, r.type, r.end, r.last = e[0], False, io_id(kind, detail), type_, 0, e[0]
+                        with lock:
+                            fix(r.node, TYPE, text(type_))
+                        fix(r.node, KIND, IO)
+                        fix(r.node, IOCOL, r.io)
+                        readers[i] = r
+                except Exception as e:
+                    gap(f'asyncio sockets: {e!r}')
+                return handle
+            return add
+        return make
+
+    def process_events(orig):
+        def _process_events(self, event_list):
+            ts = state()
+            t = (clock() + OFF) // 1000
+            ts.turn += 1
+            ts.busy = (ts.busy[1], ts.busy[2], max(0, ts.end - ts.poll) if ts.poll else 0)
+            ts.poll = t
+            return orig(self, event_list)
+        return _process_events
+
+    def run_forever(orig):
+        def run_forever(self):
+            return in_loop(ts := state(), orig, (self,), 'asyncio event loop')
+        return run_forever
+
+    def set_task_factory(orig):
+        def set_task_factory(self, factory):
+            if 'eager' in getattr(factory, '__qualname__', ''):
+                gap('An eager task factory is in use: the first wait of a task that started eagerly has no start time.')
+            return orig(self, factory)
+        return set_task_factory
+
+    patch(h, Handle, '__init__', handle_init)
+    patch(h, events.TimerHandle, '__init__', timer_init)
+    patch(h, Handle, '_run', handle_run)
+    STOP.add(id(Handle._run.__code__))
+    codes[id(Handle._run.__code__)] = Handle._run.__code__
+    patch(h, Loop, '_add_callback', add_callback)
+    patch(h, Loop, 'run_forever', run_forever)
+    patch(h, Loop, 'set_task_factory', set_task_factory)
+    attempt('asyncio locks', hook_locks, locks, queues)
+    attempt('asyncio.start_server', hook_streams, streams)
+    try:
+        from asyncio.selector_events import BaseSelectorEventLoop as S
+    except ImportError as e:
+        return gap(f'asyncio sockets are not seen: {e}')
+
+    def sockets():
+        patch('asyncio sockets', S, '_process_events', process_events)
+        patch('asyncio sockets', S, '_add_reader', watch('read'))
+        patch('asyncio sockets', S, '_add_writer', watch('write'))
+    attempt('asyncio sockets', sockets)
+
+    def foreign():
+        def run(orig):
+            def run(self, coro, **k):
+                loop = self.get_loop()
+                if isinstance(loop, Loop):
+                    return orig(self, coro, **k)
+                gap(f'{type(loop).__module__} runs the event loop: its callbacks, timers, sockets and waits are not seen. '
+                    'Only requests, library calls, executors, threads and samples are.')
+                return in_loop(state(), lambda: orig(self, coro, **k), (), f'{type(loop).__module__} event loop')
+            return run
+        patch('asyncio.Runner', asyncio.Runner, 'run', run)
+    attempt('asyncio.Runner', foreign)
+
+
+def in_loop(ts, fn, args, type_):
+    """The code that starts a loop waits until the loop stops."""
+    outer = (ts.node, ts.root) if ts.running else None
+    t0 = now()
+    stop(ts, t0)
+    ts.node = ts.last = -1
+    ts.loop += 1
+    ts.isloop = True
+    ts.end = ts.poll = 0
+    try:
+        return fn(*args)
+    finally:
+        ts.loop -= 1
+        ts.node = -1
+        if outer:
+            t = now()
+            p = node(REACTION, type_, t0, outer[0], -1, outer[1], -1, ts.end or t, ts.last)
+            begin(ts, node(REACTION, type_, t0, outer[0], p, outer[1], stack(sys._getframe(2))), outer[1], t)
+
+
+def hook_locks(locks, queues):
+    h = 'asyncio locks'
+
+    def init(kind, label):
+        def make(orig):
+            def __init__(self, *a, **k):
+                orig(self, *a, **k)
+                capacity = 1 if kind == 'lock' else self._value
+                self._perf_lab = Res(kind, label, capacity, f=sys._getframe(1))
+            return __init__
+        return make
+
+    def acquire(orig):
+        async def acquire(self):
+            res = self.__dict__.get('_perf_lab')
+            if res is None:
+                return await orig(self)
+            t0 = now()
+            if not self.locked():
+                ok = await orig(self)
+                res.grant(t0, t0, False)
+                return ok
+            res.contend()
+            ok = False
+            try:
+                ok = await orig(self)
+            finally:
+                if ok:
+                    ts = state()
+                    # The one who let go gave it to this task then, not when this task could run.
+                    o = res.grant(t0, ts.settled if ts.settled >= t0 else now(), True)
+                    if ts.node >= 0:
+                        fix(ts.node, HOLD, o[3])
+                else:
+                    never_granted(res.id, t0, here())
+            return ok
+        return acquire
+
+    def release(orig):
+        def release(self):
+            res = self.__dict__.get('_perf_lab')
+            if res is not None:
+                res.release(now(), here())
+            return orig(self)
+        return release
+    for cls, kind, label in ((locks.Lock, 'lock', 'asyncio.Lock'), (locks.Semaphore, 'pool', 'asyncio.Semaphore')):
+        patch(h, cls, '__init__', init(kind, label))
+        patch(h, cls, 'acquire', acquire)
+        patch(h, cls, 'release', release)
+
+    # A queue is a pool when the thing that somebody took comes back to it.
+    def q_init(orig):
+        def __init__(self, *a, **k):
+            orig(self, *a, **k)
+            f = sys._getframe(1)
+            self._perf_lab = [None, {}, (f.f_code, f.f_lasti)]
+        return __init__
+
+    def get(orig):
+        async def get(self):
+            t0 = now()
+            waits = self.empty()
+            p = self.__dict__.get('_perf_lab')
+            if waits and p and p[0]:
+                p[0].contend()
+            item = await orig(self)
+            if waits and p and p[1] is not None:
+                o = p[1].get(id(item))
+                if o is not None:
+                    ts = state()
+                    o[1][0], o[1][1] = t0, ts.settled if ts.settled >= t0 else now()
+                    if p[0]:
+                        p[0].show(o[1])
+                        if ts.node >= 0:
+                            fix(ts.node, HOLD, o[1][3])
+            return item
+        return get
+
+    def get_nowait(orig):
+        def get_nowait(self):
+            item = orig(self)
+            p = self.__dict__.get('_perf_lab')
+            if p and p[1] is not None:
+                try:
+                    r = weakref(item)
+                except TypeError:
+                    return item
+                t = now()
+                o = [t, t, here(), -1, -1, None]
+                p[1][id(item)] = (r, o)
+                if p[0]:
+                    p[0].owners.append(o)
+                elif len(p[1]) > 1000:  # things go out and none comes back: not a pool
+                    p[1] = None
+            return item
+        return get_nowait
+
+    def put_nowait(orig):
+        def put_nowait(self, item):
+            p = self.__dict__.get('_perf_lab')
+            if p and p[1]:
+                e = p[1].pop(id(item), None)
+                if e is not None and e[0]() is item:
+                    o = e[1]
+                    if p[0] is None:
+                        p[0] = Res('pool', f'asyncio.{type(self).__name__}', 0)
+                        resources[p[0].id][1] = p[2]
+                        p[0].owners = [x[1] for x in p[1].values()] + [o]
+                        if self._getters:  # they wait already
+                            p[0].contend()
+                    r = resources[p[0].id]
+                    r[4] = max(r[4], self.qsize() + len(p[1]) + 1)
+                    if o in p[0].owners:
+                        p[0].owners.remove(o)
+                    write_hold(p[0].id, o, now())
+            return orig(self, item)
+        return put_nowait
+    Q = queues.Queue
+    patch(h, Q, '__init__', q_init)
+    patch(h, Q, 'get', get)
+    patch(h, Q, 'get_nowait', get_nowait)
+    patch(h, Q, 'put_nowait', put_nowait)
+
+
+# ---------------------------------------------------------------- requests
+
+def kernel_wait(root, ts):
+    """The loop could not read a socket while it was busy. Nobody saw how much of that this request waited."""
+    if max(ts.busy) >= 1000:
+        roots[root].attrs['kernel_wait_max_us'] = max(ts.busy)
+
+
+def hook_streams(streams):
+    """`asyncio.start_server`: one root for each connection, named by its first line when that is HTTP."""
+    h = 'asyncio.start_server'
+
+    def made(orig):
+        def connection_made(self, transport):
+            reader = self._stream_reader
+            if self._client_connected_cb is None or reader is None:
+                return orig(self, transport)
+            ts = state()
+            i = open_root('job', 'connection', now(), ts.node)
+            try:
+                kernel_wait(i, ts)
+                fix(ts.node, ROOTCOL, i)
+                ts.root = i
+                reader._perf_lab = i
+            except Exception as e:
+                gap(f'{h}: {e!r}')
+            token = ROOT.set(i)
+            try:
+                return orig(self, transport)
+            finally:
+                ROOT.reset(token)
+        return connection_made
+
+    def feed(orig):
+        def feed_data(self, data):
+            i = self.__dict__.get('_perf_lab')
+            if i is not None:
+                try:
+                    r = roots[i]
+                    ts = state()
+                    if ts.io and ts.root == CMD:
+                        ts.root = i
+                        fix(ts.node, ROOTCOL, i)
+                    if r.path is None:
+                        r.path = ''
+                        first = bytes(data[:4096]).split(b'\r\n\r\n', 1)[0].decode('latin-1').split('\r\n')
+                        words = first[0].split(' ')
+                        if len(words) == 3 and words[2].startswith('HTTP/'):
+                            r.kind, r.name = 'http', f'{words[0]} {route(words[1])}'
+                            r.attrs['path'] = words[1].split('?', 1)[0][:200]
+                            for line in first[1:]:
+                                if line.lower().startswith(HEADER + ':'):
+                                    parents[i] = line.split(':', 1)[1].strip()
+                    elif r.t1 >= 0:
+                        gap('A connection of asyncio.start_server sent more after its request ended. Only the first request is a root.')
+                except Exception as e:
+                    gap(f'{h}: {e!r}')
+            return orig(self, data)
+        return feed_data
+
+    def close(orig):
+        def close(self):
+            i = getattr(self._reader, '_perf_lab', None)
+            if i is not None:
+                close_root(i)
+            return orig(self)
+        return close
+
+    def lost(orig):
+        def connection_lost(self, exc):
+            i = getattr(self._stream_reader, '_perf_lab', None)
+            if i is not None:
+                close_root(i, exc is not None)
+            return orig(self, exc)
+        return connection_lost
+    P = streams.StreamReaderProtocol
+    patch(h, P, 'connection_made', made)
+    patch(h, P, 'connection_lost', lost)
+    patch(h, streams.StreamReader, 'feed_data', feed)
+    patch(h, streams.StreamWriter, 'close', close)
+
+
+def asgi(app):
+    async def perf_lab_asgi(scope, receive, send):
+        if scope.get('type') != 'http':
+            return await app(scope, receive, send)
+        i = -1
+        outer = ROOT.get()
+        if outer != CMD and roots[outer] and roots[outer].scope is not None:
+            return await app(scope, receive, send)  # a mounted app: the request is a root already
+        try:
+            ts = state()
+            info = task_info()
+            t0, first = (info[2], info[3]) if info else (now(), ts.node)
+            header = next((v.decode('latin-1') for k, v in scope.get('headers', ()) if k.lower() == HEADER.encode()), None)
+            i = open_root('http', '', t0, first if first >= 0 else ts.node, header)
+            r = roots[i]
+            r.scope, r.path = scope, scope['path']
+            r.attrs['path'] = scope['path'][:200]
+            kernel_wait(i, ts)
+            if ts.node >= 0:
+                fix(ts.node, ROOTCOL, i)
+                ts.root = i
+            ROOT.set(i)
+        except Exception as e:
+            gap(f'ASGI: {e!r}')
+
+        async def perf_lab_send(message):
+            await send(message)
+            try:
+                if message['type'] == 'http.response.start':
+                    r.attrs['status'] = message['status']
+                    r.failed = message['status'] >= 500
+                elif message['type'] == 'http.response.body' and not message.get('more_body'):
+                    name_asgi(r)
+                    close_root(i)
+            except Exception as e:
+                gap(f'ASGI: {e!r}')
+        if i < 0:
+            return await app(scope, receive, send)
+        try:
+            return await app(scope, receive, perf_lab_send)
+        except BaseException:
+            r.failed = True
+            raise
+        finally:
+            name_asgi(r)
+            close_root(i)
+            ROOT.set(outer)
+    return perf_lab_asgi
+
+
+def task_info():
+    aio = sys.modules.get('asyncio')
+    try:
+        return infos.get(id(aio.current_task()))
+    except Exception:
+        return None
+
+
+def name_asgi(r):
+    scope = r.scope
+    if not isinstance(scope, dict) or r.name and r.t1 >= 0:
+        return
+    path = getattr(scope.get('route'), 'path', None)
+    if not isinstance(path, str):
+        parts = r.path.split('/')
+        for k, v in (scope.get('path_params') or {}).items():
+            parts = ['{%s}' % k if p == str(v) else p for p in parts]
+        path = route('/'.join(parts))
+    r.name = f"{scope['method']} {path}"
+    r.scope = ()
+
+
+def wsgi(app):
+    def perf_lab_wsgi(environ, start_response):
+        ts = state()
+        outer = ts.root
+        if outer != CMD and roots[outer] and roots[outer].t1 < 0:
+            return note(app, roots[outer], environ, start_response)
+        i = split_root(ts, 'http', f"{environ.get('REQUEST_METHOD', 'GET')} {route(environ.get('PATH_INFO') or '/')}", 'WSGI request',
+                       environ.get('HTTP_X_PERF_LAB_ROOT'))
+        token = ROOT.set(i)
+        done = False
+        try:
+            body = note(app, roots[i], environ, start_response)
+            if isinstance(body, (list, tuple)) or type(body).__name__ == 'FileWrapper':
+                done = True
+                return body
+            return Body(body, i, outer)
+        except BaseException:
+            roots[i].failed = done = True
+            raise
+        finally:
+            ROOT.reset(token)
+            if done:
+                end_root(ts, i, outer)
+
+    def note(app, r, environ, start_response):
+        def start(status, *a, **k):
+            try:
+                r.attrs['status'] = int(status[:3])
+                r.failed = r.attrs['status'] >= 500
+            except ValueError:
+                pass
+            return start_response(status, *a, **k)
+        r.attrs.setdefault('path', (environ.get('PATH_INFO') or '/')[:200])
+        return app(environ, start)
+    return perf_lab_wsgi
+
+
+class Body:
+    """A WSGI response that the server reads piece by piece. The request ends with the last piece."""
+
+    def __init__(self, body, root, outer):
+        self.body, self.root, self.outer = body, root, outer
+        self.it = iter(body)
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self.it)
+
+    def close(self):
+        try:
+            if hasattr(self.body, 'close'):
+                self.body.close()
+        finally:
+            end_root(state(), self.root, self.outer)
+
+
+def hook_uvicorn(m):
+    def load(orig):
+        def load(self):
+            r = orig(self)
+            self.loaded_app = asgi(self.loaded_app)
+            return r
+        return load
+    patch('uvicorn.config', m.Config, 'load', load)
+
+
+def hook_starlette(m):
+    def call(orig):
+        async def __call__(self, scope, receive, send):
+            await asgi(functools.partial(orig, self))(scope, receive, send)
+        return __call__
+    patch('starlette.applications', m.Starlette, '__call__', call)
+
+
+def hook_wsgi_class(attr):
+    def hook(m):
+        def call(orig):
+            def __call__(self, environ, start_response):
+                return wsgi(functools.partial(orig, self))(environ, start_response)
+            return __call__
+        patch(m.__name__, getattr(m, attr), '__call__', call)
+    return hook
+
+
+def hook_gunicorn(m):
+    patch(m.__name__, m.BaseApplication, 'wsgi', lambda orig: lambda self: self.__dict__.get('_perf_lab') or self.__dict__.setdefault('_perf_lab', wsgi(orig(self))))
+
+
+def hook_http_server(m):
+    """The standard library's HTTP server, and what is built on it: wsgiref and werkzeug."""
+    h, H = m.__name__, m.BaseHTTPRequestHandler
+
+    def parse(orig):
+        def parse_request(self):
+            t = now()
+            ok = orig(self)
+            if ok:
+                try:
+                    end(self)
+                    ts = state()
+                    self._perf_lab = (split_root(ts, 'http', f'{self.command} {route(self.path)}', 'HTTP request', self.headers.get(HEADER), t), ts.root)
+                    ts.root = self._perf_lab[0]
+                    roots[ts.root].attrs['path'] = self.path.split('?', 1)[0][:200]
+                    ROOT.set(ts.root)
+                except Exception as e:
+                    gap(f'{h}: {e!r}')
+            return ok
+        return parse_request
+
+    def end(self):
+        mine = self.__dict__.pop('_perf_lab', None)
+        if mine:
+            ROOT.set(CMD)
+            end_root(state(), mine[0])
+
+    def sent(orig):
+        def send_response(self, code, *a, **k):
+            mine = self.__dict__.get('_perf_lab')
+            if mine:
+                roots[mine[0]].attrs['status'] = int(code)
+                roots[mine[0]].failed = int(code) >= 500
+            return orig(self, code, *a, **k)
+        return send_response
+
+    def after(orig):
+        def done(self):
+            try:
+                return orig(self)
+            finally:
+                end(self)
+        return done
+    patch(h, H, 'parse_request', parse)
+    patch(h, H, 'send_response', sent)
+    patch(h, H, 'handle_one_request', after)
+    patch(h, H, 'finish', after)
+
+
+# ---------------------------------------------------------------- executors and processes
+
+def label_of(fn):
+    """The name of the job. `asyncio.to_thread` and `Executor.map` hide it in a partial."""
+    for _ in range(5):
+        if isinstance(fn, functools.partial):
+            inner = getattr(fn.func, '__name__', '') in ('run', '_process_chunk') and fn.args
+            fn = fn.args[0] if inner else fn.func
+        else:
+            break
+    name = getattr(fn, '__qualname__', None) or type(fn).__qualname__
+    module = getattr(fn, '__module__', None)
+    return f'{module}.{name}' if module and module != '__main__' else name
+
+
+def executor(self, f, kind):
+    res = self.__dict__.get('_perf_lab')
+    if res is None:
+        prefix = getattr(self, '_thread_name_prefix', '')
+        name = 'asyncio default executor' if prefix == 'asyncio' else prefix if prefix and not prefix.startswith('ThreadPoolExecutor-') else None
+        self._perf_lab = res = Res(kind, type(self).__name__, self._max_workers, name, f)
+    return res
+
+
+def named_pool(kind):
+    def make(orig):
+        def __init__(self, *a, **k):
+            orig(self, *a, **k)
+            try:
+                executor(self, sys._getframe(1), kind)
+            except Exception as e:
+                gap(f'{type(self).__name__}: {e!r}')
+        return __init__
+    return make
+
+
+class Work:
+    """One job of a thread pool. It runs as its own node on the worker's thread."""
+    __slots__ = ('fn', 'node', 'root', 'res', 't', 'stack')
+
+    def __init__(self, fn, res, f):
+        self.fn, self.res, self.t, self.root = fn, res, now(), here()
+        self.stack = stack(f)
+        self.node = node(IO, 'ThreadPoolExecutor', self.t, touch(state(), self.t), -1, self.root, self.stack, io=io_id('threadpool', label_of(fn)))
+
+    def __call__(self, *a, **k):
+        ts = state()
+        if ts.running:
+            return self.fn(*a, **k)
+        if not ts.name:
+            ts.name = threading.current_thread().name
+        t0 = now()
+        begin(ts, self.node, self.root, t0)
+        h = next(hold_ids)
+        fix(self.node, HOLD, h)
+        o = [self.t, t0, self.root, h, self.stack, None]
+        open_holds[h] = (self.res.id, o)
+        token = ROOT.set(self.root)
+        try:
+            return self.fn(*a, **k)
+        finally:
+            ROOT.reset(token)
+            t1 = now()
+            write_hold(self.res.id, o, t1)
+            ts.running = False
+            ts.last, ts.end = ts.node, t1
+            ts.linger = [ts.node, ts.t0, t1]  # the pool settles the future right after this
+
+
+def hook_thread_pool(m):
+    def submit(orig):
+        def submit(self, fn, /, *a, **k):
+            try:
+                if type(self).__name__ == 'InterpreterPoolExecutor':
+                    gap('Jobs of an InterpreterPoolExecutor are not seen.')
+                else:
+                    fn = Work(fn, executor(self, sys._getframe(1), 'threads'), sys._getframe(1))
+            except Exception as e:
+                gap(f'ThreadPoolExecutor: {e!r}')
+            return orig(self, fn, *a, **k)
+        return submit
+    patch(m.__name__, m.ThreadPoolExecutor, '__init__', named_pool('threads'))
+    patch(m.__name__, m.ThreadPoolExecutor, 'submit', submit)
+
+
+class Timed:
+    """What a job in another process returns, with the time it ran."""
+
+    def __init__(self, value, t0, t1):
+        self.value, self.t0, self.t1 = value, t0, t1
+
+
+class ProcessWork:
+    """One job of a process pool. The other process unpickles it, so that process must be able to import this module."""
+
+    def __init__(self, fn, parent):
+        self.fn, self.parent, self.name = fn, parent, label_of(fn)
+
+    def __call__(self, *a, **k):
+        if not installed[0]:
+            return self.fn(*a, **k)
+        ts = state()
+        outer = ts.root
+        if not ts.running:
+            begin(ts, node(ENTRY, 'process pool worker', now(), -1, -1, CMD, -1), CMD, now())
+        i = split_root(ts, 'job', self.name, 'ProcessPoolExecutor', self.parent)
+        token = ROOT.set(i)
+        failed = True
+        try:
+            value = self.fn(*a, **k)
+            failed = False
+        finally:
+            ROOT.reset(token)
+            end_root(ts, i, outer, failed)
+        return Timed(value, roots[i].t0, roots[i].t1)
+
+
+def hook_process_pool(m):
+    h = m.__name__
+
+    def submit(orig):
+        def submit(self, fn, /, *a, **k):
+            f = sys._getframe(1)
+            res, t, root = executor(self, f, 'pool'), now(), here()
+            n = node(IO, 'ProcessPoolExecutor', t, touch(state(), t), -1, root, stack(f), io=io_id('child', label_of(fn)))
+            future = orig(self, ProcessWork(fn, ref(root)), *a, **k)
+
+            def settle(real, unwrap):
+                def set_it(value):
+                    ts = state()
+                    t1 = now()
+                    if unwrap and isinstance(value, Timed):
+                        done = min(max(value.t1, t), t1)
+                        grant = min(max(value.t0, t), done)
+                        hold = next(hold_ids)
+                        holds.extend((hold, res.id, root, t, grant, done, stack(f)))
+                        fix(n, HOLD, hold)
+                        fix(n, DONE, done)
+                        value = value.value
+                    if ts.running:
+                        return real(value)
+                    begin(ts, n, root, t1)
+                    try:
+                        return real(value)
+                    finally:
+                        stop(ts, now())
+                        ts.node = -1
+                return set_it
+            future.set_result = settle(future.set_result, True)
+            future.set_exception = settle(future.set_exception, False)
+            return future
+        return submit
+    patch(h, m.ProcessPoolExecutor, '__init__', named_pool('pool'))
+    patch(h, m.ProcessPoolExecutor, 'submit', submit)
+
+
+def hook_mp_process(m):
+    h, P = m.__name__, m.BaseProcess
+
+    def start(orig):
+        def start(self):
+            self._perf_lab_parent = ref(here())
+            return orig(self)
+        return start
+
+    def bootstrap(orig):
+        def _bootstrap(self, *a, **k):
+            cmd['parent'] = self.__dict__.get('_perf_lab_parent') or cmd['parent']
+            return orig(self, *a, **k)
+        return _bootstrap
+    patch(h, P, 'start', start)
+    patch(h, P, '_bootstrap', bootstrap)
+    patch(h, P, 'join', blocking('child', 'Process.join', lambda a, k: f'process {a[0].name}'))
+
+
+def hook_mp_queues(m):
+    for cls in (m.Queue, m.SimpleQueue):
+        patch(m.__name__, cls, 'get', blocking('other', 'multiprocessing.Queue.get', lambda a, k: 'a message from another process'))
+
+
+def hook_mp_connection(m):
+    patch(m.__name__, m.Connection, '_recv_bytes', blocking('other', 'multiprocessing.Connection.recv', lambda a, k: 'a message from another process'))
+
+
+def command(args):
+    if isinstance(args, (str, bytes, os.PathLike)):
+        args = [args]
+    parts = [os.fsdecode(a) for a in args]
+    return ' '.join(parts)[:300], parts
+
+
+def hook_subprocess(m):
+    h, P = m.__name__, m.Popen
+
+    def init(orig):
+        def __init__(self, *a, **k):
+            a = list(a)
+            try:
+                env = a[10] if len(a) > 10 else k.get('env')
+                env = dict(os.environ if env is None else env)
+                env['PERF_LAB_ROOT'] = ref(here())
+                if len(a) > 10:
+                    a[10] = env
+                else:
+                    k['env'] = env
+            except Exception as e:
+                gap(f'{h}: {e!r}')
+            orig(self, *a, **k)
+            try:
+                if not sampling[0]:
+                    start_sampler()
+                line, parts = command(a[0] if a else k['args'])
+                children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERF_LAB_OUT')))
+            except Exception as e:
+                gap(f'{h}: {e!r}')
+        return __init__
+
+    def what(a, k):
+        return children.get(a[0].pid, ('a child process',))[0]
+    patch(h, P, '__init__', init)
+    patch(h, P, 'wait', blocking('child', 'subprocess', what))
+    patch(h, P, 'communicate', blocking('child', 'subprocess', what))
+
+
+# ---------------------------------------------------------------- network and databases
+
+def url_of(url):
+    s = str(url).split('?', 1)[0].split('#', 1)[0]
+    s = s.split('://', 1)[-1]
+    host, slash, path = s.partition('/')
+    return host.rsplit('@', 1)[-1] + slash + path
+
+
+def hook_socket(m):
+    h, S = 'socket', m.socket
+
+    def lookup(orig):
+        blocked = blocking('dns', 'getaddrinfo', lambda a, k: str(a[0] if a else k.get('host')))(orig)
+
+        def getaddrinfo(*a, **k):
+            found = blocked(*a, **k)
+            try:
+                host = a[0] if a else k.get('host')
+                if isinstance(host, str) and len(hosts) < 10_000:
+                    for f in found:
+                        hosts.setdefault(f[4][0], host)
+            except Exception as e:
+                gap(f'getaddrinfo: {e!r}')
+            return found
+        return getaddrinfo
+    patch(h, m, 'getaddrinfo', lookup)
+
+    def peer(a, k):
+        try:
+            return address(a[0].getpeername())
+        except OSError:
+            return 'a socket'
+
+    def only_blocking(type_, detail):
+        def make(orig):
+            slow = blocking('net', type_, detail)(orig)
+
+            def call(self, *a):
+                return orig(self, *a) if self.gettimeout() == 0 else slow(self, *a)
+            return call
+        return make
+    for name in ('recv', 'recv_into', 'recvfrom', 'send', 'sendall'):
+        patch(h, S, name, only_blocking(f'socket {name}', peer))
+    patch(h, S, 'connect', only_blocking('connect', lambda a, k: 'connect to ' + address(a[1])))
+    patch(h, S, 'accept', only_blocking('accept', lambda a, k: 'a new connection'))
+
+
+def hook_ssl(m):
+    def host(a, k):
+        try:
+            return a[0].server_hostname or address(a[0].getpeername())
+        except Exception:
+            return 'a TLS socket'
+    for name in ('read', 'do_handshake'):
+        patch('ssl', m.SSLSocket, name, blocking('net', f'TLS {name}', host))
+
+
+def hook_selectors(m):
+    for name in ('SelectSelector', 'PollSelector', 'EpollSelector', 'KqueueSelector', 'DevpollSelector'):
+        cls = getattr(m, name, None)
+        if cls is not None and 'select' in cls.__dict__:
+            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
+
+
+def hook_http_client(m):
+    h, C = m.__name__, m.HTTPConnection
+
+    def putrequest(orig):
+        def putrequest(self, method, url, *a, **k):
+            path = url_of(url).partition('/')[2] if '://' in url else url.split('?', 1)[0].lstrip('/')
+            self._perf_lab = [f'{method} {self.host}/{path}', False]
+            return orig(self, method, url, *a, **k)
+        return putrequest
+
+    def putheader(orig):
+        def putheader(self, header, *values):
+            mine = self.__dict__.get('_perf_lab')
+            if mine and (header if isinstance(header, str) else header.decode('latin-1')).lower() == HEADER:
+                mine[1] = True
+            return orig(self, header, *values)
+        return putheader
+
+    def endheaders(orig):
+        def endheaders(self, *a, **k):
+            mine = self.__dict__.get('_perf_lab')
+            if mine and not mine[1]:
+                mine[1] = True
+                self.putheader(HEADER, ref(here()))
+            return orig(self, *a, **k)
+        return endheaders
+    patch(h, C, 'putrequest', putrequest)
+    patch(h, C, 'putheader', putheader)
+    patch(h, C, 'endheaders', endheaders)
+    patch(h, C, 'getresponse', blocking('net', 'http.client', lambda a, k: (a[0].__dict__.get('_perf_lab') or ['a response'])[0]))
+
+
+def hook_urllib(m):
+    def what(a, k):
+        r = a[1]
+        return f'GET {url_of(r)}' if isinstance(r, str) else f'{r.get_method()} {url_of(r.full_url)}'
+    patch(m.__name__, m.OpenerDirector, 'open', blocking('net', 'urllib', what))
+
+
+def hook_requests(m):
+    patch(m.__name__, m.Session, 'send', blocking('net', 'requests', lambda a, k: f'{a[1].method} {url_of(a[1].url)}'))
+
+
+def hook_httpx(m):
+    def what(a, k):
+        r = a[1] if len(a) > 1 else k['request']
+        return f'{r.method} {url_of(r.url)}'
+
+    def header(a, k):
+        (a[1] if len(a) > 1 else k['request']).headers.setdefault(HEADER, ref(here()))
+
+    def send(orig):
+        slow = blocking('net', 'httpx', what)(orig)
+
+        def send(self, *a, **k):
+            try:
+                header((self, *a), k)
+            except Exception as e:
+                gap(f'httpx: {e!r}')
+            return slow(self, *a, **k)
+        return send
+    patch('httpx', m.Client, 'send', send)
+    patch('httpx', m.AsyncClient, 'send', labelled('net', 'httpx', what, header))
+
+
+def sql(a, k):
+    q = a[1] if len(a) > 1 else k.get('query') or k.get('sql') or ''
+    if not isinstance(q, str):
+        q = q.decode(errors='replace') if isinstance(q, bytes) else q.as_string(None) if hasattr(q, 'as_string') else str(q)
+    return ' '.join(q.split())[:2000]
+
+
+def hook_sqlite(m):
+    """The classes of sqlite3 cannot change, so `connect` returns a subclass that times its calls."""
+    db = functools.partial(blocking, 'db', 'sqlite3')
+    last = weak_dict()
+
+    def note(fn):
+        def call(self, *a, **k):
+            try:
+                last[self] = sql((self, *a), k)
+            except Exception:
+                pass
+            return fn(self, *a, **k)
+        return call
+
+    def cursor_class(base):
+        return type(base.__name__, (base,), {'__module__': base.__module__, '__qualname__': base.__qualname__, **{
+            n: note(db(sql)(getattr(base, n))) for n in ('execute', 'executemany', 'executescript')}, **{
+            n: db(lambda a, k: last.get(a[0], 'fetch'))(getattr(base, n)) for n in ('fetchone', 'fetchmany', 'fetchall')}})
+    Cursor = cursor_class(m.Cursor)
+    made = {}
+
+    def connection_class(base):
+        if base not in made:
+            def cursor(self, factory=Cursor):
+                return base.cursor(self, factory)
+            # `Connection.execute` makes its cursor in C, so it must go through ours.
+            made[base] = type(base.__name__, (base,), {
+                '__module__': base.__module__, '__qualname__': base.__qualname__, 'cursor': cursor,
+                **{n: (lambda n: lambda self, *a: getattr(self.cursor(), n)(*a))(n) for n in ('execute', 'executemany', 'executescript')},
+                'commit': db(lambda a, k: 'COMMIT')(base.commit), '__exit__': db(lambda a, k: 'COMMIT')(base.__exit__),
+                'rollback': db(lambda a, k: 'ROLLBACK')(base.rollback)})
+        return made[base]
+
+    def connect(orig):
+        def connect(*a, **k):
+            try:
+                base = k.get('factory', m.Connection)
+                if len(a) <= 5 and isinstance(base, type) and issubclass(base, m.Connection):
+                    k['factory'] = connection_class(base)
+            except Exception as e:
+                gap(f'sqlite3: {e!r}')
+            return orig(*a, **k)
+        return connect
+    original = m.connect
+    patch('sqlite3', m, 'connect', connect)
+    if getattr(m, 'dbapi2', None) is not None and m.dbapi2.connect is original:
+        patch('sqlite3', m.dbapi2, 'connect', lambda o: m.connect)
+
+
+def weak_dict():
+    from weakref import WeakKeyDictionary
+    return WeakKeyDictionary()
+
+
+def hook_psycopg(m):
+    commit = lambda word: lambda a, k: word
+    for name in ('execute', 'executemany'):
+        for cls, wrap in ((m.Cursor, blocking), (m.AsyncCursor, labelled)):
+            patch('psycopg', cls, name, wrap('db', 'psycopg', sql))
+    for name in ('commit', 'rollback'):
+        patch('psycopg', m.Connection, name, blocking('db', 'psycopg', commit(name.upper())))
+        patch('psycopg', m.AsyncConnection, name, labelled('db', 'psycopg', commit(name.upper())))
+
+
+def hook_asyncpg(m):
+    from asyncpg.connection import Connection
+    from asyncpg.prepared_stmt import PreparedStatement
+    for name in ('execute', 'executemany', 'fetch', 'fetchrow', 'fetchval'):
+        patch('asyncpg', Connection, name, labelled('db', 'asyncpg', sql))
+    for name in ('fetch', 'fetchrow', 'fetchval', 'executemany'):
+        patch('asyncpg', PreparedStatement, name, labelled('db', 'asyncpg', lambda a, k: ' '.join(a[0].get_query().split())[:2000]))
+
+
+def hook_anyio(m):
+    """Starlette and FastAPI run a plain `def` route in a thread. anyio lets 40 run at once; the rest wait here."""
+    L = m.CapacityLimiter
+
+    def acquire(orig):
+        async def acquire_on_behalf_of(self, borrower):
+            res = self.__dict__.get('_perf_lab')
+            if res is None:
+                res = self._perf_lab = Res('threads', '', int(min(self.total_tokens, 1e6)), 'anyio worker threads')
+            t0 = now()
+            waits = self.available_tokens <= 0
+            if waits:
+                res.contend()
+            await orig(self, borrower)
+            ts = state()
+            o = res.grant(t0, ts.settled if waits and ts.settled >= t0 else now(), waits, key=id(borrower))
+            if waits and ts.node >= 0:
+                fix(ts.node, HOLD, o[3])
+        return acquire_on_behalf_of
+
+    def release(orig):
+        def release_on_behalf_of(self, borrower):
+            res = self.__dict__.get('_perf_lab')
+            if res is not None:
+                res.release(now(), key=id(borrower))
+            return orig(self, borrower)
+        return release_on_behalf_of
+    patch('anyio', L, 'acquire_on_behalf_of', acquire)
+    patch('anyio', L, 'release_on_behalf_of', release)
+
+
+def not_seen(line):
+    return lambda m: gap(line)
+
+
+HOOKS = {
+    'asyncio': hook_asyncio,
+    'concurrent.futures.thread': hook_thread_pool,
+    'concurrent.futures.process': hook_process_pool,
+    'multiprocessing.process': hook_mp_process,
+    'multiprocessing.queues': hook_mp_queues,
+    'multiprocessing.connection': hook_mp_connection,
+    'multiprocessing.pool': not_seen('Jobs of a multiprocessing.Pool are not linked to the code that asked for them.'),
+    'subprocess': hook_subprocess,
+    'socket': hook_socket,
+    'ssl': hook_ssl,
+    'selectors': hook_selectors,
+    'http.client': hook_http_client,
+    'http.server': hook_http_server,
+    'urllib.request': hook_urllib,
+    'requests.sessions': hook_requests,
+    'httpx': hook_httpx,
+    'sqlite3': hook_sqlite,
+    'psycopg': hook_psycopg,
+    'asyncpg': hook_asyncpg,
+    'psycopg2': not_seen('Queries of psycopg2 are not seen: its classes are written in C.'),
+    'anyio._backends._asyncio': hook_anyio,
+    'uvicorn.config': hook_uvicorn,
+    'starlette.applications': hook_starlette,
+    'flask.app': hook_wsgi_class('Flask'),
+    'django.core.handlers.wsgi': hook_wsgi_class('WSGIHandler'),
+    'gunicorn.app.base': hook_gunicorn,
+    'aiohttp.web': not_seen('Requests to an aiohttp server are not roots.'),
+    'gevent': not_seen('gevent switches greenlets inside one thread: their waits are not seen.'),
+    'trio': not_seen('The tasks of trio are not seen.'),
+    'nest_asyncio': not_seen('nest_asyncio runs a loop inside a callback: the times of the outer callback are wrong.'),
+}
+
+
+def hook_time():
+    def sleep(orig):
+        def sleep(seconds, /):
+            try:
+                ts = tls.state
+            except AttributeError:
+                return orig(seconds)
+            if ts.hide or not ts.running:
+                return orig(seconds)
+            t0 = now()
+            ts.hide = True
+            try:
+                return orig(seconds)
+            finally:
+                ts.hide = False
+                try:
+                    waited(ts, t0, TIMER, 'time.sleep', delay=int(seconds * 1e6))
+                except Exception as e:
+                    gap(f'time.sleep: {e!r}')
+        return sleep
+    patch('time.sleep', time, 'sleep', sleep)
+
+
+def hook_os():
+    def waitpid(orig):
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[0], ('a child process',))[0])(orig)
+
+        def waitpid(pid, options, /):
+            return slow(pid, options) if options == 0 else orig(pid, options)
+        return waitpid
+    patch('os.waitpid', os, 'waitpid', waitpid)
+
+    def waitid(orig):  # asyncio uses it from 3.15 on
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[1], ('a child process',))[0])(orig)
+
+        def waitid(idtype, id, options, /):
+            return orig(idtype, id, options) if options & os.WNOHANG else slow(idtype, id, options)
+        return waitid
+    if hasattr(os, 'waitid'):
+        patch('os.waitid', os, 'waitid', waitid)
+
+    def exit_(orig):
+        def _exit(status):
+            dump()
+            orig(status)
+        return _exit
+    patch('os._exit', os, '_exit', exit_)
+
+    def fork(orig):
+        def fork():
+            pid = orig()
+            if pid:
+                start_sampler()
+            return pid
+        return fork
+    if hasattr(os, 'fork'):
+        patch('os.fork', os, 'fork', fork)
+        os.register_at_fork(before=before_fork, after_in_child=after_fork)
+
+
+# ---------------------------------------------------------------- garbage collection and samples
+
+def on_gc(phase, info):
+    if phase == 'start':
+        gc_start[0] = now()
+    elif gc_start[0]:
+        t0, t1 = gc_start[0], now()
+        gc_start[0] = 0
+        if t1 - t0 >= 20:
+            pauses.append((state().tid, t0, t1, f"generation {info['generation']}, {info['collected']} objects freed"))
+
+
+gc_start = [0]
+sampling = [None]  # the lock that wakes the sampler to stop it
+
+
+def thread_clock():
+    """A function that gives the CPU time of a thread, in microseconds, or None."""
+    if hasattr(time, 'pthread_getcpuclockid'):
+        return lambda ident: time.clock_gettime_ns(time.pthread_getcpuclockid(ident)) // 1000
+    if sys.platform != 'darwin':
+        return None
+    import ctypes as c
+    lib = c.PyDLL(None)
+    lib.pthread_mach_thread_np.argtypes, lib.pthread_mach_thread_np.restype = [c.c_void_p], c.c_uint
+    info, size = (c.c_int * 10)(), c.c_uint(10)
+
+    def cpu(ident):
+        size.value = 10
+        if lib.thread_info(lib.pthread_mach_thread_np(ident), 3, info, c.byref(size)):  # THREAD_BASIC_INFO
+            raise OSError('thread_info')
+        return (info[0] + info[2]) * 1_000_000 + info[1] + info[3]
+    return cpu
+
+
+def sampler(wake, gone):
+    me = _thread.get_ident()
+    try:
+        if wake.acquire(True, SAMPLE_S):
+            return
+        try:
+            cpu = thread_clock()
+        except Exception as e:
+            cpu = None
+            gap(f'This Python cannot read the CPU time of a thread ({e!r}): samples count time, not CPU.')
+        while not wake.acquire(True, SAMPLE_S):
+            frames = sys._current_frames()
+            for ident, f in frames.items():
+                ts = live.get(ident)
+                if ts is None or ident == me:
+                    continue
+                t = now()
+                used = None
+                if cpu:
+                    try:
+                        used = cpu(ident)
+                    except OSError:
+                        pass
+                before, ts.cpu = ts.cpu, used
+                since, ts.sampled = ts.sampled, t
+                if not ts.running or (ts.hide and not ts.loop):
+                    continue
+                span = t - max(since, ts.t0)
+                if span <= 0:
+                    continue
+                work = span if used is None or before is None else min(span, max(0, used - before))
+                s = stack(f)
+                if span - work < 1000:
+                    samples.extend((ts.tid, t, span, s, 0))
+                else:
+                    if work:
+                        samples.extend((ts.tid, t - (span - work), work, s, 0))
+                    samples.extend((ts.tid, t, span - work, s, 1))
+            del frames, f
+    except Exception as e:
+        gap(f'The sampler stopped: {e!r}')
+    finally:
+        gone.release()
+
+
+def start_sampler():
+    if sampling[0] is None and not dumped and SAMPLE_S > 0:
+        wake, gone = _thread.allocate_lock(), _thread.allocate_lock()
+        wake.acquire()
+        gone.acquire()
+        sampling[0] = (wake, gone)
+        try:
+            _thread.start_new_thread(sampler, (wake, gone))
+        except RuntimeError as e:
+            sampling[0] = None
+            gap(f'No samples: {e}')
+
+
+def stop_sampler():
+    if sampling[0]:
+        wake, gone = sampling[0]
+        sampling[0] = None
+        wake.release()
+        gone.acquire(True, 1)
+
+
+# ---------------------------------------------------------------- fork, signals, exit
+
+forked = ['']
+
+
+def before_fork():
+    stop_sampler()  # Python warns when a process with a second thread forks
+    try:
+        forked[0] = ref(here())
+    except Exception:
+        forked[0] = ''
+
+
+def after_fork():
+    """A new process: forget what the parent recorded."""
+    global lock, dumped, START, tls
+    lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
+    tls = _thread._local()
+    dumped = False
+    START = now()
+    for a in (nodes, fixes, runs, holds, samples, pauses, spans, roots, states):
+        del a[:]
+    for d in (open_holds, live, pend, readers, infos, children, parents):
+        d.clear()
+    node_base[0] = next(node_ids)
+    ROOT.set(CMD)
+    cmd.update(index=None, parent=forked[0])
+    first_run()
+    start_sampler()
+
+
+def first_run():
+    ts = state()
+    cmd['first'] = node(ENTRY, 'program', START, -1, -1, CMD, -1)
+    begin(ts, cmd['first'], CMD, START)
+
+
+def hook_signals():
+    """SIGTERM ends Python without an exit handler. Write the file first, then die of the same signal."""
+    import signal
+    if threading.current_thread() is not threading.main_thread():
+        return
+    S = signal.SIGTERM
+
+    def on_term(signum, frame):
+        dump()
+        real(S, signal.SIG_DFL)
+        os.kill(os.getpid(), S)
+    real, read = signal.signal, signal.getsignal
+
+    def shown(handler):
+        return signal.SIG_DFL if handler is on_term else handler
+
+    def set_signal(orig):
+        def signal_(signum, handler):
+            return shown(orig(signum, on_term if signum == S and handler == signal.SIG_DFL else handler))
+        return signal_
+    if read(S) == signal.SIG_DFL:
+        real(S, on_term)
+        patch('signal', signal, 'signal', set_signal)
+        patch('signal', signal, 'getsignal', lambda orig: lambda signum: shown(orig(signum)))
+
+
+installed = [False]
+
+
+def install():
+    if installed[0]:
+        return
+    installed[0] = True
+    if sys.version_info < (3, 11):
+        return
+    if hasattr(sys, '_is_gil_enabled') and not sys._is_gil_enabled():
+        gap('This Python runs without the GIL. The recorder is not tested there.')
+    first_run()
+    attempt('threading', hook_threading)
+    attempt('time.sleep', hook_time)
+    attempt('os', hook_os)
+    attempt('signal', hook_signals)
+    hooks = {}
+    for name, hook in HOOKS.items():
+        if name in sys.modules:
+            attempt(name, hook, sys.modules[name])
+        else:
+            hooks[name] = hook
+    sys.meta_path.insert(0, Finder(hooks))
+    gc.callbacks.append(on_gc)
+    atexit.register(dump)
+    start_sampler()
+
+
+# ---------------------------------------------------------------- the file
+
+def frame_kind(path):
+    if path == '' or path.startswith('<'):
+        return 'sys'
+    if 'site-packages' in path or 'dist-packages' in path:
+        return 'lib'
+    return 'sys' if path.startswith(STD) else 'own'
+
+
+def line_at(code, lasti):
+    line = code.co_firstlineno
+    for a, b, n in code.co_lines():
+        if a <= lasti < b:
+            return n or line
+    return line
+
+
+def site_name(entry):
+    name, site, fallback, _, _ = entry
+    if name or not site:
+        return name or fallback
+    code, lasti = site
+    line = line_at(code, lasti)
+    where = f'{os.path.basename(code.co_filename)}:{line}'
+    try:
+        import linecache
+        source = linecache.getline(code.co_filename, line)
+        left, eq, _ = source.partition('=')
+        if source.lstrip().startswith(('with ', 'async with ')) and ' as ' in source:
+            left, eq = source.rpartition(' as ')[2].rstrip().rstrip(':'), '='
+        left = left.split(':')[0].strip()
+        if eq and left and all(part.strip().replace('.', '').replace('_', '').isalnum() for part in left.split(',')):
+            return f'{left} ({where})'
+    except Exception:
+        pass
+    return f'{fallback} ({where})'
+
+
+def dump():
+    """Write the file once. Later events are lost, which only a signal or os._exit can cause."""
+    global dumped
+    if dumped or not OUT:
+        return
+    dumped = True
+    try:
+        stop_sampler()
+        write()
+    except Exception as e:
+        sys.stderr.write(f'perf-lab: no recording of process {os.getpid()}: {e!r}\n')
+
+
+def write():
+    import json
+    end = now()
+    me = state()
+    last = me.node if me.node >= 0 else me.last
+    for ts in list(states):
+        if ts.running:
+            t0 = ts.t0
+            runs.extend((ts.node, ts.tid, t0, max(end, t0), ts.turn))
+        flush(ts)
+    for hold, (res, o) in list(open_holds.items()):
+        holds.extend((hold, res, o[2], o[0], o[1], -1, o[4]))
+
+    if cmd['index'] is not None or not roots:
+        r = Root('command', command(sys.orig_argv)[0], START, cmd['first'])
+        r.t1, r.last = end, last
+        r.failed = getattr(sys, 'last_value', None) is not None
+        if cmd['index'] is None:
+            cmd['index'] = 0
+            roots.append(r)
+        else:
+            roots[cmd['index']] = r
+        if cmd['parent']:
+            parents[cmd['index']] = cmd['parent']
+    top = cmd['index'] if cmd['index'] is not None else -1
+
+    def root(i):
+        return top if i == CMD else i if 0 <= i < len(roots) else -1
+
+    rows = {}
+    for i in range(0, len(nodes) - WIDTH + 1, WIDTH):
+        rows[nodes[i]] = nodes[i:i + WIDTH]
+    for i in range(0, len(fixes) - 2, 3):
+        row = rows.get(fixes[i])
+        if row is not None:
+            row[fixes[i + 1]] = fixes[i + 2]
+    order = sorted(rows)
+    if order and order[-1] - node_base[0] >= MAX_NODES - 1:
+        gap(f'The recording is full: nothing after the first {MAX_NODES:,} steps is kept.')
+    at = {n: i for i, n in enumerate(order)}
+    hold_rows = sorted((holds[i:i + 7] for i in range(0, len(holds), 7)), key=lambda h: h[3])
+    hold_at = {h[0]: i for i, h in enumerate(hold_rows)}
+
+    frames, frame_at, out_stacks, stack_at = [], {}, [], {}
+    keys = {s: key for key, s in stacks.items()}
+
+    def frame(i, lasti):
+        code = codes[i]
+        key = (i, line_at(code, lasti))
+        if key not in frame_at:
+            frame_at[key] = len(frames)
+            frames.append({'name': code.co_qualname, 'file': code.co_filename, 'line': key[1], 'kind': frame_kind(code.co_filename)})
+        return frame_at[key]
+
+    def stack_of(s, off=0):
+        if s < 0 or not keys.get(s):
+            return -1
+        if (s, off) not in stack_at:
+            key = keys[s]
+            ids = [frame(key[j], key[j + 1]) for j in range(len(key) - 2, -1, -2)]
+            if off:
+                if OFF_CPU not in frame_at:
+                    frame_at[OFF_CPU] = len(frames)
+                    frames.append({'name': OFF_CPU, 'file': '', 'line': 0, 'kind': 'sys'})
+                ids.append(frame_at[OFF_CPU])
+            stack_at[s, off] = len(out_stacks)
+            out_stacks.append(ids)
+        return stack_at[s, off]
+
+    names = {i: s for s, i in strings.items()}
+    io_names = {i: key for key, i in ios.items()}
+    out_nodes = []
+    for n in order:
+        r = rows[n]
+        o = {'kind': KINDS[r[KIND]], 'type': names.get(r[TYPE], ''), 'init': r[INIT], 'creator': at.get(r[CREATOR], -1), 'trigger': at.get(r[TRIGGER], -1),
+             'root': root(r[ROOTCOL]), 'stack': stack_of(r[STACK]), 'settled': r[SETTLED], 'settler': at.get(r[SETTLER], -1), 'delay': r[DELAY]}
+        if r[IOCOL] in io_names:
+            kind, detail = io_names[r[IOCOL]]
+            o['io'] = {'kind': kind, 'detail': detail}
+            if r[DONE] >= 0:
+                o['io']['done'] = r[DONE]
+        if r[HOLD] in hold_at:
+            o['hold'] = hold_at[r[HOLD]]
+        out_nodes.append(o)
+    out_runs = sorted((runs[i:i + 5] for i in range(0, len(runs), 5)), key=lambda r: (r[1], r[2], r[3]))
+    out_samples = sorted((samples[i:i + 5] for i in range(0, len(samples), 5)), key=lambda s: (s[0], s[1]))
+    out_roots = []
+    for r in roots:
+        if r is None:
+            r = Root('command', '', START, -1)
+        if r.scope:
+            name_asgi(r)
+        out_roots.append({'kind': r.kind, 'name': r.name, 't0': r.t0, 't1': r.t1, 'first': at.get(r.first, -1), 'last': at.get(r.last, -1),
+                          'failed': bool(r.failed), 'attrs': r.attrs, 'parent': -1})
+    for pid, (line, is_python) in children.items():
+        if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
+            gap(f'The Python child {pid} left no recording: {line[:120]}')
+    out = {
+        'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
+        'parents': {str(k): v for k, v in parents.items()},
+        'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
+        'roots': out_roots,
+        'nodes': out_nodes,
+        'runs': [{'node': at[r[0]], 'thread': r[1], 't0': r[2], 't1': r[3], 'turn': r[4]} for r in out_runs if r[0] in at],
+        'resources': [{'name': site_name(r), 'kind': r[3], 'capacity': r[4]} for r in resources],
+        'holds': [{'resource': h[1], 'root': root(h[2]), 'request': h[3], 'grant': h[4], 'release': h[5], 'stack': stack_of(h[6])} for h in hold_rows],
+        'pauses': [{'thread': p[0], 'kind': 'gc', 't0': p[1], 't1': p[2], 'detail': p[3]} for p in sorted(pauses)],
+        'spans': [{'name': s[0], 'root': root(s[1]), 'parent': -1, 'node': at.get(s[2], -1), 't0': s[3], 't1': s[4], 'attrs': s[5]} for s in spans],
+        'samples': [{'thread': s[0], 't': s[1], 'us': s[2], 'stack': stack_of(s[3], s[4])} for s in out_samples],
+        'frames': frames, 'stacks': out_stacks,
+    }
+    for s in out['spans']:
+        if 'hold' in s['attrs']:
+            s['attrs'] = {**s['attrs'], 'hold': hold_at.get(s['attrs']['hold'], -1)}
+    path = os.path.join(OUT, f'proc-{os.getpid()}.json')
+    os.makedirs(OUT, exist_ok=True)
+    with open(path + '.tmp', 'w') as f:
+        json.dump(out, f, separators=(',', ':'))
+    os.replace(path + '.tmp', path)
