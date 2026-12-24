@@ -33,7 +33,9 @@ export type Graph = {
   waiter: Int32Array;
   /** The first promise of its own root that each node settled. */
   settles: Int32Array;
-  /** For each frame of the user's code: the frames of the user's code that call it, in any stack. */
+  /** One frame for each function: the first frame with the same name and file. Some recorders write a frame for each line that ran. */
+  fn: Int32Array;
+  /** For each function of the user's code (`fn`): the functions of the user's code that call it, in any stack. */
   callers: Map<Id, Set<Id>>;
   /** The span that names a node: `GET http://...`, a SQL text. */
   spanOf: Map<Id, Id>;
@@ -42,6 +44,8 @@ export type Graph = {
 };
 
 const cache = new WeakMap<Recording, Graph>();
+/** A function with no name of its own: a callback written in place, a lambda. */
+const NO_NAME = /^\(?anonymous\)?$|^$|^<.*>$/;
 const INF = Infinity;
 
 function csr(n: number, count: number, key: (i: number) => number): [Int32Array, Int32Array] {
@@ -62,14 +66,16 @@ export function graph(rec: Recording): Graph {
   const starts = (list: { thread: Id }[]) => { const at = new Int32Array(T + 1); for (const x of list) at[x.thread + 1]++; for (let i = 0; i < T; i++) at[i + 1] += at[i]; return at; };
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
   const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
-  for (const st of rec.stacks) { let last = -1; for (const f of st) if (rec.frames[f].kind === 'own') { if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
+  const fn = new Int32Array(rec.frames.length), named = new Map<string, Id>();
+  rec.frames.forEach((f, i) => { const k = `${f.kind}|${f.file}|${f.name}`; fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
+  for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
   const kids = new Map<Id, Id[]>();
   rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
   rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
   for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
-    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, callers, spanOf, kids, holdNode: new Int32Array(0),
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
@@ -114,13 +120,13 @@ export function spot(g: Graph, stack: Id): { frame: Id; text: string; /** The sa
   let i = s.length - 1;
   while (i >= 0 && rec.frames[s[i]].kind !== 'own') i--;
   if (i < 0) return undefined;
-  const out = (k: number) => { let j = k - 1; while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || s[j] === s[k])) j--; return j; };
+  const fn = g.fn, out = (k: number) => { let j = k - 1; while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || fn[s[j]] === fn[s[k]])) j--; return j; };
   // A function with no name that one function calls (a callback written in place) stands for that function.
-  for (let j = out(i); j >= 0 && /^\(?anonymous\)?$|^$/.test(rec.frames[s[i]].name) && g.callers.get(s[i])?.size === 1; j = out(i)) i = j;
+  for (let j = out(i); j >= 0 && NO_NAME.test(rec.frames[s[i]].name) && g.callers.get(fn[s[i]])?.size === 1; j = out(i)) i = j;
   const j = out(i);
-  if (j < 0 || (g.callers.get(s[i])?.size ?? 0) < 2) return { frame: s[i], text: frameText(rec, s[i]), key: frameKey(rec, s[i]) };
-  const c = rec.frames[s[j]];
-  return { frame: s[j], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
+  if (j < 0 || (g.callers.get(fn[s[i]])?.size ?? 0) < 2) return { frame: fn[s[i]], text: frameText(rec, fn[s[i]]), key: frameKey(rec, s[i]) };
+  const c = rec.frames[fn[s[j]]];
+  return { frame: fn[s[j]], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
 }
 /** Where in the user's code a node was made, in words. '' when no frame of the user's code is known. */
 export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n))?.text ?? '';
@@ -166,7 +172,8 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
   if (prev >= 0 && nd.kind !== 'io') return [t, t];
   let lo: number, hi: number;
   const h = g.nodeHold[n];
-  if (h >= 0 && !nd.io && g.holds[h].grant >= 0) lo = hi = g.holds[h].grant;
+  // A job that runs while it has the hold (a thread of a pool runs it) was ready at the grant. Else the wait for I/O ends as I/O does.
+  if (h >= 0 && g.holds[h].grant >= 0 && (!nd.io || g.holds[h].release < 0 || g.holds[h].release > t)) lo = hi = g.holds[h].grant;
   else if (nd.kind === 'reaction') { const s = nd.trigger >= 0 ? nodes[nd.trigger].settled : -1; lo = hi = s > nd.init ? s : nd.init; }
   else if (nd.kind === 'timer') {
     hi = nd.init + nd.delay; lo = hi;
@@ -268,7 +275,7 @@ function handovers(g: Graph) {
     if (p < 0 || nd.root < 0) continue;
     const pn = nodes[p], s = pn.settler;
     // A message from another process is never a hand-over: its cause is that process.
-    if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1 || pn.type === 'message') continue;
+    if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1 || pn.type === 'message' || g.nodeHold[n] >= 0 || g.nodeHold[p] >= 0) continue; // a recorded hold says it better
     const from = nodes[s].root, key = site(g.rec, stackOf(g, n) >= 0 ? stackOf(g, n) : pn.stack);
     if (from < 0 || from === nd.root || key < 0) continue;
     if (!groups.has(key)) groups.set(key, []);

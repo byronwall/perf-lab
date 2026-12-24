@@ -33,7 +33,7 @@ export type Finding = {
   exemplar: Id; at: [Us, Us];
   /** The change that `saving` replays. */
   change?: Change[];
-  /** Under 5% of every affected root and under 5 ms: noise, to fold away. */
+  /** Under 5 ms and under a tenth of every affected root: noise, to fold away. */
   minor: boolean;
 };
 
@@ -95,9 +95,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   /** Own code on the path of one root, by the user's function that samples show. Each entry is a function with all that it calls.
    *  From the top of the stacks, go down while one function has most of the time. Where the time splits, each part is an entry.
    *  A helper that several functions call gives way to its caller. */
-  const byFunction = (L: Ledger): { frame: Id; deep: Id; us: number }[] => {
+  const paths = new Map<string, string>();
+  const byFunction = (L: Ledger): { frame: Id; deep: Id; us: number; path: string }[] => {
     if (!samples.length) return [];
-    const frame = [-1], parent = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>();
+    const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>();
     for (const s of L.segs) {
       if (s.cause !== 'run' || s.via || s.thread < 0) continue;
       let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
@@ -108,9 +109,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         let v = 0;
         incl[0] += us;
         const st = rec.stacks[samples[lo].stack];
-        for (let k = 0; k < st.length; k++) if (rec.frames[st[k]].kind === 'own' && st.indexOf(st[k]) === k) all.set(st[k], (all.get(st[k]) ?? 0) + us);
-        for (const f of st) {
-          if (rec.frames[f].kind !== 'own' || frame[v] === f) continue;
+        seen.clear();
+        for (const x of st) if (rec.frames[x].kind === 'own' && !seen.has(g.fn[x])) { seen.add(g.fn[x]); all.set(g.fn[x], (all.get(g.fn[x]) ?? 0) + us); }
+        for (const x of st) {
+          const f = g.fn[x];
+          if (rec.frames[x].kind !== 'own' || frame[v] === f) continue;
           const k = `${v}|${f}`;
           let c = at.get(k);
           if (c === undefined) { c = frame.push(f) - 1; parent.push(v); incl.push(0); kids.push([]); kids[v].push(c); at.set(k, c); }
@@ -118,24 +121,32 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         }
       }
     }
-    const T = incl[0], out: { frame: Id; deep: Id; us: number }[] = [], scale = 1; // sampled time only: time with no sample is not shared out
+    const T = incl[0], out: { frame: Id; deep: Id; us: number; path: string }[] = [], scale = 1; // sampled time only: time with no sample is not shared out
     const walk = (v: number, head: number) => {
       const dom = kids[v].find(c => incl[c] >= 0.8 * incl[v]), sig = kids[v].filter(c => incl[c] >= 0.05 * T);
       if (dom !== undefined) return walk(dom, head);
       if (sig.length >= 2 && sig.reduce((a, c) => a + incl[c], 0) >= 0.6 * incl[v]) { for (const c of sig) walk(c, c); return; }
       let h = head >= 0 ? head : v;
       while (head < 0 && parent[h] > 0 && (g.callers.get(frame[h])?.size ?? 0) >= 2) h = parent[h];
-      if (h > 0 && !out.some(o => o.frame === frame[h])) out.push({ frame: frame[h], deep: frame[v], us: all.get(frame[h])! * scale }); // all of the function, from any caller
+      if (h <= 0 || out.some(o => o.frame === frame[h])) return;
+      const path: string[] = [];
+      for (let k = h; k > 0 && path.length < 3; k = parent[k]) path.unshift(rec.frames[frame[k]].name);
+      out.push({ frame: frame[h], deep: frame[v], us: all.get(frame[h])! * scale, path: path.join(' → ') }); // all of the function, from any caller
     };
     if (T > 0) walk(0, -1);
     return out.sort((a, b) => b.us - a.us);
   };
+  /** The run that began a wait, and the run that began that one: `Promise.all` starts each branch in one run, `asyncio.gather` in one run each. */
+  const began = (n: Id): Id[] => { const c = nodes[n].creator, r = runHolding(g, c, nodes[n].init), up = c >= 0 ? runHolding(g, nodes[c].creator, nodes[c].init) : -1; return [r, up].filter(x => x >= 0); };
   const where = (n: Id) => placeOf(g, n);
   const what = (n: Id) => (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nodes[n].io?.detail || where(n) || nodes[n].type;
 
+  // The command root of a server lasts as long as the server. When the recording has requests, clicks or jobs, they are the subject.
+  const pid = roots.map(r => { const x = r.first >= 0 ? firstRun(g, r.first) : -1; return x < 0 ? -1 : rec.threads[runs[x].thread].pid; }), busy = new Set(roots.flatMap((r, i) => r.kind === 'command' ? [] : [pid[i]]));
+  const server = (i: Id) => roots[i].kind === 'command' && busy.has(pid[i]);
   for (const L of ledgers) {
     const i = L.root, E = L.t1 - L.t0, name = roots[i].name;
-    if (L.open || E <= 0) continue;
+    if (L.open || E <= 0 || server(i)) continue;
     let longest: Seg | undefined;
     const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Set<Id>; seg: Seg }>();
     for (const s of L.segs) {
@@ -154,7 +165,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       else if (s.cause === 'unknown') hit('unknown', name, i, s);
       else if (s.cause === 'run' && s.root === i) { if (!longest || s.t1 - s.t0 > longest.t1 - longest.t0) longest = s; }
       else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) {
-        waits.push(s);
+        const w = waits[waits.length - 1];
+        if (w && w.node === s.node && w.t1 === s.t0) w.t1 = s.t1; else waits.push({ ...s }); // a wait and its late end are one wait
         const k = `${s.cause}|${fkey(s.node)}`, m = loops.get(k) ?? loops.set(k, { us: 0, nodes: new Set(), seg: s }).get(k)!;
         m.us += s.t1 - s.t0 - s.stall; m.nodes.add(s.node); // not the part that may be time in the queue of a busy loop if (s.t1 - s.t0 > m.seg.t1 - m.seg.t0) m.seg = s;
       }
@@ -167,7 +179,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const ownUs = L.cpuOnPath + (L.totals.self ?? 0);
     if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) {
       const fns = byFunction(L).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
-      for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, f.us); x.num.set(i, [f.frame, f.deep, ownUs]); }
+      for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, f.us); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f.path); }
       if (!fns.length) hit('own-code', name, i, longest, ownUs);
     }
 
@@ -188,9 +200,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
     // One branch of a fan-out that the others wait for: work off the path, made in the same run, that was done much sooner.
     for (const s of waits) {
-      const nd = nodes[s.node], run = runHolding(g, nd.creator, nd.init), d = s.t1 - s.t0;
-      if (run < 0 || d < 1000 || !L.off.length) continue;
-      const sibs = L.off.filter(o => o.slack >= 0 && o.t1 >= 0 && nodes[o.node].creator === nd.creator && runHolding(g, nd.creator, nodes[o.node].init) === run);
+      const nd = nodes[s.node], mine = began(s.node), d = s.t1 - s.t0;
+      if (!mine.length || d < 1000 || !L.off.length) continue;
+      const sibs = L.off.filter(o => o.slack >= 0 && o.t1 >= 0 && nodes[o.node].init <= nd.init + 0.1 * d && began(o.node).some(r => mine.includes(r)));
       const next = Math.max(0, ...sibs.map(o => o.t1 - o.t0));
       if (!sibs.length || taken.has(s.node) || d < 2 * next || d - next < Math.max(1000, 0.05 * E) || taken.has(s.node)) continue;
       const x = hit('slow-branch', `${name}|${fkey(s.node)}`, i, s, d - next);
@@ -212,7 +224,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const many = n > 1 ? `${plural(n, 'root')} waited ${ms(x.total)} in all.` : '';
     const f: Finding = {
       id: '', key: x.key, kind: x.kind, title: '', evidence: [], known: s.known, how: '', limits: '', next: '', roots: rootIds, exemplar: ex, at: [s.t0, s.t1],
-      minor: !list.some(([r, p]) => p.us >= 5000 || p.us >= 0.05 * elapsed(r)),
+      minor: !list.some(([r, p]) => p.us >= 5000 || p.us >= 0.1 * elapsed(r)),
       saving: { us: x.total, worst: top.us, verdict: 'bound', replayed: false, text: '' },
     };
     const ev = (text: string, more: Partial<Evidence> = {}) => { if (text) f.evidence.push({ text, ...more }); };
@@ -265,6 +277,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
+          const path = paths.get(`${ex}|${fr}`) ?? '';
+          ev(path.includes('→') ? `The calls go ${path}.` : '');
           ev(n > 1 ? `${plural(n, 'root')} spend ${ms(x.total)} there in all.` : '');
           f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
           f.change = [{ speed: { fn: fr }, k: 2 }];
@@ -329,7 +343,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         if (res && res.site < 0) f.change = [{ capacity: s.by.resource, n: 1e9 }];
         f.saving.text = `Up to ${ms(top.us)} on this root, with no wait for it.`;
         f.limits = res?.kind === 'threads' ? 'The CPU cores: more threads do not make more of them.' : 'How long each holder keeps it, and what the holders wait for.';
-        f.next = lock ? 'Keep the lock for less time, or guard less with it.' : pool ? 'Give the pool more room, or keep each item for less time.' : 'Raise UV_THREADPOOL_SIZE, or start fewer jobs at one time.';
+        f.next = lock ? 'Keep the lock for less time, or guard less with it.' : pool ? 'Give the pool more room, or keep each item for less time.' : res?.inferred ? 'Raise UV_THREADPOOL_SIZE, or start fewer jobs at one time.' : 'Give the pool more threads, or start fewer jobs at one time.';
         break;
       }
       case 'other-root': {
@@ -426,6 +440,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 800)) continue;
     const r = replay(f.change), o = r.of(f.exemplar);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
+    if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
     let us = 0;
     for (const i of f.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
     // A bound: the time lies between two replays. "Up to" names the better one.

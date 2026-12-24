@@ -87,20 +87,25 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
-  const busyFrom = new Float64Array(M);
+  const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
   for (let r = 0; r < M; r++) {
     const p = r > 0 && runs[r - 1].thread === runs[r].thread ? runs[r - 1] : undefined;
     // A GC pause between two runs is not idle time.
-    busyFrom[r] = p && (runs[r].t0 - p.t1 < 50 || pieces(g, p.thread, p.t1, runs[r].t0).reduce((a, x) => a + (x.kind ? 0 : x.t1 - x.t0), 0) < 50) ? busyFrom[r - 1] : runs[r].t0;
+    const gap = !p ? 0 : runs[r].t0 - p.t1 < 50 ? runs[r].t0 - p.t1 : pieces(g, p.thread, p.t1, runs[r].t0).reduce((a, x) => a + (x.kind ? 0 : x.t1 - x.t0), 0);
+    busyFrom[r] = p && gap < 50 ? busyFrom[r - 1] : runs[r].t0;
+    idleSum[r] = p ? idleSum[r - 1] + gap : 0;
   }
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
       const r = g.nr[j], run = runs[r], known = ready(g, n, r)[1];
-      // Was the thread idle at the time the run could first have run? Then it was not ready yet. If the thread was busy, the run was in its queue.
+      // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
+      // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
       let lo = g.trAt[run.thread], up = r;
-      while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t0 <= known) lo = k + 1; else up = k; }
-      const idle = busyFrom[r] > known && (lo === g.trAt[run.thread] || runs[lo - 1].t1 + 50 < known), hi = !idle ? known : busyFrom[r] === run.t0 ? run.t0 : Math.max(known, runs[r - 1].t1), late = hi - known; // as late as the recorded order allows
+      while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t1 <= known) lo = k + 1; else up = k; }
+      const idle = idleSum[r] - idleSum[lo] + Math.max(0, Math.min(runs[lo].t0, run.t0) - Math.max(known, lo > g.trAt[run.thread] ? runs[lo - 1].t1 : -Infinity));
+      const queued = known >= run.t0 || (idle < 1000 && idle <= 0.02 * (run.t0 - known));
+      const hi = queued ? known : busyFrom[r] === run.t0 ? run.t0 : Math.max(known, runs[r - 1].t1), late = hi - known; // as late as the recorded order allows
       P.dur[r] = run.t1 - run.t0;
       P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
       P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
@@ -300,7 +305,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     let out = shares.get(fn);
     if (out) return out;
     out = new Float64Array(runs.length);
-    const has = rec.stacks.map((s, i) => s.includes(fn) && !offCpu(rec, i));
+    const has = rec.stacks.map((s, i) => s.some(f => g.fn[f] === g.fn[fn]) && !offCpu(rec, i));
     let r = 0;
     for (const s of rec.samples) {
       if (!has[s.stack]) continue;
