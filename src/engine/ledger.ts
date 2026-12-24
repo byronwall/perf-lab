@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, pieces, holders, runBefore, runHolding, firstRun, type Graph, type Cause } from './graph.ts';
+import { graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -71,7 +71,19 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
   /** Adds [a, t] on a thread, split by what the thread did. `self` is the run that the node itself did, or -1 for time in the queue. */
   const onThread = (a: Us, node: Id, th: Id, self: Id) => {
-    const ps = pieces(g, th, a, t), root = nodes[node].root, nd = nodes[node], io = nd.kind === 'timer' || nd.kind === 'io';
+    const root = nodes[node].root, nd = nodes[node], io = nd.kind === 'timer' || nd.kind === 'io';
+    const i0 = runAfter(g, th, a), end = g.trAt[th + 1];
+    if (self < 0 && runAfter(g, th, t - 1) - i0 > 64) {
+      // A queue behind hundreds of runs. One segment for each would make the ledger of a loaded server too large to hold.
+      // So the wait is cut into 16 parts of equal length, and each part names the run at its middle.
+      const step = (t - a) / 16;
+      for (let k = 15; k >= 0; k--) {
+        const x = Math.round(a + k * step), r = Math.min(runAfter(g, th, x + step / 2), end - 1), who = runs[r].node, c = own(who);
+        put(x, root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, 'inferred');
+      }
+      return;
+    }
+    const ps = pieces(g, th, a, t);
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i], who = p.id >= 0 ? runs[p.id].node : -1, c = own(who);
       if (p.kind === 0 && self < 0) {

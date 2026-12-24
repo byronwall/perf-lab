@@ -152,7 +152,7 @@ export function runHolding(g: Graph, n: Id, t: Us): Id {
 export const firstRun = (g: Graph, n: Id): Id => g.nrAt[n] < g.nrAt[n + 1] ? g.nr[g.nrAt[n]] : -1;
 
 /** First run of the thread that ends after t (runs of a thread do not overlap, so they are sorted by end too). */
-function runAfter(g: Graph, th: Id, t: Us): number {
+export function runAfter(g: Graph, th: Id, t: Us): number {
   const runs = g.rec.runs;
   let lo = g.trAt[th], hi = g.trAt[th + 1];
   while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].t1 <= t) lo = m + 1; else hi = m; }
