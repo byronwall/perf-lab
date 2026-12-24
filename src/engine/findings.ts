@@ -586,7 +586,13 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
     let us = 0;
-    for (const i of on.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
+    // The sum over the requests counts each saved time once: a caller (a page load) saves what the request that it called saves,
+    // so it adds only what it saves above that.
+    const got = new Map<Id, Us>(), under = new Map<Id, Us>();
+    for (const i of on.roots) { const x = r.of(i); if (x.verdict !== 'invalid') got.set(i, Math.max(0, x.saves)); }
+    for (const [i, v] of got) { const p = roots[i].parent ?? -1; if (p >= 0 && got.has(p)) under.set(p, Math.max(under.get(p) ?? 0, v)); }
+    for (const [i, v] of got) us += Math.max(0, v - (under.get(i) ?? 0));
+    const more = us > 1.05 * f.cost.reduce((v, c) => v + c.us, 0);
     // A bound: the time lies between two replays. "Up to" names the better one.
     const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
     const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
@@ -598,6 +604,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     f.weight = Math.max(0, (tenth.has(f) ? 5 * f.saving.us : f.saving.us) - (about ? o.off : 0));
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(on.ex); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
+    // More than the time in the ledgers: a request that waited behind another late request also runs sooner.
+    if (more) f.limits = `${f.limits} Over all requests the fix can save more than the time lost here: a request that waited behind another late request also runs sooner.`.trim();
   }
   // With no replay, a time is the time in the ledgers: the most that a fix can save. Say so.
   for (const f of out) if (!f.saving.replayed && f.saving.us > 0 && /^[\d,.]+ ms/.test(f.saving.text)) { f.saving.text = `Up to ${f.saving.text}`; f.saving.verdict = 'bound'; }

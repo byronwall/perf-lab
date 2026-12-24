@@ -166,7 +166,10 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     let lo = g.trAt[run.thread], up = r;
     while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t1 <= known[r]) lo = k + 1; else up = k; }
     const idle = idleSum[r] - idleSum[lo] + Math.max(0, Math.min(runs[lo].t0, run.t0) - Math.max(known[r], lo > g.trAt[run.thread] ? runs[lo - 1].t1 : -Infinity));
-    waited[r] = +(known[r] >= run.t0 || inQueue(idle, run.t0 - known[r]));
+    // When the time that it was ready is exact (a timer that was due, a promise that was settled), a loop that was busy for 98% of
+    // the time since had it in the queue, however long that was: the short pauses are work of the loop that is not recorded.
+    const exact = !(nodes[n].kind === 'io' && g.ioHow[n] > 0) && !arrAt.has(r) && !ansAt.has(r);
+    waited[r] = +(known[r] >= run.t0 || inQueue(idle, run.t0 - known[r]) || (exact && idle <= 0.02 * (run.t0 - known[r])));
   }
   // A gap between two runs is idle time only if no later run of the thread was ready before the gap ended. Else the thread did work
   // that is not recorded, and the gap goes with the run before it. After idle time, a run that did not wait in the queue was ready
