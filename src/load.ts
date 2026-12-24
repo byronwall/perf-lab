@@ -41,11 +41,12 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
   // A wait for a message ends because of the code that sent it. The bytes tell which message it was. If two processes sent the
   // same bytes, nothing tells them apart, and the wait keeps its own reason.
+  for (const list of sent.values()) list.sort((a, b) => a.t - b.t);
   for (const m of got.sort((a, b) => a.t - b.t)) {
-    const list = sent.get(m.key)?.filter(s => s.pid !== m.pid) ?? [], from = list[0];
-    if (!from || from.t > m.t + 1000) continue;
+    const list = sent.get(m.key)?.filter(s => s.pid !== m.pid && s.t <= m.t + 1000) ?? [], from = list[0];
+    if (!from || list.some(s => s.pid !== from.pid)) continue;
     sent.get(m.key)!.splice(sent.get(m.key)!.indexOf(from), 1);
-    if (m.node < 0 || from.node < 0 || list.some(s => s.pid !== from.pid && s.t <= m.t)) continue;
+    if (m.node < 0 || from.node < 0) continue;
     const n = out.nodes[m.node], settled = Math.min(from.t, m.t);
     if (settled < n.init) continue;
     n.kind = 'reaction'; n.trigger = out.nodes.length;

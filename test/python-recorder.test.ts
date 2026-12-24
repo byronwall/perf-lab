@@ -212,7 +212,7 @@ test('a wait for a message ends at the process that sent it, unless two sent the
   const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-')), code = join(out, 'pool.py');
   writeFileSync(code, `import multiprocessing as mp, time
 def work(pipe, say):
-    pipe.recv(); time.sleep(.1); pipe.send(say)
+    time.sleep(pipe.recv()); pipe.send(say)
 if __name__ == '__main__':
     ctx = mp.get_context('spawn')
     def ask(says):
@@ -220,7 +220,7 @@ if __name__ == '__main__':
         ps = [ctx.Process(target=work, args=(b, say)) for (a, b), say in jobs]
         for q in ps: q.start()
         time.sleep(.3)
-        for n, ((a, b), say) in enumerate(jobs): a.send([n, says])
+        for n, ((a, b), say) in enumerate(jobs): a.send(.2 - .1 * n if len(says) > 1 else .1)
         for (a, b), say in jobs: a.recv()
         for q in ps: q.join()
     ask(['only one']); ask(['same', 'same'])
