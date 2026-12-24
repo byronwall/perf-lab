@@ -1,7 +1,7 @@
 /** Small shared parts. One floating layer for the whole page: a tip on a mark, or a card on a link. */
 import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { a, blamed, count, data, elapsed, fileOf, fnName, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
+import { a, beside, blamed, noun, count, data, elapsed, fileOf, fnName, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
 import { CAUSE_TEXT } from '../../src/engine/index.ts';
 import { colorOf, GROUP_OF, theme } from './look.ts';
 import { go } from './state.ts';
@@ -46,12 +46,14 @@ export function Num(p: { us: number; known?: keyof typeof MARK; why?: string; cl
 /* ---------- causes ---------- */
 export const Dot = (p: { c?: Cause; color?: string }) => <i class="dot" style={{ background: p.color ?? colorOf(p.c!) }} />;
 /** A bar of causes. `of` is the length of the whole bar when it is longer than the causes. */
-export function CauseBar(p: { totals: Totals; of?: number; h?: number; per?: string; onPick?: (c: Cause) => void; on?: Cause }) {
+export function CauseBar(p: { totals: Totals; of?: number; h?: number; per?: string; /** Own code that ran off its thread: drawn hollow. */ away?: number; onPick?: (c: Cause) => void; on?: Cause }) {
   const all = () => sum(p.totals), whole = () => p.of ?? all();
   const list = () => ordered(p.totals).filter(c => p.totals[c]! / whole() > 0.002);
+  const off = () => Math.min(p.away ?? 0, p.totals.run ?? 0) / whole() > 0.002 ? Math.min(p.away!, p.totals.run!) : 0;
   return <div class="cbar" style={{ height: `${p.h ?? 12}px` }}>
-    <For each={list()}>{c => <span style={{ width: `${p.totals[c]! / whole() * 100}%`, background: colorOf(c), opacity: p.on && p.on !== c ? 0.3 : 1 }} classList={{ hatch: GROUP_OF[c] === 'blocked' }}
-      onPointerMove={e => tip(e, () => <><b><Dot c={c} />{CAUSE_TEXT[c]}</b><div class="kv"><span>{ms(p.totals[c]!)}{p.per ?? ''}</span><span>{pct(p.totals[c]! / all())}</span></div></>, 210)} onPointerLeave={hideTip} />}</For>
+    <Show when={off()}><span class="offloop" style={{ width: `${off() / whole() * 100}%`, '--offloop': colorOf('run') }} onPointerMove={e => tip(e, () => <><b>Own code, off the thread <span class="right">{ms(off())}</span></b><div>It is time of this {noun(1)}, but other code can run.</div></>, 240)} onPointerLeave={hideTip} /></Show>
+    <For each={list()}>{c => <Show when={c !== 'run' || p.totals[c]! - off() > whole() * 0.002}><span style={{ width: `${(p.totals[c]! - (c === 'run' ? off() : 0)) / whole() * 100}%`, background: colorOf(c), opacity: p.on && p.on !== c ? 0.3 : 1 }} classList={{ hatch: GROUP_OF[c] === 'blocked' }}
+      onPointerMove={e => tip(e, () => <><b><Dot c={c} />{CAUSE_TEXT[c]}</b><div class="kv"><span>{ms(p.totals[c]!)}{p.per ?? ''}</span><span>{pct(p.totals[c]! / all())}</span></div></>, 210)} onPointerLeave={hideTip} /></Show>}</For>
   </div>;
 }
 /** Rows: cause, time, share. */
@@ -101,7 +103,7 @@ export function RootRow(p: { i: Id; max: number; value?: number; label?: string;
 }
 export function Place(p: { f: Id; bare?: boolean }) {
   const f = () => data.rec.frames[p.f];
-  return <Show when={f()}><button class="link code" {...card(() => <><div class="sub mono wrap">{f().file}:{f().line}</div><b class="mono">{fnName(p.f)}</b><Code f={p.f} around={3} /></>, 520)} onClick={e => { e.stopPropagation(); hideTip(); go({ s: `n:${p.f}` }); }}><Show when={!p.bare}>{fnName(p.f)} </Show><span class={p.bare ? '' : 'sub'}>{fileOf(f())}{f().line > 0 ? `:${f().line}` : ''}</span></button></Show>;
+  return <Show when={f()}><button class="link code" {...card(() => <><div class="sub mono wrap">{f().file}:{f().line}</div><b class="mono">{fnName(p.f)}</b><Code f={p.f} around={3} /></>, 520)} onClick={e => { e.stopPropagation(); hideTip(); go({ s: `n:${p.f}` }); }}><Show when={!p.bare}>{fnName(p.f)} </Show><span class={p.bare ? '' : 'sub'}>{p.bare ? `${fileOf(f())}${f().line > 0 ? `:${f().line}` : ''}` : beside(p.f)}</span></button></Show>;
 }
 /** The lines around a place, with the line marked. */
 export function Code(p: { f: Id; around?: number }) {

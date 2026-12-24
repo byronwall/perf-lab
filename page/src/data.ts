@@ -1,6 +1,6 @@
 /** The recording, its analysis and what is in scope. Everything here comes from the engine; this file only filters and adds up. */
 import { createMemo, createRoot, createSignal } from 'solid-js';
-import { analyze, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
+import { analyze, fnName as nameOf, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Frame, Id } from '../../src/recording.ts';
 import type { PageData } from './shape.ts';
 import type { Answer, Ask } from './worker.ts';
@@ -76,16 +76,18 @@ const RECORDER = /\/perf-lab\/record\//;
 export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) && !f.file.startsWith('async node:');
 /** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
-export const fileOf = (f: Frame) => f.file.split('/').pop() ?? '';
-/** What to call a function. One with no name is called by what it is given to. */
-export const fnName = (f: Id): string => { const n = data.names[f] ?? data.rec.frames[f]?.name ?? ''; return /(^|\.)[(<]anonymous[)>]$/.test(n) || !n && data.rec.frames[f] ? `code in ${fileOf(data.rec.frames[f]) || 'the runtime'}` : n; };
-export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : x.file && x.line > 0 ? `${fnName(f)} (${fileOf(x)}:${x.line})` : fnName(f); };
-let places: Map<string, string> | undefined;
+export const fileOf = (f: Frame) => (f.file.split('/').pop() ?? '').replace(/^\((.*)\)$/, '$1');
+/** The engine's name, so that the page and the command line say the same. A function with no name is called by its place. */
+export const fnName = (f: Id): string => nameOf(data.rec, f);
+const byPlace = (f: Id) => fnName(f).startsWith('the function at ');
+/** For a narrow place: the place is the part that must not be cut. */
+export const brief = (n: string) => n.replace('the function at ', '');
+/** What to write beside the name: the place, or, when the name is the place, what the function is given to. */
+export const beside = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : byPlace(f) ? data.names[f] ?? '' : x.line > 0 ? `${fileOf(x)}:${x.line}` : fileOf(x); };
+export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : x.file && x.line > 0 && !byPlace(f) ? `${fnName(f)} (${fileOf(x)}:${x.line})` : fnName(f); };
 /** The engine's words with each "(anonymous) (file:line)" named. */
 export function named(t: string): string {
-  if (!t.includes('anonymous')) return t;
-  if (!places) { places = new Map(); for (const i in data.names) { const x = data.rec.frames[i]; places.set(`${fileOf(x)}:${x.line}`, data.names[i]); } }
-  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : to ? `code at ${at}${to}` : all).replace(/(?:[\w$]+\.)?[(<]anonymous[)>] \(\(?([^\s()]+)\)?:(\d+)\)/g, 'code at $1:$2');
+  return !t.includes('anonymous') ? t : t.replace(/(^|[ (])\(?anonymous\)?((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, '$1the function at $3$2');
 }
 export const linesAt = (f: Frame, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
@@ -183,12 +185,12 @@ function next() {
   waiting = jobs.shift()!; worker.postMessage(waiting.ask);
 }
 /** rank: a higher one goes first. `only`: drops the waiting jobs of the same name, so that a slider does not make a queue. */
-export function replay(changes: Change[], o: { limits?: Id[]; after?: Id; rank?: number; only?: string } = {}): Promise<Answer> {
-  const key = JSON.stringify([changes, o.limits, o.after], (_, v) => v === Infinity ? 'inf' : v);
+export function replay(changes: Change[], o: { limits?: Id[]; after?: Id; code?: Id; rank?: number; only?: string } = {}): Promise<Answer> {
+  const key = JSON.stringify([changes, o.limits, o.after, o.code], (_, v) => v === Infinity ? 'inf' : v);
   const had = kept.get(key);
   if (had) { const j = jobs.find(j => (j as Job & { key?: string }).key === key); if (j) j.rank = Math.max(j.rank, o.rank ?? 0); return had; }
   if (o.only) { for (const j of jobs) if ((j as Job & { only?: string }).only === o.only) kept.delete((j as Job & { key?: string }).key!); jobs = jobs.filter(j => (j as Job & { only?: string }).only !== o.only); }
-  const p = new Promise<Answer>(done => jobs.push({ ask: { id: serial++, changes, limits: o.limits, after: o.after }, done, rank: o.rank ?? 0, key, only: o.only } as Job));
+  const p = new Promise<Answer>(done => jobs.push({ ask: { id: serial++, changes, limits: o.limits, after: o.after, code: o.code }, done, rank: o.rank ?? 0, key, only: o.only } as Job));
   if (kept.size > 80) kept.delete(kept.keys().next().value!);
   kept.set(key, p); next();
   return p;

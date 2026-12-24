@@ -3,13 +3,14 @@ import { analyze, ledger, CAUSE_TEXT, ms, type Analysis, type Change, type Cause
 import { unpack } from './bytes.ts';
 import { lost } from './lost.ts';
 
-export type Ask = { id: number; changes: Change[]; /** Roots to say the next limit of. */ limits?: number[]; /** The root whose changed ledger to send. */ after?: number };
+export type Ask = { id: number; changes: Change[]; /** Roots to say the next limit of. */ limits?: number[]; /** The root whose changed ledger to send. */ after?: number; /** The root whose code the change moves off its thread. */ code?: number };
+type After = { totals: Partial<Record<Cause, number>>; total: number; /** Own code that did not hold its thread. */ away: number };
 export type Answer = {
   id: number; invalid?: string;
   /** For each root. */
   now: Float64Array; low: Float64Array; verdict: Uint8Array; why: Uint8Array; whys: string[];
   limits: Record<number, { cause: Cause; text: string }>;
-  after?: { totals: Partial<Record<Cause, number>>; total: number };
+  after?: After; code?: After;
 };
 export const VERDICTS = ['replay', 'bound', 'invalid'] as const;
 
@@ -25,12 +26,17 @@ onmessage = async (e: MessageEvent<Uint8Array<ArrayBuffer> | Ask>) => {
   for (let i = 0; i < n; i++) {
     let o = r.of(i);
     if (o.verdict !== 'invalid' && lost(o)) o = { ...o, now: o.was, low: o.was, verdict: 'invalid', why: 'The replay loses this request: also with no change it does not give back its time.' };
-    let w = whys.indexOf(o.why); if (w < 0) w = whys.push(o.why) - 1;
+    const text = o.why.replace(/is \d+% off its/, 'is over 1% off its'); let w = whys.indexOf(text); if (w < 0) w = whys.push(text) - 1;
     out.now[i] = o.now; out.low[i] = o.low; out.verdict[i] = VERDICTS.indexOf(o.verdict); out.why[i] = w;
   }
   if (!r.invalid) {
     for (const i of q.limits ?? []) { const l = r.limit(i); if (l && l.now > 0) out.limits[i] = { cause: l.cause, text: words(a, l) }; }
-    if (q.after !== undefined && out.verdict[q.after] !== 2) { const L = ledger(r.recording(), q.after); out.after = { totals: L.totals, total: L.t1 - L.t0 }; }
+    const say = (i?: number): After | undefined => {
+      if (i === undefined || out.verdict[i] === 2) return undefined;
+      // The ledger gives code that was moved off its thread no thread.
+      const L = ledger(r.recording(), i); return { totals: L.totals, total: L.t1 - L.t0, away: L.segs.reduce((s, x) => s + (x.cause === 'run' && x.thread < 0 ? x.t1 - x.t0 : 0), 0) };
+    };
+    out.after = say(q.after); out.code = say(q.code);
   }
   postMessage(out, { transfer: [out.now.buffer, out.low.buffer, out.verdict.buffer, out.why.buffer] });
 };

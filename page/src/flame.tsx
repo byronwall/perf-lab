@@ -1,6 +1,6 @@
 /** Samples as a flame graph. One tree per set of weights; functions are joined over their lines. */
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { noun, a, data, fileOf, fnName, isOwn, ms, S } from './data.ts';
+import { beside, brief, noun, a, data, fileOf, fnName, isOwn, ms, S } from './data.ts';
 import { colorOf, inkOn, mix, P } from './look.ts';
 import { at, go } from './state.ts';
 import { hideTip, Seg, tip } from './ui.tsx';
@@ -86,13 +86,13 @@ export function Flame(p: { ws: Map<Id, Weight>; /** Width: all CPU, or only the 
   return <div class="flame">
     <Show when={root().all > 0} fallback={<p class="empty">No CPU samples here. {data.rec.samples.length ? 'Choose a wider range.' : 'The recording has none.'}</p>}>
       <svg width={p.width} height={depth() * ROW + 2} role="img" aria-label="Flame graph">
-        <For each={cells()}>{c => <g class="hit" opacity={c.up ? 0.55 : 1} onPointerMove={e => tip(e, () => <><b class="mono wrap">{fnName(c.n.f)}</b><div class="sub mono wrap">{fileOf(data.rec.frames[c.n.f])}{data.rec.frames[c.n.f].line > 0 ? `:${data.rec.frames[c.n.f].line}` : ''}</div>
+        <For each={cells()}>{c => <g class="hit" opacity={c.up ? 0.55 : 1} onPointerMove={e => tip(e, () => <><b class="mono wrap">{fnName(c.n.f)}</b><div class="sub mono wrap">{beside(c.n.f)}</div>
           <div class="kv"><span>CPU, with what it calls</span><span>{ms(c.n.all)}</span><span>On its own request's path</span><span>{ms(c.n.own)}</span><span>Made others wait</span><span>{ms(c.n.cost)}</span></div></>, 290)} onPointerLeave={hideTip} onClick={() => { hideTip(); go({ s: `n:${c.n.f}` }); }} onDblClick={() => { hideTip(); setZoom(c.up ? c.path.slice(0, -1) : c.path); }}>
           <rect x={c.x} y={(c.n.depth - 1) * ROW} width={Math.max(0.6, c.w - 0.8)} height={ROW - 1} fill={fill(c.n)} rx={c.w > 5 ? 2 : 0} stroke={on() === c.n.key ? P().accent : 'none'} stroke-width="2" />
-          <Show when={c.w > 34}><text x={c.x + 5} y={(c.n.depth - 1) * ROW + ROW / 2} class="on mono" dominant-baseline="middle" fill={inkOn(fill(c.n))}>{cut(fnName(c.n.f), c.w)}</text></Show></g>}</For>
+          <Show when={c.w > 34}><text x={c.x + 5} y={(c.n.depth - 1) * ROW + ROW / 2} class="on mono" dominant-baseline="middle" fill={inkOn(fill(c.n))}>{cut(fnName(c.n.f), c.w, brief(fnName(c.n.f)))}</text></Show></g>}</For>
       </svg></Show>
   </div>;
 }
-const cut = (t: string, w: number) => { const n = Math.floor((w - 9) / 6.7); return n < 3 ? '' : t.length <= n ? t : t.slice(0, n - 1) + '…'; };
+const cut = (t: string, w: number, less = t) => { const n = Math.floor((w - 9) / 6.7); if (t.length > n) t = less; return n < 3 ? '' : t.length <= n ? t : t.slice(0, n - 1) + '…'; };
 export function FlameKey() { return <div class="reqkey"><span><i class="dot" style={{ background: colorOf('queued') }} />Made another {noun(1)} wait</span><span><i class="dot" style={{ background: colorOf('run') }} />On the path of its own {noun(1)}</span><span><i class="dot" style={{ background: P().wait }} />Delayed nobody</span><span class="sub">Pale: library code. Double-click to zoom.</span></div>; }
 export const FlameFrames = () => <Seg of={[['own', 'Your code'], ['all', 'All frames']]} on={at('l') === 'all' ? 'all' : 'own'} pick={l => go({ l: l === 'all' ? l : undefined }, 'replace')} />;

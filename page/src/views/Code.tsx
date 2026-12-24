@@ -1,5 +1,5 @@
 import { createMemo, createRoot, createSignal, For, onCleanup, Show } from 'solid-js';
-import { count, data, fileOf, fnName, fnText, linesAt, isOwn, many, ms, noun, S, tidy } from '../data.ts';
+import { beside, brief, count, data, fnName, fnText, linesAt, isOwn, many, ms, noun, S, tidy } from '../data.ts';
 import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { events, extra, frameOf } from '../events.ts';
@@ -29,7 +29,7 @@ export default function Code() {
     <p class="lead"><Show when={all()} fallback="The recording has no CPU samples here."><Show when={worst()?.cost > 1000} fallback={worst()?.cost > 0 ? `No function made another ${noun(1)} wait for 1 ms or more.` : `No function made another ${noun(1)} wait.`}><span class="mono">{fnName(worst().f)}</span> ran for <b class="num">{ms(worst().all)}</b> and made others wait <b class="num">{ms(worst().cost)}</b>.</Show><Show when={idle()}>{i => <> Leave <span class="mono">{fnName(i().f)}</span> alone: <span class="num">{ms(i().all)}</span> of CPU, and nobody waited for it.</>}</Show></Show></p>
     <Head t="Your functions" n={list().length} sub="each with the library code it calls" />
     <div class="fns"><div class="kh"><span>Function</span><For each={COLS}>{([k, t, tipText]) => <button class="sort r" classList={{ on: sort() === k }} aria-pressed={sort() === k} onClick={() => setSort(k)} onPointerMove={e => tip(e, () => <>{tipText}</>, 250)} onPointerLeave={hideTip}>{t}</button>}</For></div>
-      <Some of={list()} most={18}>{f => <button class="row fn" classList={{ on: at('s') === `n:${f.f}` }} aria-pressed={at('s') === `n:${f.f}`} onClick={() => go({ s: `n:${f.f}` })} onDblClick={() => { const e = runsOf(f.f)[0]; if (e) go({ v: 'who', s: `b:${e.i}`, p: undefined }); }}><span class="name"><span class="mono cut">{fnName(f.f)}</span><span class="sub mono cut">{fileOf(data.rec.frames[f.f])}:{data.rec.frames[f.f].line}</span></span>
+      <Some of={list()} most={18}>{f => <button class="row fn" classList={{ on: at('s') === `n:${f.f}` }} aria-pressed={at('s') === `n:${f.f}`} onClick={() => go({ s: `n:${f.f}` })} onDblClick={() => { const e = runsOf(f.f)[0]; if (e) go({ v: 'who', s: `b:${e.i}`, p: undefined }); }}><span class="name"><span class="mono cut">{brief(fnName(f.f))}</span><span class="sub mono cut">{beside(f.f)}</span></span>
         <For each={COLS}>{([k]) => <span class="num r mtr">{ms(f[k])}<i style={{ width: `${f[k] / most()[k] * 100}%`, background: k === 'cost' ? colorOf('queued') : k === 'own' ? colorOf('run') : P().busy }} /></span>}</For></button>}</Some></div>
   </div><div class="cr" ref={W.ref}>
     <Head t="Flame graph" sub={mode() === 'all' ? 'width is all CPU; gray code delayed nobody' : 'width is only the CPU that somebody waited for'}><span class="grow" /><FlameFrames /><Seg of={[['all', 'All CPU'], ['delay', 'Only CPU that delayed someone']]} on={mode()} pick={m => go({ m: m === 'all' ? undefined : m }, 'replace')} /></Head>

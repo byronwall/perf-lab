@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } 
 import { a, blamed, count, data, elapsed, many, ms, noun, pct, placeOf, replay, S, slowest, stuck, sum, type Answer, type Totals } from './data.ts';
 import { CAUSE_TEXT, spot, stackOf, type Cause, type Deep, type Finding } from '../../src/engine/index.ts';
 import { finding as asText } from '../../src/text.ts';
-import { GROUP_OF } from './look.ts';
+import { colorOf, GROUP_OF } from './look.ts';
 import { at, go, view } from './state.ts';
 import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
 import { hidden, loose, model, moments, sampled, whole } from './request.ts';
@@ -52,26 +52,39 @@ const Nothing = () => <Show when={!S.scope().all} fallback={<><h3>No finding.</h
 const Command = (p: { text: string }) => <pre class="lines cmd">{p.text}</pre>;
 
 /* ---------- a finding ---------- */
+/** How much of the time lost was timed, how much follows from other events, and how much is a bound. */
+function Certain(p: { c: Finding['certain'] }) {
+  const parts = () => ([['measured', p.c.measured, 'measured'], ['inferred', p.c.inferred, 'inferred'], ['bound', p.c.bound, 'at most']] as const).filter(x => x[1] >= 0.5);
+  return <Show when={parts().length}><div class="sure"><For each={parts()}>{([k, us]) => <i class={k} style={{ 'flex-grow': us }} />}</For></div>
+    <div class="certain"><For each={parts()}>{([k, us, t]) => <span><i class={`sure1 ${k}`} /><b class="num">{ms(us)}</b> {t}</span>}</For></div></Show>;
+}
 export function FindingInfo(p: { f: Finding }) {
   const f = () => p.f, place = createMemo(() => placeIn(f())), ex = () => f().exemplar;
   /** Whose time a fix is shown on. A wait before the server read the request is the caller's. */
   const pays = () => { const up = ex() >= 0 && f().kind === 'arrival' ? data.rec.roots[ex()].parent ?? -1 : -1; return up >= 0 ? up : ex(); };
+  /** Of the requests whose code leaves the loop: the one that ran the most. The example waits; this one keeps its time. */
+  const mover = createMemo(() => { let best: Id | undefined, most = 0; for (const c of f().change ?? []) if ('away' in c && c.away.root !== undefined && c.away.root !== pays()) { const us = a.ledger(c.away.root).totals.run ?? 0; if (us > most) { most = us; best = c.away.root; } } return best; });
   const [r, setR] = createSignal<Answer>(), sure = () => f().saving.replayed && f().saving.verdict === 'replay', with_ = () => data.pairs.flatMap(q => { const o = q.a === f().id ? q.b : q.b === f().id ? q.a : '', x = data.findings.find(x => x.id === o); return x?.saving.replayed && f().saving.replayed && q.alone[0] > 0 && q.alone[1] > 0 ? [{ id: o, both: q.both, sum: q.alone[0] + q.alone[1] }] : []; });
-  createEffect(() => { const g = f(); setR(undefined); if (g.change && pays() >= 0) replay(g.change, { after: pays(), limits: [pays()], rank: 2 }).then(x => { if (f() === g) setR(x); }); });
+  createEffect(() => { const g = f(); setR(undefined); if (g.change && pays() >= 0) replay(g.change, { after: pays(), limits: [pays()], code: mover(), rank: 2 }).then(x => { if (f() === g) setR(x); }); });
+  const span2 = () => Math.max(elapsed(mover()!), r()?.code?.total ?? 0);
   const prompt = () => [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f()), '', ...(place() >= 0 ? [`Code: ${data.rec.frames[place()].file}:${data.rec.frames[place()].line}`, ''] : []),
     'To see where the time of the example went:', `  node src/cli.ts root ${data.dir} ${ex()}`, 'After the change, record again and compare the finding:', `  node src/cli.ts explain ${data.dir}`].join('\n');
   return <>
     <div class="kick"><Dot c={CAUSE_OF[f().kind]} />Finding {f().id}</div><h3>{f().title}</h3>
     <dl class="kv2">
-      <dt>Saving</dt><dd><Show when={f().saving.us > 0} fallback={f().saving.text}>{sure() ? '' : 'Up to '}<b class="num">{ms(f().saving.us)}</b> over {many(f().roots.length, noun(1))}{tenth(f()) ? ', for 10% off' : ''}. <span class="sub">{sure() ? 'From a replay.' : f().saving.replayed ? 'The replay gives only a bound.' : 'Not replayed: the time in the ledgers.'}</span></Show></dd>
+      <dt>Saving</dt><dd><Show when={f().saving.us > 0 && (f().saving.worst > 0 || !f().saving.replayed)} fallback={f().saving.text}>{sure() ? '' : 'Up to '}<b class="num">{ms(f().saving.us)}</b> over {many(f().roots.length, noun(1))}{tenth(f()) ? ', for 10% off' : ''}. <span class="sub">{sure() ? 'From a replay.' : f().saving.replayed ? 'The replay gives only a bound.' : 'Not replayed: the time in the ledgers.'}</span></Show></dd>
       <For each={with_()}>{w => <><dt>With {w.id}</dt><dd>{ms(w.both)} for both, over all {noun()}, not {ms(w.sum)}: {w.both < w.sum ? 'they save the same wait' : 'each alone only moves the wait'}.</dd></>}</For>
-      <dt>Known</dt><dd>{f().how}</dd>
+      <dt>Known</dt><dd>{f().how.replace(/ Of the [\d.,]+ \S+( in all)?: .*$/, '')}<Certain c={f().certain} /></dd>
       <Show when={f().limits}><dt>Limit</dt><dd>{f().limits}</dd></Show>
     </dl>
     <Show when={ex() >= 0 && f().change}>
       <Head t="If it is fixed" sub={<RootLink i={pays()} more={{ f: f().id }} />} />
       <div class="ba"><span>Now</span><CauseBar totals={a.ledger(pays()).totals} of={elapsed(pays())} h={16} /><span class="num">{ms(elapsed(pays()))}</span>
-        <span>Then</span><Show when={r()?.after} fallback={<span class="sub wait">{stuck() ? 'This browser does not run the replay.' : !r() ? 'Replaying…' : r()!.invalid ?? r()!.whys[r()!.why[pays()]]}</span>}>{z => <CauseBar totals={scale(z().totals, r()!.now[pays()])} of={elapsed(pays())} h={16} />}</Show><span class="num">{r()?.after ? ms(r()!.now[pays()]) : ''}</span></div>
+        <span>Then</span><Show when={r()?.after} fallback={<span class="sub wait">{stuck() ? 'This browser does not run the replay.' : !r() ? 'Replaying…' : `No prediction. ${r()!.invalid ?? r()!.whys[r()!.why[pays()]]}`}</span>}>{z => <CauseBar totals={scale(z().totals, r()!.now[pays()])} away={z().away} of={elapsed(pays())} h={16} />}</Show><span class="num">{r()?.after ? ms(r()!.now[pays()]) : ''}</span></div>
+      <Show when={mover() !== undefined}><Head t="The code that moves" sub={<RootLink i={mover()!} more={{ f: f().id }} />} />
+        <div class="ba"><span>Now</span><CauseBar totals={a.ledger(mover()!).totals} of={span2()} h={16} /><span class="num">{ms(elapsed(mover()!))}</span>
+          <span>Then</span><Show when={r()?.code} fallback={<span class="sub wait">{!r() ? stuck() ? '' : 'Replaying…' : 'No prediction for this one.'}</span>}>{z => <CauseBar totals={z().totals} away={z().away} of={span2()} h={16} />}</Show><span class="num">{r()?.code ? ms(r()!.code!.total) : ''}</span></div>
+        <p class="sub offkey"><i class="offloop" style={{ '--offloop': colorOf('run') }} />Its own code, off the thread: other code can run.</p></Show>
     </Show>
     <div class="acts"><Show when={ex() >= 0}><button class="btn primary" onClick={() => openFinding(f())}>Open the example</button></Show><Show when={f().change}><button class="btn" onClick={() => go({ v: 'whatif', w: `${f().id}:${first(f())}`, s: undefined })}>Try in What if</button></Show><Copy label="Copy for an agent" text={prompt} /></div>
     <Head t="Evidence" />

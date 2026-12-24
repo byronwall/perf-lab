@@ -2,7 +2,7 @@
 import { blind, darkFrom } from './overview.tsx';
 import { CAUSE_TEXT, ready, stackOf, steps as lines, type Cause, type Deep, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, callName, addTotals, blamed, data, fileOf, fnName, isOwn, placeOf, type Totals } from './data.ts';
+import { a, beside, callName, addTotals, blamed, data, fnName, isOwn, placeOf, type Totals } from './data.ts';
 import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
@@ -139,7 +139,7 @@ function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, dee
   const under = (f: Fn, up: Fn) => f.key.startsWith(up.key);
 
   // Rows for the functions, before the path is laid on them.
-  const mk = (f: Fn): Row => f.row ??= { key: f.key || 'root', depth: 0, kind: f === top ? 'root' : 'fn', label: f.name, sub: f.place >= 0 ? `${fileOf(rec.frames[f.place])}:${rec.frames[f.place].line}` : '', place: f.place, open: [], runs: [], late: [], path: [], onUs: 0, t0: Infinity, t1: -Infinity, times: 1, slack: 0, node: -1 };
+  const mk = (f: Fn): Row => f.row ??= { key: f.key || 'root', depth: 0, kind: f === top ? 'root' : 'fn', label: f.name, sub: f.place >= 0 ? beside(f.place) : '', place: f.place, open: [], runs: [], late: [], path: [], onUs: 0, t0: Infinity, t1: -Infinity, times: 1, slack: 0, node: -1 };
   const segFn = (s: Seg): Row => {
     const mine = s.node >= 0 && rec.nodes[s.node].root === i;
     if (mine && waitRow.has(s.node) && (GROUP_OF[s.cause] !== 'work')) return waitRow.get(s.node)!;

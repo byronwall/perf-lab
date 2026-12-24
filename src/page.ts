@@ -1,6 +1,6 @@
 /** Writes the recording as one HTML file: the built page, the recording, its findings and the source lines that they point to. */
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { basename, isAbsolute, join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { analyze, site, spot, stackOf, type Analysis, type Change, type Finding } from './engine/index.ts';
 import { compare } from './compare.ts';
@@ -84,8 +84,8 @@ function order(a: Analysis): PageData['order'] {
 /** Writes `page.html` into the folder of a recording and returns its path. `before`: a folder to compare it with; the page then holds both. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir)), before?: string): string {
   if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
-  const b = before === undefined ? undefined : analyze(load(before)), all = b && compare(b, a), word = (f: Finding, m: Record<number, string>, x: Analysis) => { const c = f.change?.[0], fn = c && 'speed' in c ? c.speed.fn : c && 'away' in c ? (c as { away: { fn?: number } }).away.fn : undefined, at = fn === undefined ? undefined : x.rec.frames[fn], n = fn === undefined ? undefined : m[fn] ?? (at?.file ? `code at ${basename(at.file)}:${at.line}` : undefined); return n ? f.title.replace(/\(anonymous\)(?! \()/, n) : f.title; }, was = b ? names(b) : {}, is = b ? names(a) : {}, slim = (f: Finding, m: Record<number, string>, x: Analysis): Finding => ({ ...f, title: word(f, m, x), change: undefined, evidence: [], roots: [], cost: [{ root: -1, us: f.cost.reduce((s, c) => s + c.us, 0) }] });
-  const both: PageData['compare'] = all && { result: { ...all, gone: all.gone.map(f => slim(f, was, b!)), fresh: all.fresh.map(f => slim(f, is, a)), still: all.still.map(([x, y]) => [slim(x, was, b!), slim(y, is, a)]) }, before: about(b!, before!), after: about(a, dir) };
+  const b = before === undefined ? undefined : analyze(load(before)), all = b && compare(b, a), slim = (f: Finding): Finding => ({ ...f, change: undefined, evidence: [], roots: [], cost: [{ root: -1, us: f.cost.reduce((s, c) => s + c.us, 0) }] });
+  const both: PageData['compare'] = all && { result: { ...all, gone: all.gone.map(f => slim(f)), fresh: all.fresh.map(f => slim(f)), still: all.still.map(([x, y]) => [slim(x), slim(y)]) }, before: about(b!, before!), after: about(a, dir) };
   const out = join(dir, 'page.html'), page = readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => payload(a, dir, both));
   writeFileSync(out, b ? page.replace('<script id="recording"', () => `<script id="before" type="text/plain">${payload(b, before!, both)}</script>\n<script id="recording"`) : page);
   return out;

@@ -1,7 +1,7 @@
 /** The pinned overview: lanes on one time axis. Each request at its start and elapsed time, how many waited, and what each thread did.
  *  The five events that made others wait the longest go through every lane, with the function that ran. */
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { a, count, data, elapsed, main, ms, noun, once, pct, S, threadName } from './data.ts';
+import { brief, a, count, data, elapsed, main, ms, noun, once, pct, S, threadName } from './data.ts';
 import { bareName, eventOf, lit, runs, whoRan, type Event } from './events.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, P } from './look.ts';
 import { at, go, range, view } from './state.ts';
@@ -32,7 +32,7 @@ export const darkFrom = (i: Id): number | undefined => { const g = lost(), r = d
 const bins = (q: Steps) => { const mean = new Float32Array(N), w = width(); for (let i = 0; i + 1 < q.t.length; i++) if (q.n[i]) cover(mean, q.t[i], q.t[i + 1], w, q.n[i]); return mean; };
 const waiting = (ids?: Set<Id>) => { const of = (g: string) => queue(s => GROUP_OF[s.cause] === g, ids), b = of('blocked'), h = of('held'); return { blocked: bins(b), held: bins(h), b, h }; };
 const all = once(() => waiting());
-const depth = (q: Steps, t: number) => { let lo = 0, hi = q.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t) lo = m + 1; else hi = m; } return lo ? q.n[lo - 1] : 0; };
+const depth = (q: Steps, t: number) => { let lo = 0, hi = q.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t) lo = m + 1; else hi = m; } return lo ? q.up[lo - 1] : 0; };
 
 export function Overview() {
   const { rec } = data, end = rec.meta.end || 1, threads = rec.threads.map((t, i) => ({ t, i })).filter(x => busy()[x.i].total > 0).sort((x, y) => busy()[y.i].total - busy()[x.i].total).slice(0, 3);
@@ -51,7 +51,7 @@ export function Overview() {
   /** Where each name goes: over its event, pushed right or left so that no two touch. */
   let names: { e: Event; x: number; w: number; t: string }[] = [];
   const place = (c: CanvasRenderingContext2D) => {
-    names = [...top].sort((p, q) => p.t0 - q.t0).map(e => { const n = bareName(e), t = `${n.length > 26 ? n.slice(0, 25) + '…' : n} ${ms(e.t1 - e.t0)}`; return { e, t, w: c.measureText(t).width + 8, x: x(e.t0) - 4 }; });
+    names = [...top].sort((p, q) => p.t0 - q.t0).map(e => { const n = brief(bareName(e)), t = `${n.length > 26 ? n.slice(0, 25) + '…' : n} ${ms(e.t1 - e.t0)}`; return { e, t, w: c.measureText(t).width + 8, x: x(e.t0) - 4 }; });
     for (let i = 1; i < names.length; i++) names[i].x = Math.max(names[i].x, names[i - 1].x + names[i - 1].w + 8);
     for (let i = names.length - 1, edge = W - 4; i >= 0; i--) { names[i].x = Math.min(names[i].x, edge - names[i].w); edge = names[i].x - 8; }
   };
@@ -120,7 +120,7 @@ export function Overview() {
     if (h.root >= 0) tip(e, () => <RootCard i={h.root} />, 340);
     else if (h.e) { const v = h.e; tip(e, () => <EventTip e={v} />, 320); }
     else if (h.th !== undefined) { const g = lost(), i = h.th; tip(e, () => <><b>Thread {threadName(i)}</b><div>{g?.threads.includes(i) && t > g.t ? 'Not recorded here: the log of the recorder was full.' : `${pct(busy()[i].total)} busy over the recording.`}</div></>); }
-    else if (py >= Q) { const q = all(); tip(e, () => <><b>At {ms(t)}</b><div class="kv"><span>Ready, behind other work</span><span>{count(depth(q.b, t))}</span><span>For a lock, a pool or a shared call</span><span>{count(depth(q.h, t))}</span></div></>, 280); }
+    else if (py >= Q) { const q = all(); tip(e, () => <><b>At {ms(t)}</b><div class="kv"><span>Ready, behind other work</span><span>{q.b.n.length && depth(q.b, t) ? 'up to ' : ''}{count(depth(q.b, t))}</span><span>For a lock, a pool or a shared call</span><span>{count(depth(q.h, t))}</span></div></>, 280); }
     else hideTip();
   };
   const up = (e: PointerEvent) => {

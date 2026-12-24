@@ -6,7 +6,7 @@ import { Canvas, hideTip, Head, openRoot, RootRow, Some, ticks, tip } from '../u
 import { Flame, FlameFrames, FlameKey, weigh } from '../flame.tsx';
 import { bareName, byRequest, runs, whoRan } from '../events.ts';
 import { useWidth } from './Code.tsx';
-import { lane, type Bar } from '../request.ts';
+import { lane, loose, type Bar } from '../request.ts';
 import type { Id } from '../../../src/recording.ts';
 
 export const usedThreads = () => data.rec.threads.map((_, i) => i).filter(i => a.graph.trAt[i] < a.graph.trAt[i + 1]);
@@ -14,15 +14,26 @@ export const usedThreads = () => data.rec.threads.map((_, i) => i).filter(i => a
 const hues = once(() => { const us = new Map<string, number>(); for (const r of data.rec.runs) { const i = data.rec.nodes[r.node].root; if (i >= 0) us.set(data.rec.roots[i].name, (us.get(data.rec.roots[i].name) ?? 0) + r.t1 - r.t0); } return [...us].sort((x, y) => y[1] - x[1]).slice(0, 5).map(x => x[0]); });
 export const kindColor = (root: Id) => { const p = P(); if (root < 0) return p.wait; const k = hues().indexOf(data.rec.roots[root].name); return k < 0 ? p.other : p.kinds[k]; };
 
-/** How many roots were ready and could not run, over time: steps of [time, count] for each thread, or for one resource. */
-export type Steps = { t: Float64Array; n: Int32Array; max: number };
+/** How many roots were ready and could not run, over time, for each thread or for one resource. `n`: the mean count. `up`: the most that
+ *  it can be. They differ where the ledger adds up many short waits: their time is spread evenly over the span in which they lay. */
+export type Steps = { t: Float64Array; n: Float64Array; up: Int32Array; max: number };
 export function queue(is: (s: ReturnType<typeof a.ledger>['segs'][number]) => boolean, ids?: Iterable<Id>): Steps {
-  const ev: [number, number][] = [];
-  for (const L of ids ? Array.from(ids, i => a.ledger(i)) : a.ledgers()) { let t0 = -1, t1 = -1; for (const s of L.segs) { if (!is(s)) continue; if (t1 >= 0 && s.t0 - t1 <= 20) t1 = s.t1; else { if (t1 > t0) ev.push([t0, 1], [t1, -1]); t0 = s.t0; t1 = s.t1; } } if (t1 > t0) ev.push([t0, 1], [t1, -1]); }
-  ev.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-  const t = new Float64Array(ev.length), n = new Int32Array(ev.length); let c = 0, max = 0;
-  ev.forEach((e, i) => { t[i] = e[0]; n[i] = c += e[1]; max = Math.max(max, c); });
-  return { t, n, max };
+  const ev: [number, number, number][] = [], put = (x: number, y: number, w: number, k: number) => { if (y > x) ev.push([x, w, k], [y, -w, -k]); };
+  for (const L of ids ? Array.from(ids, i => a.ledger(i)) : a.ledgers()) {
+    // One root counts once at a time: its waits joined, in `wide`. Those of a span weigh as much as they last.
+    const wide: (readonly [number, number])[] = []; let t0 = -1, t1 = -1, w: readonly [number, number] | undefined, us = 0;
+    for (const s of L.segs) {
+      if (!is(s)) continue;
+      if (loose(s)) { wide.push(s.span!); if (w && w[0] === s.span![0] && w[1] === s.span![1]) us += s.t1 - s.t0; else { if (w) put(w[0], w[1], Math.min(1, us / (w[1] - w[0])), 0); w = s.span; us = s.t1 - s.t0; } }
+      else if (t1 >= 0 && s.t0 - t1 <= 20) t1 = s.t1; else { if (t1 > t0) { put(t0, t1, 1, 0); wide.push([t0, t1]); } t0 = s.t0; t1 = s.t1; }
+    }
+    if (w) put(w[0], w[1], Math.min(1, us / (w[1] - w[0])), 0); if (t1 > t0) { put(t0, t1, 1, 0); wide.push([t0, t1]); }
+    let a0 = -1, a1 = -1; for (const [x, y] of wide.sort((p, q) => p[0] - q[0])) if (x <= a1) a1 = Math.max(a1, y); else { put(a0, a1, 0, 1); a0 = x; a1 = y; } put(a0, a1, 0, 1);
+  }
+  ev.sort((x, y) => x[0] - y[0] || x[2] - y[2]);
+  const t = new Float64Array(ev.length), n = new Float64Array(ev.length), up = new Int32Array(ev.length); let c = 0, k = 0, max = 0;
+  ev.forEach((e, i) => { t[i] = e[0]; c += e[1]; up[i] = k += e[2]; n[i] = Math.max(0, Math.min(k, c)); max = Math.max(max, k); });
+  return { t, n, up, max };
 }
 const queues = once(() => data.rec.threads.map((_, th) => queue(s => (s.cause === 'queued' || s.cause === 'self') && s.thread === th)));
 export const loopQueue = (th: Id) => queues()[th];
@@ -30,7 +41,7 @@ export const loopQueue = (th: Id) => queues()[th];
 export function drawSteps(c: CanvasRenderingContext2D, q: Steps, t0: number, t1: number, x: number, y: number, w: number, h: number, color: string) {
   const px = Math.max(1, Math.round(w)), mean = new Float64Array(px), top = new Float64Array(px), k = (t1 - t0) / px; let lo = 0, hi = q.t.length;
   while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t0) lo = m + 1; else hi = m; }
-  for (let i = Math.max(0, lo - 1); i < q.t.length && q.t[i] < t1; i++) { if (!q.n[i]) continue; const p = Math.max(t0, q.t[i]), e = Math.min(t1, i + 1 < q.t.length ? q.t[i + 1] : t1); for (let b = Math.floor((p - t0) / k); b < px && t0 + b * k < e; b++) { mean[b] += q.n[i] * (Math.min(e, t0 + (b + 1) * k) - Math.max(p, t0 + b * k)) / k; top[b] = Math.max(top[b], q.n[i]); } }
+  for (let i = Math.max(0, lo - 1); i < q.t.length && q.t[i] < t1; i++) { if (!q.up[i]) continue; const p = Math.max(t0, q.t[i]), e = Math.min(t1, i + 1 < q.t.length ? q.t[i + 1] : t1); for (let b = Math.floor((p - t0) / k); b < px && t0 + b * k < e; b++) { mean[b] += q.n[i] * (Math.min(e, t0 + (b + 1) * k) - Math.max(p, t0 + b * k)) / k; top[b] = Math.max(top[b], q.up[i]); } }
   const s = (h - 2) / Math.max(1, q.max); c.fillStyle = color;
   c.globalAlpha = 0.18; for (let b = 0; b < px; b++) if (top[b]) c.fillRect(x + b, y + h - top[b] * s, 1, top[b] * s);
   c.globalAlpha = 0.85; for (let b = 0; b < px; b++) if (mean[b]) c.fillRect(x + b, y + h - mean[b] * s, 1, mean[b] * s);
@@ -69,7 +80,7 @@ export default function Threads() {
     el.style.cursor = h?.b && h.b.root >= 0 ? 'pointer' : 'crosshair';
     if (!h) return hideTip();
     if (h.b) { const b = h.b; tip(e, () => <><b>{b.root < 0 ? `Code of no ${noun(1)}` : `${data.rec.roots[b.root].name} #${b.root}`} <span class="right">{ms(b.us)}</span></b><div class="sub">at {ms(b.t0)}{b.root >= 0 ? `. The whole ${noun(1)} took ${ms(elapsed(b.root))}. Double-click opens it.` : ''}</div></>, 300); }
-    else if (h.low) { const q = loopQueue(list[h.k]), t = T(px); let lo = 0, hi = q.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t) lo = m + 1; else hi = m; } tip(e, () => <><b>{many(lo ? q.n[lo - 1] : 0, noun(1))} waited</b><div class="sub">at {ms(t)}: ready, but the thread ran something else.</div></>, 240); } else hideTip();
+    else if (h.low) { const q = loopQueue(list[h.k]), t = T(px); let lo = 0, hi = q.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t) lo = m + 1; else hi = m; } const n = lo ? q.n[lo - 1] : 0, up = lo ? q.up[lo - 1] : 0; tip(e, () => <><b>{up - n < 0.05 ? '' : 'Up to '}{many(up, noun(1))} waited</b><Show when={up - n >= 0.05}><div>Short waits, spread evenly: {n.toFixed(1)} at a time on average.</div></Show><div class="sub">at {ms(t)}: ready, but the thread ran something else.</div></>, 240); } else hideTip();
   };
   /** The outline of the bar under the pointer. */
   const [over, setOver] = createSignal<{ x: number; y: number; w: number }>();
@@ -94,10 +105,10 @@ export default function Threads() {
 /** The inspector for the range on screen. */
 export function RangeInfo() {
   const win = createMemo(() => pair('q') ?? pair('z') ?? S.scope().range ?? [0, data.rec.meta.end] as [number, number]);
-  const facts = createMemo(() => usedThreads().map(th => { const [t0, t1] = win(), by = new Map<string, number>(); let us = 0; for (const b of lane(th, t0, t1, 0)) { us += b.us; const k = b.root < 0 ? `Code of no ${noun(1)}` : data.rec.roots[b.root].name; by.set(k, (by.get(k) ?? 0) + b.us); } const q = loopQueue(th); let wait = 0, top = 0; for (let i = 0; i < q.t.length; i++) { const x = Math.max(t0, q.t[i]), y = Math.min(t1, q.t[i + 1] ?? q.t[i]); if (y > x) { wait += (y - x) * q.n[i]; top = Math.max(top, q.n[i]); } } return { th, us, share: us / (t1 - t0 || 1), by: [...by].sort((x, y) => y[1] - x[1]), wait, top }; }));
+  const facts = createMemo(() => usedThreads().map(th => { const [t0, t1] = win(), by = new Map<string, number>(); let us = 0; for (const b of lane(th, t0, t1, 0)) { us += b.us; const k = b.root < 0 ? `Code of no ${noun(1)}` : data.rec.roots[b.root].name; by.set(k, (by.get(k) ?? 0) + b.us); } const q = loopQueue(th); let wait = 0, top = 0; for (let i = 0; i < q.t.length; i++) { const x = Math.max(t0, q.t[i]), y = Math.min(t1, q.t[i + 1] ?? q.t[i]); if (y > x) { wait += (y - x) * q.n[i]; top = Math.max(top, q.up[i]); } } return { th, us, share: us / (t1 - t0 || 1), by: [...by].sort((x, y) => y[1] - x[1]), wait, top }; }));
   const inside = createMemo(() => slowest(S.scope().ids.filter(i => { const r = data.rec.roots[i]; return r.t0 <= win()[1] && (r.t1 < 0 ? data.rec.meta.end : r.t1) >= win()[0]; }))), worst = () => facts().reduce((x, y) => y.wait > x.wait ? y : x, facts()[0]);
   /** Only those that waited for that thread, in that time. */
-  const waited = createMemo(() => { const [t0, t1] = win(), th = worst()?.th; let n = 0; for (const L of a.ledgers()) if (L.t1 > t0 && L.t0 < t1 && L.segs.some(s => s.thread === th && (s.cause === 'queued' || s.cause === 'self') && s.t1 > t0 && s.t0 < t1)) n++; return n; });
+  const waited = createMemo(() => { const [t0, t1] = win(), th = worst()?.th; let n = 0; for (const L of a.ledgers()) if (L.t1 > t0 && L.t0 < t1 && L.segs.some(s => s.thread === th && (s.cause === 'queued' || s.cause === 'self') && (s.span?.[1] ?? s.t1) > t0 && (s.span?.[0] ?? s.t0) < t1)) n++; return n; });
   return <><div class="kick">{pair('q') ? 'Selected range' : 'On screen'}, {ms(win()[0])} to {ms(win()[1])}</div>
     <h3><Show when={worst()?.wait} fallback={`No ${noun(1)} had to wait for a thread.`}>{many(waited(), noun(1))} waited {ms(worst()!.wait)} in all for thread {threadName(worst()!.th)}.</Show></h3>
     <For each={facts()}>{f => <><Head t={`Thread ${threadName(f.th)}`} sub={`${pct(f.share)} busy, up to ${count(f.top)} waiting`} /><Some of={f.by} most={5}>{([k, us]) => <div class="line"><i class="dot" style={{ background: hues().includes(k) ? P().kinds[hues().indexOf(k)] : k.startsWith('Code of') ? P().busy : P().other }} /><span class="cut">{k}</span><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></>}</For>

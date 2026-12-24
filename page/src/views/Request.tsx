@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, count, culprit, data, elapsed, fileOf, fnName, fnText, many, ms, noun, once, ordered, pct, S, threadName } from '../data.ts';
+import { a, beside, count, culprit, data, elapsed, fnName, fnText, many, ms, noun, once, ordered, pct, S, threadName } from '../data.ts';
 import { CAUSE_TEXT, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, quietly, range } from '../state.ts';
@@ -185,7 +185,7 @@ function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: numbe
   return <section class="story" ref={el}><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>In</span><span>Step</span></div>
     <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onPointerMove={e => mixed(b) && tip(e, () => <><b>In this time <span class="right">{ms(b.t1 - b.t0)}</span></b><Parts totals={b.totals} /></>, 260)} onPointerLeave={() => mixed(b) && hideTip()} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
       <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><Show when={mixed(b)} fallback={<i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} />}><For each={ordered(b.totals)}>{c => <i style={{ width: `${b.totals[c]! / max() * 100}%`, background: colorOf(c), 'border-radius': 0 }} />}</For></Show></span>
-      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
+      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{beside(row.place)}</span></Show></span></button>; }}</For></section>;
 }
 
 function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; t0: number; pick: (a: number, b: number) => void }) {
@@ -213,7 +213,8 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
       <For each={childBlocks()}>{b => <Show when={p.clip(b.t0, b.t1)}>{c => <><rect x={c().x} width={Math.max(0.75, c().w - (c().w > 4 ? 1 : 0))} y={mid() - 8} height={16} fill={colorOf(b.cause)} opacity={off() ? 0.8 : 0.32} rx={c().w > 5 ? 2 : 0} /></>}</Show>}</For>
       <For each={w().late}>{o => <Show when={p.clip(o.t0, o.t1)}>{c => <><rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().blocked} fill-opacity=".45" /><Show when={o.est}><Hatched x={c().x} w={c().w} y={mid() - 5} h={10} /></Show></>}</Show>}</For>
       <Index each={w().runs}>{o => <Show when={p.clip(o()[0], o()[1])}>{c => w().kind === 'span' ? <rect x={c().x} width={Math.max(2, c().w)} y={mid() - 5} height={10} fill="none" stroke={P().work} rx="2" /> : <rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().busy} />}</Show>}</Index>
-      <Index each={w().path}>{o => <Show when={(o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <><rect x={c().x} width={c().w} y={mid() - thin()} height={thin() * 2} fill={colorOf(o().cause)} rx={c().w > 5 ? 2 : 0} /><Show when={o().est}><Hatched x={c().x} w={c().w} y={mid() - thin()} h={thin() * 2} /></Show></>; }}</Show>}</Index>
+      <Index each={w().path}>{o => <Show when={(o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <><rect x={c().x} width={c().w} y={mid() - thin()} height={thin() * 2} fill={colorOf(o().cause)} rx={c().w > 5 ? 2 : 0} /></>; }}</Show>}</Index>
+      <Index each={w().path}>{o => <Show when={o().est && (o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <Hatched x={c().x} w={c().w} y={mid() - thin()} h={thin() * 2} />; }}</Show>}</Index>
     </g>
   </g>;
 }
