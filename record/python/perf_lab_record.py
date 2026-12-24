@@ -1139,7 +1139,7 @@ def hook_asyncio(asyncio):
                 if isinstance(loop, Loop):
                     return orig(self, coro, **k)
                 gap(f'{type(loop).__module__} runs the event loop: its callbacks, timers, sockets and waits are not seen. '
-                    'Only requests, library calls, executors, threads and samples are.')
+                    'Only requests, library calls, executors, threads and samples are. Record with the asyncio loop to see the rest (uvicorn: --loop asyncio).')
                 return in_loop(state(), lambda: orig(self, coro, **k), (), f'{type(loop).__module__} event loop')
             return run
         patch('asyncio.Runner', asyncio.Runner, 'run', run)
