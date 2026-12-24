@@ -1,0 +1,40 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util';
+import { load } from './load.ts';
+import { record } from './run.ts';
+import { analyze } from './engine/index.ts';
+import { overview, root } from './text.ts';
+
+const HELP = `perf-lab: says what every request, click or command waited for, and what a fix would save.
+
+  perf-lab why [--out DIR] -- CMD...      Runs a Node or Python program with the recorder loaded, then explains it. Change nothing.
+      A command ends by itself. For a server, press Ctrl-C when you have used it, or:
+      --drive 'CMD' --port N              Waits for the port, runs CMD against the server, and stops the server.
+      --seconds N                         Stops it after N seconds.
+      --light                             Costs less: no source line for each await.
+  perf-lab explain DIR [--all] [--json]   Prints the findings of a recording again.
+  perf-lab root DIR N                     Prints where the time of request N went, step by step.
+`;
+const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
+const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
+const { values: o, positionals: pos } = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, all: b, json: b } });
+const say = (text: string) => process.stdout.write(text + '\n');
+
+function explain(dir: string) {
+  const a = analyze(load(dir));
+  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), findings: a.findings() }, null, 1));
+  else say(overview(a, o.all ? Infinity : 6));
+}
+
+try {
+  if (verb === 'why') {
+    const cmd = dash < 0 ? [] : rest.slice(dash + 1);
+    if (!cmd.length) throw new Error('give the command after --, such as: perf-lab why -- node server.js');
+    const out = o.out ?? `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
+    const code = await record(cmd, { out, title: o.title, light: o.light, drive: o.drive, port: o.port ? +o.port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    if (code) say(`The program exited with ${code}.`);
+    say(''); explain(out); say(`\nRecording: ${out}`);
+  } else if (verb === 'explain' && pos[0]) explain(pos[0]);
+  else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
+  else { say(HELP); if (verb && verb !== '--help' && verb !== 'help') process.exitCode = 2; }
+} catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exitCode = 1; }
