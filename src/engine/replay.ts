@@ -1,0 +1,342 @@
+/** What a change would save: a discrete-event replay of the whole recording.
+ *  A thread runs one thing at a time. A run is let go when its cause is done: the run that made it or settled its promise (at the same
+ *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
+ *  recorded order). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
+import type { Recording, Id, Us, Known } from '../recording.ts';
+import { graph, ready, runHolding, firstRun, runOfRoot, type Graph, type Cause } from './graph.ts';
+import { ledger, waitCause, type Ledger } from './ledger.ts';
+
+export type Change =
+  /** Make it k times faster (k below 1: slower; Infinity: remove it). A timer or I/O node: its wait. Any other node, or a root: its
+   *  code. A function (frame id): the share of each run that samples put in it. A resource: how long each hold lasts. */
+  | { speed: { node?: Id; fn?: Id; root?: Id; resource?: Id }; k: number }
+  /** A resource of `graph(rec).resources` gets room for n. */
+  | { capacity: Id; n: number }
+  /** Timers or I/O of one root that ran one after the other start together. Nothing measures that they are independent. */
+  | { parallel: Id[] };
+export type Verdict = 'replay' | 'bound' | 'invalid';
+export type Outcome = {
+  root: Id; was: Us;
+  /** The new elapsed time. For `bound`: the true time lies between `low` and `now`. */
+  now: number; low: number; saves: number;
+  verdict: Verdict;
+  /** Why the verdict is not `replay`. */
+  why: string;
+  known: Known;
+};
+/** What takes up the time that the change did not save. */
+export type Limit = { cause: Cause; root: Id; resource: Id; node: Id; was: Us; now: Us };
+export type Replay = {
+  changes: Change[];
+  /** The change itself cannot be replayed. */
+  invalid?: string;
+  of(root: Id): Outcome;
+  /** Sum of the savings of every root with a verdict of replay or bound. */
+  saves: number;
+  /** The changed timeline as a recording, for a ledger of what would happen. */
+  recording(): Recording;
+  limit(root: Id): Limit | undefined;
+};
+
+type Plan = {
+  g: Graph;
+  dur: Float64Array; lat: Float64Array; cls: Uint8Array;
+  /** The run this run follows (-1: a fixed time, in `off`), where in that run, and the wait after it. */
+  pred: Int32Array; off: Float64Array; wait: Float64Array;
+  /** The hold whose grant lets the run go. */
+  runHold: Int32Array;
+  depAt: Int32Array; dep: Int32Array;
+  /** An inferred need: a join waits for work that ended before it in the recording. */
+  softAt: Int32Array; soft: Int32Array; softCount: Int32Array;
+  hReq: Int32Array; hReqOff: Float64Array; hLag: Float64Array; hRel: Int32Array; hRelOff: Float64Array; hDur: Float64Array; hRun: Int32Array; hSvc: Float64Array; hSkip: Uint8Array;
+  reqIn: Map<Id, Id[]>; relIn: Map<Id, Id[]>;
+  r0: Int32Array; r0Off: Float64Array; r1: Int32Array; r1Off: Float64Array;
+  /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
+  losers: Map<Id, [Id, Id][]>;
+};
+type Mods = { f: Float64Array | null; wf: Float64Array | null; cap: number[]; hf: number[] };
+type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id> };
+
+function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
+  const at = new Int32Array(n + 1);
+  for (let i = 0; i < key.length; i++) if (key[i] >= 0) at[key[i] + 1]++;
+  for (let i = 0; i < n; i++) at[i + 1] += at[i];
+  const out = new Int32Array(at[n]), fill = at.slice(0, n);
+  for (let i = 0; i < key.length; i++) if (key[i] >= 0) out[fill[key[i]]++] = i;
+  return [at, out];
+}
+
+function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
+  const { nodes, runs, roots } = g.rec, M = runs.length, H = g.holds.length;
+  const P: Plan = {
+    g, dur: new Float64Array(M), lat: new Float64Array(M), cls: new Uint8Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
+    runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
+    hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
+    hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), losers: new Map(),
+  };
+  for (let n = 0; n < nodes.length; n++) {
+    const nd = nodes[n], h = g.nodeHold[n];
+    for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
+      const r = g.nr[j], run = runs[r], hi = ready(g, n, r)[1];
+      P.dur[r] = run.t1 - run.t0;
+      P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
+      P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
+      P.off[r] = hi;
+      // A later run of a node, and a run with no cause, come from outside: they keep their time.
+      if (j > g.nrAt[n] || nd.kind === 'entry') continue;
+      if (h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
+      let q = -1, x = 0;
+      if (nd.kind === 'reaction' && nd.trigger >= 0) { const p = nodes[nd.trigger]; if (p.settled > nd.init && p.settled <= run.t0) { q = runHolding(g, p.settler, p.settled); x = p.settled; } }
+      if (q < 0) { q = runHolding(g, nd.creator, nd.init); x = nd.init; }
+      if (q >= 0 && q !== r) { P.pred[r] = q; P.off[r] = x - runs[q].t0; P.wait[r] = Math.max(0, hi - x); }
+    }
+  }
+  [P.depAt, P.dep] = csr(M, P.pred);
+  const into = (m: Map<Id, Id[]>, r: Id, h: Id) => { const l = m.get(r); if (l) l.push(h); else m.set(r, [h]); };
+  g.holds.forEach((hd, h) => {
+    const w = g.holdNode[h], io = w >= 0 && !!nodes[w].io;
+    if (hd.grant < 0) { P.hSkip[h] = 1; return; }
+    if (P.hRun[h] < 0) P.hLag[h] = hd.grant - hd.request;
+    let q = w >= 0 ? runHolding(g, nodes[w].creator, io ? nodes[w].init : hd.request) : -1, x = w >= 0 && io ? nodes[w].init : hd.request;
+    if (q < 0 && w >= 0) { q = runHolding(g, nodes[w].creator, nodes[w].init); x = nodes[w].init; }
+    if (q < 0) { q = runOfRoot(g, hd.root, hd.request); x = hd.request; }
+    P.hReq[h] = q; P.hReqOff[h] = q >= 0 ? x - runs[q].t0 : hd.request;
+    if (q >= 0) into(P.reqIn, q, h);
+    if (hd.release < 0) return;
+    P.hDur[h] = hd.release - hd.grant;
+    const e = io ? -1 : runOfRoot(g, hd.root, hd.release);
+    if (e >= 0) { P.hRel[h] = e; P.hRelOff[h] = hd.release - runs[e].t0; into(P.relIn, e, h); }
+  });
+  const softFrom: number[] = [], softTo: number[] = [];
+  roots.forEach((R, i) => {
+    P.r0[i] = runHolding(g, R.first, R.t0); if (P.r0[i] >= 0) P.r0Off[i] = R.t0 - runs[P.r0[i]].t0;
+    if (R.t1 < 0) return;
+    P.r1[i] = runHolding(g, R.last, R.t1); if (P.r1[i] >= 0) P.r1Off[i] = R.t1 - runs[P.r1[i]].t0;
+    const L = ledgerOf(i);
+    for (const o of L.off) {
+      const r = firstRun(g, o.node);
+      if (o.t1 < 0 ? nodes[o.node].kind === 'timer' : o.t1 > L.t1) { const l = P.losers.get(i); if (l) l.push([o.node, r]); else P.losers.set(i, [[o.node, r]]); }
+      if (r < 0 || o.slack < 0) continue;
+      const j = L.joins.find(x => x.t >= runs[r].t1);
+      if (j && j.run !== r && nodes[runs[j.run].node].root === i && P.runHold[j.run] < 0 && P.pred[j.run] >= 0) { softFrom.push(r); softTo.push(j.run); P.softCount[j.run]++; }
+    }
+  });
+  const [at, idx] = csr(M, softFrom);
+  P.softAt = at; P.soft = idx.map(i => softTo[i]);
+  return P;
+}
+
+/** A min-heap of ints. */
+class Heap {
+  a: number[] = [];
+  less: (x: number, y: number) => boolean;
+  constructor(less: (x: number, y: number) => boolean) { this.less = less; }
+  push(x: number) { const a = this.a; let i = a.length; a.push(x); while (i > 0) { const p = (i - 1) >> 1; if (!this.less(x, a[p])) break; a[i] = a[p]; i = p; } a[i] = x; }
+  pop(): number {
+    const a = this.a, top = a[0], x = a.pop()!;
+    if (a.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= a.length) break; if (c + 1 < a.length && this.less(a[c + 1], a[c])) c++; if (!this.less(a[c], x)) break; a[i] = a[c]; i = c; } a[i] = x; }
+    return top;
+  }
+}
+
+function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
+  const g = P.g, { runs, roots } = g.rec, M = runs.length, H = g.holds.length, T = g.rec.threads.length;
+  const start = new Float64Array(M).fill(NaN), end = new Float64Array(M).fill(NaN), rdy = new Float64Array(M).fill(-Infinity), rc = new Float64Array(M).fill(NaN);
+  const need = new Int32Array(M), softBy = new Map<Id, Id>();
+  const G = new Float64Array(H).fill(NaN), reqT = new Float64Array(H).fill(NaN), relT = new Float64Array(H).fill(NaN), early = new Uint8Array(H), gone = new Uint8Array(H);
+  const et: number[] = [], ek: number[] = [], ei: number[] = [];
+  const events = new Heap((a, b) => et[a] < et[b] || (et[a] === et[b] && (ek[a] < ek[b] || (ek[a] === ek[b] && a < b))));
+  const push = (t: number, kind: number, id: number) => { et.push(t); ek.push(kind); ei.push(id); events.push(et.length - 1); };
+  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (rdy[a] < rdy[b] || (rdy[a] === rdy[b] && a < b)))));
+  const busy = new Float64Array(T).fill(-Infinity), idle = new Uint8Array(T).fill(1);
+  const inUse = new Int32Array(g.resources.length), waitq: Id[][] = g.resources.map(() => []), head = new Int32Array(g.resources.length);
+  const F = (r: Id) => m.f ? m.f[r] : 1, WF = (r: Id) => m.wf ? m.wf[r] : 1;
+  const cond = (r: Id, t: number, causal: boolean, from = -1) => {
+    if (causal) rc[r] = t; else if (t > rdy[r]) softBy.set(r, from);
+    if (t > rdy[r]) rdy[r] = t;
+    if (--need[r] === 0) { if (!(rdy[r] > rc[r])) softBy.delete(r); push(rdy[r], 2, r); }
+  };
+  const grant = (h: Id, now: number) => {
+    const res = g.holds[h].resource, r = P.hRun[h], k = m.hf[res] * (r >= 0 ? WF(r) : 1);
+    inUse[res]++; G[h] = now;
+    if (r >= 0) cond(r, now + P.hSvc[h] * k, true);
+    if ((P.hRel[h] < 0 || m.hf[res] !== 1) && !Number.isNaN(P.hDur[h])) push(now + P.hDur[h] * k, 0, h);
+    else if (early[h]) push(now, 0, h);
+  };
+  for (let r = 0; r < M; r++) { need[r] = 1 + (useSoft ? P.softCount[r] : 0); if (P.pred[r] < 0 && P.runHold[r] < 0) cond(r, P.off[r], true); }
+  for (let h = 0; h < H; h++) if (!P.hSkip[h] && P.hReq[h] < 0) push(P.hReqOff[h] + P.hLag[h], 1, h);
+  while (events.a.length) {
+    const e = events.pop(), now = et[e], id = ei[e];
+    switch (ek[e]) {
+      case 0: { // a hold lets go
+        if (Number.isNaN(G[id])) { early[id] = 1; break; }
+        if (gone[id]) break;
+        const res = g.holds[id].resource, q = waitq[res];
+        gone[id] = 1; relT[id] = now; inUse[res]--;
+        while (head[res] < q.length && inUse[res] < m.cap[res]) grant(q[head[res]++], now);
+        break;
+      }
+      case 1: { // a request for a hold
+        const res = g.holds[id].resource;
+        reqT[id] = now - P.hLag[id];
+        if (P.hRun[id] < 0 || (inUse[res] < m.cap[res] && head[res] === waitq[res].length)) grant(id, now); else waitq[res].push(id);
+        break;
+      }
+      case 2: { // a run is ready
+        const th = runs[id].thread;
+        queue[th].push(id);
+        if (idle[th]) { idle[th] = 0; push(now, 3, th); }
+        break;
+      }
+      default: { // a thread is free
+        if (busy[id] > now) break;
+        if (!queue[id].a.length) { idle[id] = 1; break; }
+        const r = queue[id].pop(), f = F(r), s = now + P.lat[r], t1 = s + P.dur[r] * f;
+        start[r] = s; end[r] = t1; busy[id] = t1; push(t1, 3, id);
+        for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
+        if (useSoft) for (let i = P.softAt[r]; i < P.softAt[r + 1]; i++) cond(P.soft[i], t1, false, r);
+        const rq = P.reqIn.get(r), rl = P.relIn.get(r);
+        if (rq) for (const h of rq) if (!P.hSkip[h]) push(s + P.hReqOff[h] * f + P.hLag[h], 1, h);
+        if (rl) for (const h of rl) if (m.hf[g.holds[h].resource] === 1) push(s + P.hRelOff[h] * f, 0, h);
+      }
+    }
+  }
+  const el = new Float64Array(roots.length).fill(NaN);
+  for (let i = 0; i < roots.length; i++) if (P.r0[i] >= 0 && P.r1[i] >= 0) el[i] = start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]) - (start[P.r0[i]] + P.r0Off[i] * F(P.r0[i]));
+  return { start, end, rc, G, reqT, relT, el, softBy };
+}
+
+/** The changed timeline in the format of a recording. Turns, samples and spans are left out. */
+function toRecording(P: Plan, m: Mods, s: Sim): Recording {
+  const g = P.g, rec = g.rec, { runs } = rec, R = Math.round;
+  const at = (q: Id, x: Us, keep: Us) => q >= 0 && !Number.isNaN(s.start[q]) ? R(s.start[q] + (x - runs[q].t0) * (m.f ? m.f[q] : 1)) : keep;
+  const nodes = rec.nodes.map((nd, n) => {
+    const out = { ...nd, init: at(runHolding(g, nd.creator, nd.init), nd.init, nd.init) };
+    if (nd.settled >= 0) out.settled = at(runHolding(g, nd.settler, nd.settled), nd.settled, nd.settled);
+    const r = firstRun(g, n);
+    if (r >= 0 && !Number.isNaN(s.rc[r])) {
+      if (nd.kind === 'timer') out.delay = Math.max(0, R(s.rc[r]) - out.init);
+      if (nd.io) out.io = { ...nd.io, done: R(s.rc[r]) };
+    }
+    return out;
+  });
+  const order = Array.from(runs.keys()).filter(r => !Number.isNaN(s.start[r])).sort((a, b) => runs[a].thread - runs[b].thread || s.start[a] - s.start[b] || a - b);
+  const pauses = rec.pauses.flatMap(p => {
+    let lo = g.trAt[p.thread], hi = g.trAt[p.thread + 1];
+    while (lo < hi) { const k = (lo + hi) >> 1; if (runs[k].t1 <= p.t0) lo = k + 1; else hi = k; }
+    return lo < g.trAt[p.thread + 1] && runs[lo].t0 <= p.t0 && !Number.isNaN(s.start[lo]) ? [{ ...p, t0: at(lo, p.t0, 0), t1: at(lo, Math.min(p.t1, runs[lo].t1), 0) }] : [];
+  });
+  const t = (x: number, keep: Us) => Number.isNaN(x) ? keep : R(x);
+  return {
+    ...rec, nodes, pauses, samples: [], spans: [],
+    meta: { ...rec.meta, end: R(s.end.reduce((a, b) => b > a ? b : a, 0)) },
+    runs: order.map(r => ({ node: runs[r].node, thread: runs[r].thread, t0: R(s.start[r]), t1: R(s.end[r]), turn: -1 })),
+    roots: rec.roots.map((x, i) => ({ ...x, t0: at(P.r0[i], x.t0, x.t0), t1: x.t1 < 0 || Number.isNaN(s.el[i]) ? -1 : at(P.r1[i], x.t1, x.t1) })),
+    resources: rec.resources.map((x, i) => ({ ...x, capacity: m.cap[i] })),
+    holds: rec.holds.map((h, i) => P.hSkip[i] ? h : { ...h, request: t(s.reqT[i], h.request), grant: t(s.G[i], -1), release: t(s.relT[i], -1) }),
+  };
+}
+
+const EPS = 1e-6;
+
+/** Makes `replay(changes)` for one recording. The plan and the unchanged replay are made once, at the first call. */
+export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** Roots whose unchanged replay is within 1% of the recording. */ gate(root: Id): boolean; base(root: Id): number } {
+  const g = graph(rec), { nodes, runs, roots } = rec;
+  let P: Plan | undefined, base: Sim | undefined;
+  const none = (): Mods => ({ f: null, wf: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
+  const init = () => { P ??= plan(g, ledgerOf); base ??= simulate(P, none(), true); return P; };
+  const gate = (i: Id) => { init(); const was = roots[i].t1 - roots[i].t0; return roots[i].t1 >= 0 && Math.abs(base!.el[i] - was) <= 0.01 * was; };
+  let shares: Map<Id, Float64Array> | undefined;
+  /** For each run, the share of its time that samples put in function fn. */
+  const share = (fn: Id): Float64Array => {
+    shares ??= new Map();
+    let out = shares.get(fn);
+    if (out) return out;
+    out = new Float64Array(runs.length);
+    const has = rec.stacks.map(s => s.includes(fn));
+    let r = 0;
+    for (const s of rec.samples) {
+      if (!has[s.stack]) continue;
+      if (r >= g.trAt[s.thread + 1] || r < g.trAt[s.thread] || runs[r].t0 >= s.t) r = g.trAt[s.thread];
+      while (r < g.trAt[s.thread + 1] && runs[r].t1 < s.t) r++;
+      if (r < g.trAt[s.thread + 1] && runs[r].t0 < s.t) out[r] += s.us;
+    }
+    for (let i = 0; i < out.length; i++) out[i] = runs[i].t1 > runs[i].t0 ? Math.min(1, out[i] / (runs[i].t1 - runs[i].t0)) : 0;
+    shares.set(fn, out);
+    return out;
+  };
+
+  function replay(changes: Change[]): Replay {
+    const P = init(), m = none(), M = runs.length;
+    let invalid: string | undefined, inferred = false, capacity = false;
+    const pooled = new Set<Id>();
+    const f = () => m.f ??= new Float64Array(M).fill(1), wf = () => m.wf ??= new Float64Array(M).fill(1);
+    const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
+    for (const c of changes) {
+      if ('capacity' in c) { if (!g.resources[c.capacity] || !(c.n >= 1)) invalid = 'There is no such resource or size.'; else { m.cap[c.capacity] = c.n; capacity = true; if (g.resources[c.capacity].site >= 0) invalid = 'A lock or pool that is only inferred has no size to change.'; } continue; }
+      if ('parallel' in c) {
+        const list = [...c.parallel].sort((a, b) => nodes[a].init - nodes[b].init), first = list.map(n => nodes[n] ? firstRun(g, n) : -1);
+        if (list.length < 2 || list.some((n, i) => first[i] < 0 || (nodes[n].kind !== 'timer' && nodes[n].kind !== 'io') || nodes[n].root !== nodes[list[0]].root || P.pred[first[i]] < 0 || (i > 0 && ready(g, list[i - 1], first[i - 1])[1] > nodes[n].init))) { invalid = 'These are not timers or I/O of one root that ran one after the other.'; continue; }
+        let max = 0;
+        for (const r of first) { const w = P.wait[r]; if (w > 0) wf()[r] *= (Math.max(max, w) - max) / w; max = Math.max(max, w); }
+        inferred = true;
+        const root = nodes[list[0]].root, a = nodes[list[0]].init, b = runs[first[first.length - 1]].t0;
+        if (root >= 0 && roots[root].t1 >= 0 && ledgerOf(root).segs.some(s => (s.cause === 'lock' || s.cause === 'pool') && s.t1 > a && s.t0 < b)) pooled.add(root);
+        continue;
+      }
+      const { node, fn, root, resource } = c.speed, inv = 1 / c.k;
+      if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
+      else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') wf()[firstRun(g, node)] *= inv; else runsOf(node, r => f()[r] *= inv); }
+      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => f()[r] *= inv); }
+      else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }
+      else if (resource != null) { if (!g.resources[resource]) invalid = 'There is no such resource.'; else m.hf[resource] *= inv; }
+    }
+    const A = invalid ? base! : simulate(P, m, true), B = invalid || !A.softBy.size ? A : simulate(P, m, false);
+    const F = (r: Id) => m.f ? m.f[r] : 1;
+    const of = (i: Id): Outcome => {
+      const was = roots[i].t1 < 0 ? rec.meta.end - roots[i].t0 : roots[i].t1 - roots[i].t0;
+      const out = (verdict: Verdict, why: string, now = was, low = now): Outcome => ({ root: i, was, now, low, saves: was - now, verdict, why, known: verdict === 'bound' ? 'bound' : inferred ? 'inferred' : 'measured' });
+      if (invalid) return out('invalid', invalid);
+      if (roots[i].t1 < 0) return out('invalid', 'This root did not end in the recording.');
+      if (Number.isNaN(base!.el[i])) return out('invalid', 'No recorded run holds the start and the end of this root.');
+      if (Number.isNaN(A.el[i])) return out('invalid', 'The replay does not reach the end of this root.');
+      // The difference of two replays, so that an error of the model that is in both cancels.
+      const now = Math.max(0, was - (base!.el[i] - A.el[i])), low = Math.max(0, was - (base!.el[i] - B.el[i]));
+      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return out('replay', '');
+      const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
+      for (const [n, r] of P.losers.get(i) ?? []) {
+        const c = r >= 0 ? -1 : runHolding(g, nodes[n].creator, nodes[n].init);
+        const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
+        if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this root now ends before it. The flow of the code may change.');
+      }
+      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, Math.min(low, now));
+      if (low < now - EPS) return out('bound', 'A branch that the path did not wait for now ends last. It may be needed.', now, low);
+      if (pooled.has(i)) return out('bound', 'A lock or pool between these steps may make them wait in turn.', now, low);
+      if (capacity) return out('bound', 'More work at one time can make each piece of work slower.', now, low);
+      return out('replay', '', now, low);
+    };
+    let total = 0, simRec: Recording | undefined;
+    if (!invalid) for (let i = 0; i < roots.length; i++) { const o = of(i); if (o.verdict !== 'invalid') total += o.saves; }
+    const recording = () => simRec ??= toRecording(P, m, A);
+    const limit = (i: Id): Limit | undefined => {
+      if (invalid || roots[i].t1 < 0 || Number.isNaN(A.el[i])) return undefined;
+      // The branch that held a join back, when one did. Else the cause that grew the most; else the largest wait that is left.
+      const was = ledgerOf(i), now = ledger(recording(), i), sum = new Map<string, Limit>();
+      let soft: Limit | undefined;
+      for (const s of now.segs) { const by = s.cause === 'run' ? undefined : A.softBy.get(startsAt(s.node, s.t1)); if (by !== undefined) { const n = runs[by].node; soft = { cause: waitCause(g, n), root: nodes[n].root, resource: -1, node: n, was: 0, now: s.t1 - s.t0 }; } }
+      if (soft && of(i).low < of(i).now - EPS) return soft;
+      const key = (s: Ledger['segs'][number]) => `${s.cause}|${s.by.root}|${s.by.resource}`;
+      for (const s of now.segs) { const k = key(s), x = sum.get(k); if (x) x.now += s.t1 - s.t0; else sum.set(k, { cause: s.cause, root: s.by.root, resource: s.by.resource, node: s.by.node, was: 0, now: s.t1 - s.t0 }); }
+      for (const s of was.segs) { const x = sum.get(key(s)); if (x) x.was += s.t1 - s.t0; }
+      let best: Limit | undefined;
+      for (const x of sum.values()) if (x.now - x.was > (best ? best.now - best.was : 0)) best = x;
+      if (!best) for (const x of sum.values()) if (x.cause !== 'run' && x.now > (best?.now ?? 0)) best = x;
+      return best;
+    };
+    /** The first run of a node, if it starts at t in the changed timeline. */
+    function startsAt(n: Id, t: Us): Id { const r = n >= 0 ? firstRun(g, n) : -1; return r >= 0 && Math.round(A.start[r]) === t ? r : -1; }
+    return { changes, invalid, of, saves: total, recording, limit };
+  }
+  return { replay, gate, base: i => { init(); return base!.el[i]; } };
+}
