@@ -47,7 +47,7 @@ export default function App() {
       <button class="icon" aria-label={theme() === 'dark' ? 'Use light colors' : 'Use dark colors'} onClick={flipTheme}><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" /></svg></button>
     </header>
     <Overview />
-    <nav class="tabs" role="tablist"><For each={VIEWS.filter(v => v !== 'compare' || data.compare)}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num" style={{ 'min-width': `${count(tabs[v].most ?? 0).length}ch` }}>{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
+    <nav class="tabs" role="tablist"><For each={VIEWS.filter(v => v !== 'compare' || data.compare)}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num" data-most={count(tabs[v].most ?? 0)}>{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
     <main class="body"><div class="main" classList={{ [`v-${view()}`]: true }}>
       <Switch>
         <Match when={view() === 'findings'}><Findings /></Match><Match when={view() === 'request'}><Request /></Match><Match when={view() === 'threads'}><Threads /></Match>

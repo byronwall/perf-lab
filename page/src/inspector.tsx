@@ -25,7 +25,7 @@ export function Inspector() {
   createEffect(on([() => at('s'), () => at('f'), () => at('r'), view], () => el.scrollTop = 0, { defer: true }));
   return <aside class="rail" ref={el} aria-label="Selection">
     <Switch fallback={<Switch>
-      <Match when={view() === 'findings' && shown()}>{f => <FindingInfo f={f()} />}</Match>
+      <Match keyed when={view() === 'findings' && shown()}>{f => <FindingInfo f={f} />}</Match>
       <Match when={view() === 'request' && S.root() >= 0}><RootInfo i={S.root()} /></Match>
       <Match when={view() === 'threads'}><RangeInfo /></Match>
       <Match when={view() === 'who'}><WhoStart /></Match>
@@ -38,7 +38,7 @@ export function Inspector() {
       <Match when={is('s') && view() === 'request' && S.root() >= 0}><BlockInfo i={S.root()} /></Match>
       <Match when={is('k')}><KindInfo name={what()![1]} /></Match>
       <Match when={is('n') && data.rec.frames[+what()![1]]}><FrameInfo f={+what()![1]} /></Match>
-      <Match when={is('b') && eventOf(at('s'))}>{e => <EventInfo e={e()} />}</Match>
+      <Match keyed when={is('b') && eventOf(at('s'))}>{e => <EventInfo e={e} />}</Match>
       <Match when={is('x') && a.resources[+what()![1]]}><ResourceInfo r={+what()![1]} /></Match>
       <Match when={is('c') && view() === 'slow'}><CauseInfo c={what()![1] as Cause} /></Match>
     </Switch>
@@ -125,7 +125,7 @@ function BlockInfo(p: { i: Id }) {
   const f = createMemo(() => data.findings.filter(f => f.roots.includes(p.i) && (GROUP_OF[CAUSE_OF[f.kind]] === GROUP_OF[cause()])));
   return <>
     <div class="kick"><Dot c={cause()} />{CAUSE_TEXT[cause()]}<span class="grow" /><button class="btn quiet" onClick={() => go({ s: undefined })}>Whole {noun(1)}</button></div>
-    <h3><span class="num">{ms(all())}</span>. {say()}</h3>
+    <h3><span class="num">{ms(all())}</span>. {(totals()[cause()] ?? 0) < all() * 0.75 ? `Many short pieces. The most is ${CAUSE_TEXT[cause()]}: ${ms(totals()[cause()] ?? 0)}.` : say()}</h3>
     <dl class="kv2"><dt>When</dt><dd class="num">{ms(span()[0] - L().t0)} to {ms(span()[1] - L().t0)}, {pct(all() / (L().t1 - L().t0 || 1))} of the time</dd><Show when={inside() !== p.i}><dt>In</dt><dd><RootLink i={inside()} /></dd></Show><Show when={when()}>{m => <><dt>Started</dt><dd class="num">{ms(m().start - L().t0)}</dd><dt>Ready</dt><dd class="num">{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().hi - L().t0)}</dd><dt>Ran</dt><dd class="num">{ms(m().ran - L().t0)}<Show when={m().ran - m().hi > 500}>, {m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().ran - m().hi)} later</Show></dd></>}</Show><Show when={row()}><dt>Step</dt><dd class="mono wrap">{row()!.label || row()!.sub}</dd></Show>
       <Show when={node()?.io?.detail}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ v: 'who', s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
     <Show when={best()?.inside !== undefined && [best()!.inside!]}>{k => { const kid = () => k()[0], way = () => best()!.t1 - best()!.t0 - elapsed(kid()); return <><Head t="Inside the call" sub={<RootLink i={kid()} />} /><CauseTable totals={a.ledger(kid()).totals} /><p class="sub">The other process took <span class="num">{ms(elapsed(kid()))}</span> of the <span class="num">{ms(best()!.t1 - best()!.t0)}</span>.<Show when={way() > 0}> The way there and back took <span class="num">{ms(way())}</span>.</Show></p></>; }}</Show>

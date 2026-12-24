@@ -48,7 +48,7 @@ export const pct = (x: number) => x > 0 && x < 0.01 ? '<1%' : `${Math.round(x * 
 export const elapsed = (i: Id) => { const r = data.rec.roots[i]; return (r.t1 < 0 ? data.rec.meta.end : r.t1) - r.t0; };
 export { ms };
 /** A thread by name, with the process when another thread has the same name. */
-export const threadName = (i: Id) => { const t = data.rec.threads[i]; return !t ? '' : data.rec.threads.some((x, j) => j !== i && x.name === t.name) ? `${t.name} ${t.pid}` : t.name; };
+export const threadName = (i: Id) => { const t = data.rec.threads[i]; return !t ? '' : data.rec.threads.some((x, j) => j !== i && x.name === t.name && x.pid === t.pid) ? `${t.name} ${data.rec.threads.slice(0, i + 1).filter(x => x.name === t.name).length}` : data.rec.threads.some((x, j) => j !== i && x.name === t.name) ? `${t.name} ${t.pid}` : t.name; };
 
 /* ---------- places in the code ---------- */
 const RECORDER = /\/perf-lab\/record\//;
@@ -64,7 +64,7 @@ let places: Map<string, string> | undefined;
 export function named(t: string): string {
   if (!t.includes('anonymous')) return t;
   if (!places) { places = new Map(); for (const i in data.names) { const x = data.rec.frames[i]; places.set(`${fileOf(x)}:${x.line}`, data.names[i]); } }
-  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all).replace(/(?:[\w$]+\.)?[(<]anonymous[)>] \(\(?([^\s()]+)\)?:(\d+)\)/g, 'code at $1:$2');
+  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : to ? `code at ${at}${to}` : all).replace(/(?:[\w$]+\.)?[(<]anonymous[)>] \(\(?([^\s()]+)\)?:(\d+)\)/g, 'code at $1:$2');
 }
 export const linesAt = (f: Frame, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);

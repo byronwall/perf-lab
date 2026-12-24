@@ -7,10 +7,21 @@ import { GROUP_OF } from './look.ts';
 
 /** One line of the engine's display ledger, with the roots it blames counted. Blocks tile the same time as the segments. */
 export type Block = { t0: number; t1: number; cause: Cause; totals: Totals; /** The root it blames most, or -1. */ root: Id; /** How many roots it blames. */ roots: number; /** Its largest segment of that cause. */ seg: Seg; /** The request in which the time passed: this one, or one that it asked. */ at: Id; /** How much of it is an estimate. */ est: number };
+type Line = { t0: number; t1: number; cause: Cause; node: Id; segs: Seg[]; totals: Totals };
+/** A line of many short pieces, cut where the time goes to another request. A cut shorter than `min` stays with the one before it. */
+function apart(x: Line, min: number): Line[] {
+  if ((x.totals[x.cause] ?? 0) >= (x.t1 - x.t0) * 0.75) return [x];
+  const cuts: { r: Id; segs: Seg[] }[] = [], long = (c: { segs: Seg[] }) => c.segs[c.segs.length - 1].t1 - c.segs[0].t0 >= min;
+  for (const s of x.segs) { const r = (s as Deep).in?.[0] ?? -1, l = cuts[cuts.length - 1]; if (l && l.r === r) l.segs.push(s); else cuts.push({ r, segs: [s] }); }
+  const out: typeof cuts = [];
+  for (const c of cuts) { const l = out[out.length - 1]; if (l && (l.r === c.r || !long(c) || !long(l))) { if (!long(l)) l.r = c.r; for (const s of c.segs) l.segs.push(s); } else out.push(c); }
+  if (out.length < 2) return [x];
+  return out.map(({ segs }) => { const totals: Totals = {}; for (const s of segs) totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0; const cause = (Object.keys(totals) as Cause[]).reduce((p, q) => totals[q]! > totals[p]! ? q : p); let top = segs.find(s => s.cause === cause)!; for (const s of segs) if (s.cause === cause && s.t1 - s.t0 > top.t1 - top.t0) top = s; return { t0: segs[0].t0, t1: segs[segs.length - 1].t1, cause, node: top.node, segs, totals }; });
+}
 /** The ledger as blocks. What is shorter than `min` joins the block before it. */
 export function blocks(L: Ledger, min: number): Block[] {
   const out: Block[] = [];
-  for (const x of lines(L, min / (L.t1 - L.t0 || 1))) {
+  for (const x of lines(L, min / (L.t1 - L.t0 || 1)).flatMap(x => apart(x, min))) {
     const by = new Map<Id, number>(); let seg = x.segs[0], best = -1;
     for (const s of x.segs) { if (s.cause !== x.cause) continue; if (s.node === x.node && s.t1 - s.t0 > best) { best = s.t1 - s.t0; seg = s; } const b = blamed(s); if (b >= 0) by.set(b, (by.get(b) ?? 0) + s.t1 - s.t0); }
     let root = -1, est = 0; for (const s of x.segs) if (guess(s)) est += s.t1 - s.t0;
@@ -23,6 +34,9 @@ export function blocks(L: Ledger, min: number): Block[] {
   return out;
 }
 
+/** How much of a block is its named cause. Under 75% the block is a mix of short pieces, and must say so. */
+export const share = (b: Block) => (b.totals[b.cause] ?? 0) / (b.t1 - b.t0 || 1);
+export const mixed = (b: Block) => share(b) < 0.75;
 /** The time is an estimate: the answer of an I/O had no recorded time. */
 export const guess = (s: Seg) => (s.est ?? 0) > 1;
 /** The ledger with each call that another recorded process answered opened: each instant is at the deepest request that explains it. */

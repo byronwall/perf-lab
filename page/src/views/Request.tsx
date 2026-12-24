@@ -1,11 +1,11 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, count, culprit, data, elapsed, fileOf, fnName, fnText, many, ms, noun, once, S, threadName } from '../data.ts';
-import { CAUSE_TEXT, type Seg as LSeg } from '../../../src/engine/index.ts';
+import { a, count, culprit, data, elapsed, fileOf, fnName, fnText, many, ms, noun, once, ordered, pct, S, threadName } from '../data.ts';
+import { CAUSE_TEXT, type Cause, type Seg as LSeg } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
 import { chain } from '../events.ts';
 import { clipMid, hideTip, openRoot, RootLink, ticks, tip } from '../ui.tsx';
-import { blocks, hidden, lane, model, moments, whole, type Block, type Row } from '../request.ts';
+import { blocks, hidden, lane, mixed, model, moments, share, whole, type Block, type Row } from '../request.ts';
 import { darkFrom } from '../overview.tsx';
 import { usedThreads } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
@@ -58,7 +58,7 @@ function Canvas(p: { i: Id }) {
 
   /* ---------- threads ---------- */
   const kin = createMemo(() => new Set(chain(p.i))), below = createMemo(() => new Set(rows().flatMap(x => x.child !== undefined ? [x.child] : [])));
-  const threads = createMemo(() => laneThreads().map(th => ({ th, bars: lane(th, win()[0], win()[1], perPx() * 2).filter(b => (b.t1 - b.t0) / perPx() > 0.4 || b.root === p.i), ahead: blocks(L(), perPx() * 3).filter(b => GROUP_OF[b.cause] === 'blocked' && b.seg.thread === th) })));
+  const threads = createMemo(() => laneThreads().map(th => ({ th, bars: lane(th, win()[0], win()[1], perPx() * 2).filter(b => (b.t1 - b.t0) / perPx() > 0.4 || b.root === p.i), ahead: blocks(L(), perPx() * 3).filter(b => !mixed(b) && GROUP_OF[b.cause] === 'blocked' && b.seg.thread === th) })));
   const heldBy = createMemo(() => bars().filter(b => GROUP_OF[b.cause] === 'held')), first = () => everHeld() ? 1 : 0;
   const laneY = (k: number) => LANES + k * (LANE + 3), TOP = laneY(laneThreads().length + first()) + 5, rowY = (i: number) => 6 + i * ROW, H = () => rowY(rows().length) + (m().hidden ? 22 : 8);
   const yOf = (b: Block) => rowY(Math.max(0, rows().indexOf(m().rowOf(b.seg)))) + ROW / 2;
@@ -71,7 +71,7 @@ function Canvas(p: { i: Id }) {
   const pick = (t0: number, t1: number) => { hideTip(); go({ s: `s:${range(t0 - L().t0, t1 - L().t0)}`, r: p.i }); };
   const isOn = (b: { t0: number; t1: number }) => { const s = sel(); return !!s && b.t0 >= s[0] - 1 && b.t1 <= s[1] + 1; };
   /** The waits that get a line to what ended them: the selected one, and the three longest. */
-  const links = createMemo(() => { const l = bars().filter(b => (GROUP_OF[b.cause] === 'held' || GROUP_OF[b.cause] === 'blocked') && (b.t1 - b.t0) / perPx() > 6).sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)); return l.filter((b, i) => isOn(b) || (i < 3 && b.t1 - b.t0 > E() * 0.04)); });
+  const links = createMemo(() => { const l = bars().filter(b => !mixed(b) && (GROUP_OF[b.cause] === 'held' || GROUP_OF[b.cause] === 'blocked') && (b.t1 - b.t0) / perPx() > 6).sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)); return l.filter((b, i) => isOn(b) || (i < 3 && b.t1 - b.t0 > E() * 0.04)); });
   const who = (b: Block) => b.root >= 0 ? `${nameOf(b.root)}${b.roots > 1 ? ` and ${b.roots - 1} more` : ''}` : b.cause === 'run' ? '' : culprit(b.seg);
   const about = (b: Block) => b.est > (b.t1 - b.t0) * 0.3 ? 'about ' : '';
   const blockTip = (b: Block) => () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{about(b)}{ms(b.t1 - b.t0)}</span></b><Show when={b.at !== p.i}><div>In {nameOf(b.at)}</div></Show><Show when={who(b)}><div class="mono wrap">{who(b)}</div></Show>
@@ -105,7 +105,7 @@ function Canvas(p: { i: Id }) {
 
   const same = createMemo(() => { const k = S.kinds().find(k => k.name === r().name), d = k?.ids.filter(i => data.rec.roots[i].t1 >= 0) ?? []; return { n: d.length, faster: d.filter(i => elapsed(i) < elapsed(p.i)).length }; });
   const ups = createMemo(() => { const out: Id[] = []; for (let u = r().parent; u >= 0 && out.length < 6; u = data.rec.roots[u].parent) out.push(u); return out; });
-  const Label = (q: { b: Block; w: number }) => { const t = () => { const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
+  const Label = (q: { b: Block; w: number }) => { const t = () => { if (mixed(q.b)) { const n = `${ms(q.b.t1 - q.b.t0)} mixed`, c = `${pct(share(q.b))} ${CAUSE_TEXT[q.b.cause]}`; const o = q.b.at !== p.i ? `${ms(q.b.t1 - q.b.t0)} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${o}: ${c}`, o, `${n}: ${c}`, n, ms(q.b.t1 - q.b.t0)); } const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
   const Shades = (q: { h: number }) => <g transform={`translate(${LEFT} 0)`} pointer-events="none">
     <Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <><rect x={c().x} width={c().w} y="0" height={q.h} fill={P().panel} fill-opacity=".72" /><rect x={c().x} width={c().w} y="0" height={q.h} fill="url(#cut)" opacity=".4" /></>}</Show>
     <Index each={cuts()}>{c => <g><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill={P().panel} /><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill="url(#cut)" opacity=".45" /></g>}</Index>
@@ -121,7 +121,7 @@ function Canvas(p: { i: Id }) {
       <Show when={L().open}><span class="flag">not finished</span></Show><Show when={r().failed}><span class="flag bad">failed</span></Show>
       <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · {same().faster === same().n - 1 ? `the slowest of ${count(same().n)}` : `slower than ${count(same().faster)} of the ${count(same().n - 1)} others`}</Show><For each={ups()}>{(u, i) => <> {i() ? 'for' : '· asked by'} <RootLink i={u} /></>}</For></span>
       <span class="grow" />
-      <Show when={idle().length}><button class="btn" classList={{ on: at('cut') === '1' }} disabled={!!zoom()} aria-pressed={at('cut') === '1'} onClick={() => go({ cut: at('cut') === '1' ? undefined : 1 }, 'replace')}>Cut long waits</button></Show>
+      <button class="btn" classList={{ on: at('cut') === '1' }} disabled={!!zoom() || !idle().length} aria-pressed={at('cut') === '1'} onClick={() => go({ cut: at('cut') === '1' ? undefined : 1 }, 'replace')}>Cut long waits</button>
       <button class="btn" disabled={!zoom()} onClick={() => go({ z: undefined })}>Fit</button>
     </div>
     <svg class="reqtop" width={width()} height={TOP} role="img" aria-label={`Where the ${ms(E())} of ${r().name} went`} onPointerDown={down}>
@@ -138,8 +138,8 @@ function Canvas(p: { i: Id }) {
       <text x={LEFT + plot() + PATH} y={LEDGER / 2 + 1} class="lab num strong" text-anchor="end" dominant-baseline="middle">{ms(E())}</text>
       <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)">
         <For each={bars()}>{b => <Show when={clip(b.t0, b.t1)}>{c => { const w = () => Math.max(0.75, c().w - (c().w > 4 ? 1 : 0)); return <g class="hit" {...events(b)}>
-          <rect x={c().x} y={3} width={w()} height={LEDGER - 8} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} /><Hatch b={b} x={c().x} w={w()} y={3} h={LEDGER - 8} />
-          <Show when={c().w > 26}><text x={c().x + 5} y={LEDGER / 2} class="on" classList={{ halo: !!about(b) }} fill={about(b) ? P().ink : inkOn(colorOf(b.cause))} dominant-baseline="middle"><Label b={b} w={c().w} /></text></Show>
+          <Show when={mixed(b) && c().w > 3} fallback={<rect x={c().x} y={3} width={w()} height={LEDGER - 8} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} />}><g>{(() => { let y = 3; const all = b.t1 - b.t0, H = LEDGER - 8, list = Object.entries(b.totals).sort((x, z) => z[1]! - x[1]!); return list.map(([k, us]) => { const h = us! / all * H, r = <rect x={c().x} y={y} width={w()} height={h} fill={colorOf(k as Cause)} />; y += h; return r; }); })()}</g></Show><Hatch b={b} x={c().x} w={w()} y={3} h={LEDGER - 8} />
+          <Show when={c().w > 26}><text x={c().x + 5} y={LEDGER / 2} class="on" classList={{ halo: !!about(b) || mixed(b) }} fill={about(b) || mixed(b) ? P().ink : inkOn(colorOf(b.cause))} dominant-baseline="middle"><Label b={b} w={c().w} /></text></Show>
           <Show when={isOn(b)}><rect x={c().x} y={LEDGER - 4} width={c().w} height={3} fill={P().accent} /></Show>
         </g>; }}</Show>}</For>
       </g>
@@ -184,8 +184,8 @@ function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: numbe
   createEffect(on(() => at('s'), () => queueMicrotask(() => el.querySelector('.st.on')?.scrollIntoView({ block: 'nearest' }))));
   return <section class="story" ref={el}><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>In</span><span>Step</span></div>
     <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
-      <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} /></span>
-      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
+      <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><Show when={mixed(b)} fallback={<i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} />}><For each={ordered(b.totals)}>{c => <i style={{ width: `${b.totals[c]! / max() * 100}%`, background: colorOf(c), 'border-radius': 0 }} />}</For></Show></span>
+      <span class="cut">{mixed(b) ? `mixed, ${pct(share(b))} ${CAUSE_TEXT[b.cause]}` : CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{fileOf(f()!)}:{f()!.line}</span></Show></span></button>; }}</For></section>;
 }
 
 function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; t0: number; pick: (a: number, b: number) => void }) {

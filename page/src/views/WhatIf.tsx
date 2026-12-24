@@ -47,6 +47,8 @@ function make() {
   return { on, res, busy, alone, adds: (id: string) => { const l = on(); if (l.length < 2) return alone().get(id); const x = without().get(id), r = res(); return x === undefined || !r ? undefined : saved(r, S.scope().ids) - x; }, total: () => { const r = res(); return r ? saved(r, S.scope().ids) : 0; }, p95 };
 }
 
+/** Time saved. A fix can also cost time: then it is red, with a word. */
+const Gain = (p: { us?: number; on: boolean; strong?: boolean }) => <span class="num r" classList={{ strong: p.strong, worse: (p.us ?? 0) < 0 }}>{!p.on ? '' : p.us === undefined ? '…' : p.us < 0 ? `costs ${ms(-p.us)}` : ms(p.us)}</span>;
 export default function WhatIf() {
   const s = st(), on = (id: string) => s.on().find(f => f.id === id), set = (id: string, v?: number, how: 'push' | 'replace' = 'push') => go({ w: write(v === undefined ? s.on().filter(f => f.id !== id) : on(id) ? s.on().map(f => f.id === id ? { id, v } : f) : [...s.on(), { id, v }]) }, how);
   const [text, setText] = createSignal('');
@@ -62,7 +64,7 @@ export default function WhatIf() {
   const scale = logScale(() => kinds().flatMap(k => [k.p50, k.p95]), 210, 0.35);
   const FixRow = (p: { id: string; f?: Finding; v0: number }) => { const f = () => on(p.id); return <div class="fix" classList={{ on: !!f() }}><label><input type="checkbox" checked={!!f()} onChange={e => set(p.id, e.currentTarget.checked ? p.v0 : undefined)} /><span class="fixt"><span>{p.f ? <><span class="sub num">{p.f.id}</span> <Dot c={CAUSE_OF[p.f.kind]} /></> : ''}<span classList={{ mono: !p.f }}>{title(p.id)}</span></span></span></label>
     <div class="fixs"><Show when={!p.f || slides(p.f)} fallback={<span class="sub">{(c => c && 'parallel' in c ? 'Start the steps together' : c && 'capacity' in c && Number.isFinite(c.n) ? `Size ${c.n}, not ${a.resources[c.capacity].capacity}` : 'No limit on its size')(p.f!.change![0])}</span>}><Show when={p.id.startsWith('res')} fallback={<><input type="range" min="0" max="100" step="5" disabled={!f()} aria-label={`How much of it goes away: ${title(p.id)}`} value={f()?.v ?? p.v0} onInput={e => set(p.id, +e.currentTarget.value, 'replace')} /><span class="num">{pct((f()?.v ?? p.v0) / 100)} less</span></>}><input type="range" min="1" max={Math.max(16, a.resources[+p.id.slice(3)].capacity * 8)} disabled={!f()} aria-label={`Size of ${title(p.id)}`} value={f()?.v ?? p.v0} onInput={e => set(p.id, +e.currentTarget.value, 'replace')} /><span class="num">size {f()?.v ?? p.v0}</span></Show></Show>
-      <span class="num r">{f() ? s.alone().has(p.id) ? ms(s.alone().get(p.id)!) : '…' : ''}</span><span class="num r strong">{f() ? s.adds(p.id) !== undefined ? ms(s.adds(p.id)!) : '…' : ''}</span></div></div>; };
+      <Gain us={s.alone().get(p.id)} on={!!f()} /><Gain us={s.adds(p.id)} on={!!f()} strong /></div></div>; };
   return <div class="whatif"><section class="wl"><div class="kh wh"><span>Fixes</span><span class="r" title="What it saves with no other fix">Alone</span><span class="r" title="What it saves on top of the other chosen fixes">Adds</span></div>
       <Some of={fixes()} most={7}>{f => <FixRow id={f.id} f={f} v0={first(f)} />}</Some><For each={extra()}>{f => <FixRow id={f.id} v0={f.v} />}</For>
       <Head t="Something else" sub="a function, a pool or a kind" /><input class="field" type="search" placeholder="Find by name" aria-label="Find a function, a pool or a kind" value={text()} onInput={e => setText(e.currentTarget.value)} />

@@ -7,7 +7,7 @@ export type Scale = { W: number; X: (us: number) => number; marks: Accessor<numb
 /** One scale for all rows. `low`: how far under the smallest value it begins. */
 export function logScale(values: () => number[], W: number, low = 0.8): Scale {
   const span = createMemo(() => { const v = values().filter(x => x > 0); return [Math.log10(Math.max(100, Math.min(...v, 1e9) * low)), Math.log10(Math.max(1000, ...v) * 1.15)]; });
-  const marks = createMemo(() => { const out: number[] = []; for (let e = Math.ceil(span()[0]); e <= span()[1]; e++) out.push(10 ** e); return out.length > 4 ? out.filter((_, i) => (out.length - 1 - i) % 2 === 0) : out; });
+  const marks = createMemo(() => { const out: number[] = []; for (let e = Math.ceil(span()[0]); e <= span()[1]; e++) out.push(10 ** e); const step = Math.ceil(84 / ((W - 12) / (span()[1] - span()[0]))); return out.filter((_, i) => (out.length - 1 - i) % step === 0); });
   return { W, marks, X: us => 6 + (Math.log10(Math.max(us, 10 ** span()[0])) - span()[0]) / (span()[1] - span()[0]) * (W - 12) };
 }
 export const Axis = (p: { s: Scale }) => <svg width={p.s.W} height="14"><For each={p.s.marks()}>{v => <text x={p.s.X(v)} y="11" class="axis" text-anchor={p.s.X(v) > p.s.W - 30 ? 'end' : p.s.X(v) < 20 ? 'start' : 'middle'}>{ms(v)}</text>}</For></svg>;

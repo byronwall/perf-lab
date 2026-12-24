@@ -55,7 +55,7 @@ export const runs = once(() => events().filter(e => e.resource < 0));
 export const eventOf = (s?: string): Event | undefined => { const m = /^b:(\d+)$/.exec(s ?? ''); return m ? events()[+m[1]] : undefined; };
 /** The user's function that ran the most in an event. */
 export const frameOf = (e: Event): Id => e.resource >= 0 ? a.resources[e.resource].site : fnsIn(a.graph, e.thread, [[e.t0, e.t1]])[0]?.frame ?? -1;
-export const bareName = (e: Event) => e.name.replace(/ \([^()\s]*:\d+\)$/, '');
+export const bareName = (e: Event) => e.name.replace(/ \(\(?[^()\s]*\)?:\d+\)$/, '');
 export const whoRan = (e: Event) => e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : mixed(e) ? `many short runs` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
 /** No one request ran in most of it. */
 export const mixed = (e: Event) => e.share < 0.6;

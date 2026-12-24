@@ -11,7 +11,7 @@ import { Proof } from '../picture.tsx';
 import { useWidth } from './Code.tsx';
 import { first } from './WhatIf.tsx';
 
-export const CAUSE_OF: Record<Finding['kind'], Cause> = { 'loop-blocked': 'queued', 'own-code': 'run', 'serial-awaits': 'timer', 'many-waits': 'timer', 'lock-wait': 'lock', 'pool-wait': 'pool', 'other-root': 'shared', 'slow-branch': 'timer', 'threadpool-queue': 'threadpool', 'slow-wait': 'net', gc: 'gc', 'off-path-cpu': 'unknown', workers: 'process', unknown: 'unknown' };
+export const CAUSE_OF: Record<Finding['kind'] | 'arrival', Cause> = { arrival: 'queued', 'loop-blocked': 'queued', 'own-code': 'run', 'serial-awaits': 'timer', 'many-waits': 'timer', 'lock-wait': 'lock', 'pool-wait': 'pool', 'other-root': 'shared', 'slow-branch': 'timer', 'threadpool-queue': 'threadpool', 'slow-wait': 'net', gc: 'gc', 'off-path-cpu': 'unknown', workers: 'process', unknown: 'unknown' };
 /** The place in the user's code that a finding is about. */
 export const placeIn = (f: Finding): Id => { for (const e of f.evidence) { if (e.frame !== undefined && e.frame >= 0 && placeOk(e.frame)) return e.frame; } for (const e of f.evidence) if (e.node !== undefined && e.node >= 0) { const p = placeOf(data.rec.nodes[e.node].stack); if (p >= 0) return p; } return -1; };
 const placeOk = (f: Id) => data.rec.frames[f].kind === 'own' && !!data.sources[data.rec.frames[f].file];
