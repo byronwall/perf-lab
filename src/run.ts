@@ -35,7 +35,7 @@ export function empty(out: string) { mkdirSync(out, { recursive: true }); for (c
 
 export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
-/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that ended by our signal returns 0. */
+/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that ended by a signal that we sent returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
@@ -43,9 +43,10 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false;
-  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (stopped ? 0 : s!)); }); });
+  const ours = new Set<NodeJS.Signals>(); // Ctrl-C and a kill from outside are not ours: the caller must see them
+  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (ours.has(s!) ? 0 : s!)); }); });
   const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
-  const send = (signal: NodeJS.Signals) => { try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
+  const send = (signal: NodeJS.Signals) => { ours.add(signal === 'SIGUSR2' ? 'SIGKILL' : signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
   const stop = () => {
     if (over || stopped) return;
@@ -53,7 +54,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
     later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
     later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
   };
-  const ignore = () => { if (alone) stop(); stopped = true; }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
+  const ignore = () => { if (alone) stop(); }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
   process.on('SIGINT', ignore);
   try {
     if (o.drive) {

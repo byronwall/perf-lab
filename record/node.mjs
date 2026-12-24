@@ -46,7 +46,7 @@ function stack(below, deep = 16) {
 const types = new Map(), typeNames = [], delays = new Map(), loop = performance.nodeTiming.uvMetricsInfo ? performance.nodeTiming : null;
 const typeId = t => { let n = types.get(t); if (n === undefined) { types.set(t, n = typeNames.length); typeNames.push(t); } return n; };
 const PROMISE = typeId('PROMISE'), quiet = new Set(['TickObject', 'Microtask'].map(typeId)), promises = new Set();
-let made = null; const ends = new Map(); // the promises made during a timed call, and the span that ends when one of them settles
+let made = null; const settled = new Set(), ends = new Map(); // the promises made during a timed call, those that settled before it returned, and the span that ends when one settles
 function init(id, type, trigger, resource) {
   if (writing) return;
   const n = typeId(type);
@@ -60,7 +60,7 @@ const hook = createHook({
   init,
   before(id) { if (!writing) put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
   after(id) { if (!writing) put(AFTER, id, 0, 0, now()); },
-  promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
+  promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { promises.delete(id); ends.delete(id); },
 });
 
@@ -92,7 +92,9 @@ function timed(owner, method, label) {
     const outer = made, mine = made = new WeakMap(); let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; } finally { made = outer; }
     // Nothing is attached to the program's promise: a handler would hide a failure that it does not catch, or change the order.
     const id = r instanceof Promise ? mine.get(r) : undefined;
-    if (id === undefined) end(); else ends.set(id, s);
+    // Settled already, such as a call that was cancelled before it began. A promise that follows another settles again later, so it stays in `ends`.
+    if (id === undefined || settled.has(id)) end(); if (id !== undefined) ends.set(id, s);
+    if (!made) settled.clear();
     return r;
   } }[method];
   Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;

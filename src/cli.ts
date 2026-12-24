@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
 import { parseArgs } from 'node:util';
 import { load } from './load.ts';
 import { visit } from './browser.ts';
@@ -50,6 +51,14 @@ function report(out: string) {
 }
 const openFile = (file: string) => spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [file], { stdio: 'ignore', detached: true }).unref();
 
+/** Ends this process the way the program ended. */
+function endAs(code: number | NodeJS.Signals) {
+  if (typeof code === 'number') { process.exitCode = code; return; }
+  process.exitCode = 128 + constants.signals[code]; // if the signal does not end us
+  const none = () => {}; try { process.on(code, none); process.off(code, none); } catch {} // Node ignores SIGPIPE; this gives a signal its default effect again
+  process.kill(process.pid, code);
+}
+
 try {
   if (verb === 'why') {
     const cmd = dash < 0 ? [] : rest.slice(dash + 1);
@@ -60,7 +69,8 @@ try {
     const code = await record(cmd, { out, title: o.title, light: o.light, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
-    try { report(out); } finally { if (typeof code === 'string') process.kill(process.pid, code); else process.exitCode = code; }
+    try { report(out); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); }
+    endAs(code);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
     await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
