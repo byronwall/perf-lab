@@ -518,11 +518,14 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       default: {
         f.title = `The recorder cannot explain ${ms(top.us)} (${Math.round(100 * top.us / E)}%) of ${name}.`;
         ev(`The longest gap is ${ms(s.t1 - s.t0)}${where(s.node) ? `, after ${where(s.node)}` : ''}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1 });
+        // Time in which a callback was ready and its thread ran nothing is not a wait of the program.
+        const idle = byRoot.get(ex)!.segs.reduce((v, y) => v + (y.cause === 'unknown' && y.idle ? y.t1 - y.t0 : 0), 0);
+        if (idle > 0) ev(`For ${ms(Math.min(idle, top.us))} of it, a callback was ready and its thread ran nothing. The machine gave the thread no CPU then, or the runtime ran code that the recorder does not see.`);
         for (const gap of rec.meta.gaps.slice(0, 2)) ev(gap);
         ev(n > 1 ? `${plural(n, 'request')} have ${ms(x.total)} of unknown time in all.` : '');
         f.known = 'none'; f.how = 'No recorded event says what ended this wait.';
         f.saving = { us: 0, worst: 0, verdict: 'bound', replayed: false, text: 'Unknown.' };
-        f.next = 'Name the call with the SDK, or record the library that it uses.';
+        f.next = idle >= 0.5 * top.us ? 'Record again while the machine does nothing else.' : 'Name the call with the SDK, or record the library that it uses.';
       }
     }
     // Nothing says that this code or call can be faster, so the saving is given for each 10%. It ranks as if half could go.

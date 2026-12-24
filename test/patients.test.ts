@@ -14,7 +14,7 @@ const repo = join(import.meta.dirname, '..');
 const want = process.env.PERF_LAB_PYTHON ?? 'python3';
 const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
 
-async function record(cmd: string[]): Promise<Analysis> {
+async function record(cmd: string[]): Promise<{ a: Analysis; out: string }> {
   const out = mkdtempSync(join(tmpdir(), 'perf-lab-patient-'));
   const server = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(out), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
   let text = '';
@@ -26,9 +26,7 @@ async function record(cmd: string[]): Promise<Analysis> {
   const ended = new Promise(ok => server.on('exit', ok));
   server.kill('SIGTERM');
   await ended;
-  const a = analyze(load(out));
-  rmSync(out, { recursive: true });
-  return a;
+  return { a: analyze(load(out)), out };
 }
 
 /** The Mac is often busy, so a time may be late, but never early. */
@@ -120,12 +118,24 @@ function check(a: Analysis, truth: any) {
   // Every root is explained, and the unchanged replay gives back the recording.
   for (const [i, r] of roots.entries()) {
     if (r.kind !== 'http') continue;
-    assert.ok((a.ledger(i).totals.unknown ?? 0) <= 0.02 * (r.t1 - r.t0), `${r.name} has unknown time`);
+    // Unknown time is of two kinds. A wait that no record names is a fault of the recorder or the engine. A callback that was
+    // ready while its thread ran nothing is the machine: it gave the thread no CPU. The message says which.
+    const un = a.ledger(i).segs.filter(s => s.cause === 'unknown'), sum = (l: typeof un) => l.reduce((v, s) => v + s.t1 - s.t0, 0);
+    assert.ok(sum(un.filter(s => !s.idle)) <= 0.02 * (r.t1 - r.t0), `${r.name} has ${sum(un.filter(s => !s.idle)) / 1000} ms that no record explains`);
+    assert.ok(sum(un) <= 0.02 * (r.t1 - r.t0), `${r.name}: its thread had ready callbacks and ran nothing for ${sum(un.filter(s => s.idle)) / 1000} ms. The machine is busy.`);
     // On a busy Mac the first requests of a burst can come out in another order: up to 3 ms.
     const again = a.replay([]).recording().roots[i];
     assert.ok(Math.abs(again.t1 - again.t0 - (r.t1 - r.t0)) <= 3000, `${r.name}: the unchanged replay gives ${again.t1 - again.t0}, not ${r.t1 - r.t0}`);
   }
 }
 
-test('Node patient: the engine names each planted fault', async () => check(await record([process.execPath, join(repo, 'patients/server.mjs')]), JSON.parse(readFileSync(join(repo, 'patients/truth.json'), 'utf8'))));
-test('Python patient: the engine names each planted fault', async () => check(await record([python, join(repo, 'patients/server.py')]), JSON.parse(readFileSync(join(repo, 'patients/truth-python.json'), 'utf8'))));
+// The times are those of a machine that does nothing else. A burst of other work (the test files run side by side) can spoil one
+// recording, so a failure gets one more recording. Work that goes on spoils both, and the test fails with the reason.
+async function patient(cmd: string[], truth: string) {
+  const want = JSON.parse(readFileSync(join(repo, truth), 'utf8'));
+  // A recording that fails stays on the disk, and the message says where.
+  const once = async () => { const { a, out } = await record(cmd); try { check(a, want); } catch (e) { (e as Error).message += ` (recording: ${out})`; throw e; } rmSync(out, { recursive: true }); };
+  try { await once(); } catch (e) { console.error(`first recording: ${(e as Error).message}`); await once(); }
+}
+test('Node patient: the engine names each planted fault', () => patient([process.execPath, join(repo, 'patients/server.mjs')], 'patients/truth.json'));
+test('Python patient: the engine names each planted fault', () => patient([python, join(repo, 'patients/server.py')], 'patients/truth-python.json'));

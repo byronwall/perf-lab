@@ -15,6 +15,9 @@ export type Seg = {
   cause: Cause;
   /** In a wait for another root (lock, pool, shared, request): what that root did at this time. */
   doing?: Cause;
+  /** On unknown time: the callback was ready and its thread ran nothing. The machine gave the thread no CPU, or the runtime ran code
+   *  that the recorder does not see. */
+  idle?: true;
   /** The node that ran or waited. */
   node: Id;
   /** The thread, for code that ran and for time in a queue. Else -1. */
@@ -93,7 +96,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         if (io) put(p.t0, waitCause(g, node), node, -1, own(node), guess ? 'inferred' : 'measured');
         // Nothing ran, so this is not time in a queue. The node waited on: for the other root that settled its promise, as a bound
         // (the thread may be blocked in the call), else for a thing that no record names.
-        else if (!dust) { const keep = via; via ??= foreign(node); put(p.t0, 'unknown', node, -1, own(node), via ? 'bound' : 'none'); via = keep; }
+        else if (!dust) { const keep = via, k = rev.length; via ??= foreign(node); put(p.t0, 'unknown', node, -1, own(node), via ? 'bound' : 'none'); if (!via && rev.length > k) rev[k].idle = true; via = keep; }
         else if (!q || by < 0) put(p.t0, 'run', node, th, own(node), 'inferred');
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
         else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');

@@ -76,7 +76,7 @@ type Plan = {
   depAt: Int32Array; dep: Int32Array;
   /** An inferred need: a join waits for work that ended before it in the recording. */
   softAt: Int32Array; soft: Int32Array; softCount: Int32Array;
-  hReq: Int32Array; hReqOff: Float64Array; hLag: Float64Array; hRel: Int32Array; hRelOff: Float64Array; hDur: Float64Array; hRun: Int32Array; hSvc: Float64Array; hSkip: Uint8Array;
+  hReq: Int32Array; hReqOff: Float64Array; hLag: Float64Array; hRel: Int32Array; hRelOff: Float64Array; hDur: Float64Array; hRun: Int32Array; hSvc: Float64Array; /** For work on a thread of a pool: how long that thread took to take it after a place was free. */ hWake: Float64Array; hSkip: Uint8Array;
   reqIn: Map<Id, Id[]>; relIn: Map<Id, Id[]>;
   /** Where a root starts and ends: a run and an offset in it. `r0Lead`: the root began this long before its first run was ready. `r1Tail`: it ended this long after its last run. */
   r0: Int32Array; r0Off: Float64Array; r0Lead: Float64Array; r1: Int32Array; r1Off: Float64Array; r1Tail: Float64Array;
@@ -121,7 +121,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     pred2: new Int32Array(M).fill(-1), off2: new Float64Array(M), dep2At: new Int32Array(0), dep2: new Int32Array(0), cross: [], stock: new Set(), hand: new Int32Array(M).fill(-1),
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
-    hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
+    hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hWake: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
     r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), side: new Map(), answered: new Map(), inside: new Map(), near: new Map(), slack: new Float64Array(M), slackRoots: new Set(), fixedAt: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
@@ -286,6 +286,20 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   for (let r = M - 1; r >= 0; r--) { const k = r + 1 < M && runs[r + 1].thread === runs[r].thread ? Math.min(nat[r], K0[r + 1]) : nat[r]; K0[r] = k; P.dK[r] = k - nat[r]; }
   for (let r = M - 1, sec = 0; r >= 0; r--) { sec = r + 1 < M && runs[r + 1].thread === runs[r].thread && K0[r + 1] === K0[r] ? Math.min(P.hi[r], sec) : P.hi[r]; P.dS[r] = sec - P.hi[r]; }
   [P.depAt, P.dep] = csr(M, P.pred); [P.dep2At, P.dep2] = csr(M, P.pred2);
+  // Work for a thread of a pool starts when that thread takes it. With a place free, that is still not at once: the thread must wake
+  // up, or be made first (5 ms on a busy machine). The replay keeps that time: from when a place was free to the grant.
+  {
+    const ev: [Us, number, Id][] = [];
+    g.holds.forEach((hd, h) => { if (g.resources[hd.resource].kind !== 'threads' || hd.grant < 0 || P.hRun[h] < 0) return; ev.push([hd.grant, 1, h]); if (hd.release >= 0) ev.push([hd.release, 0, h]); });
+    ev.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
+    const used = new Map<Id, number>(), full = new Map<Id, Us>();
+    for (const [t, grant, h] of ev) {
+      const hd = g.holds[h], res = hd.resource, n = used.get(res) ?? 0;
+      if (!grant) { if (n >= g.resources[res].capacity) full.set(res, t); used.set(res, n - 1); continue; }
+      P.hWake[h] = Math.max(0, t - Math.max(hd.request, full.get(res) ?? -Infinity));
+      used.set(res, n + 1);
+    }
+  }
   for (const p of g.handover.keys()) { P.stock.add(nodes[p].root); P.stock.add(nodes[nodes[p].settler].root); }
   const into = (m: Map<Id, Id[]>, r: Id, h: Id) => { const l = m.get(r); if (l) l.push(h); else m.set(r, [h]); };
   g.holds.forEach((hd, h) => {
@@ -405,7 +419,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
     const res = g.holds[h].resource, r = P.hRun[h], k = m.hf[res] * (r >= 0 ? WF(r) : 1);
     if (inUse[res]++ >= m.cap[res]) over.add(h);
     G[h] = now;
-    if (r >= 0) cond(r, now + P.hSvc[h] * k, true, from);
+    if (r >= 0) cond(r, now + P.hSvc[h] * k + P.hWake[h], true, from);
     if ((P.hRel[h] < 0 || m.hf[res] !== 1) && !Number.isNaN(P.hDur[h])) push(now + P.hDur[h] * k, 0, h);
     else if (early[h]) push(now, 0, h);
   };
