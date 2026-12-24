@@ -96,7 +96,11 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
-      const r = g.nr[j], run = runs[r], known = ready(g, n, r)[1], hi = Math.max(known, busyFrom[r]), late = hi - known;
+      const r = g.nr[j], run = runs[r], known = ready(g, n, r)[1];
+      // Was the thread idle at the time the run could first have run? Then it was not ready yet. If the thread was busy, the run was in its queue.
+      let lo = g.trAt[run.thread], up = r;
+      while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t0 <= known) lo = k + 1; else up = k; }
+      const idle = busyFrom[r] > known && (lo === g.trAt[run.thread] || runs[lo - 1].t1 + 50 < known), hi = !idle ? known : busyFrom[r] === run.t0 ? run.t0 : Math.max(known, runs[r - 1].t1), late = hi - known; // as late as the recorded order allows
       P.dur[r] = run.t1 - run.t0;
       P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
       P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
@@ -104,7 +108,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       // A later run of a node, and a run with no cause, come from outside: they keep their time.
       // But a later callback of one I/O call or timer (more data, the close of a pipe) is part of that call: it moves with the call.
       const later = j > g.nrAt[n];
-      if (nd.kind === 'entry' || (later && nd.kind !== 'io' && nd.kind !== 'timer')) { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
+      if (nd.kind === 'entry' || (later && (nd.root < 0 || (nd.kind !== 'io' && nd.kind !== 'timer')))) { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
       if (!later && h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
