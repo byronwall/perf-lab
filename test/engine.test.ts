@@ -34,6 +34,11 @@ test('oracle: the ledger, the slack, the blame and the replay table of the 100 m
   // A is the longest of the three. Its largest part is the 28 ms on the network.
   assert.deepEqual(a.headline().slice(0, 2).map(h => h.text), ['A took 100 ms.', '28 ms of that (28%) is a wait for network.']);
 
+  // Two fixes that do not add up. A pool with room saves A its 20 ms wait. B off the loop saves B's own 40 ms and nothing for A, which
+  // then waits longer for the pool. Both: A runs 0-2, 30-34, 34-35, 55-59 and saves 41, with B's 40: 81, not 60.
+  const fs = a.findings(), id = (kind: string) => fs.find(f => f.kind === kind)!.id;
+  assert.deepEqual(a.pairs().find(p => p.a === id('pool-wait') && p.b === id('loop-blocked')), { a: id('pool-wait'), b: id('loop-blocked'), alone: [ms(20), ms(40)], both: ms(81) });
+
   const fastB: Change = { speed: { root: o.B }, k: 2 }, fastQuery: Change = { speed: { node: o.n.cq }, k: 2 };
   for (const [changes, now] of [[[], 100], [[fastB], 100], [[fastQuery], 81], [[fastB, fastQuery], 67.5]] as [Change[], number][]) {
     const out = a.replay(changes).of(o.A);

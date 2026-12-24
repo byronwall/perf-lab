@@ -26,6 +26,7 @@ export type { Stall } from './stalls.ts';
 /** Roots of one name. Times are of the roots that ended. */
 export type RootGroup = { name: string; roots: Id[]; open: number; failed: number; p50: Us; p95: Us; max: Us; /** Sum of every ledger, by cause. */ totals: Partial<Record<Cause, Us>> };
 
+export type Pair = { /** Ids of two findings. */ a: string; b: string; alone: [Us, Us]; both: Us };
 export type Analysis = ReturnType<typeof analyze>;
 
 /** Everything is made at first use and kept. One ledger costs time in proportion to its path; the replay plan is made once. */
@@ -99,8 +100,24 @@ export function analyze(rec: Recording) {
     return out;
   };
   const fnd = (): Finding[] => fs ??= findings(g, ledgers(), R.replay);
+  /** Fixes that do not add up. For each two of the first 6 findings with a change to replay: the saving of each alone and of both,
+   *  over all requests, when the two alone differ from both by over 10%. Less than the sum: they hide the same wait, or the second
+   *  waits behind the first. More: each alone only moves the wait to the other. Stops after about 5 s of replays. */
+  let prs: Pair[] | undefined;
+  const pairs = (): Pair[] => {
+    if (prs) return prs;
+    const top = fnd().filter(f => f.change && !f.minor).slice(0, 6), t0 = Date.now(), out: Pair[] = [];
+    // A finding whose own replay is not valid on its example has no number to add.
+    const alone = top.map(f => { if (Date.now() - t0 > 2000) return NaN; const r = R.replay(f.change!); return r.of(f.exemplar).verdict === 'invalid' ? NaN : Math.max(0, r.saves); });
+    for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) {
+      if (Number.isNaN(alone[i]) || Number.isNaN(alone[j]) || Date.now() - t0 > 5000) continue;
+      const both = Math.max(0, R.replay([...top[i].change!, ...top[j].change!]).saves), sum = alone[i] + alone[j];
+      if (Math.abs(both - sum) > 0.1 * Math.max(both, sum) && Math.abs(both - sum) >= 1000) out.push({ a: top[i].id, b: top[j].id, alone: [alone[i], alone[j]], both });
+    }
+    return prs = out.sort((x, y) => Math.abs(y.both - y.alone[0] - y.alone[1]) - Math.abs(x.both - x.alone[0] - x.alone[1]));
+  };
   return {
-    headline,
+    headline, pairs,
     rec, graph: g,
     /** Recorded resources and holds, then the inferred ones. Segments and changes index these. */
     resources: g.resources, holds: g.holds,
