@@ -9,8 +9,8 @@ import { findings, type Finding } from './findings.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger } from './ledger.ts';
-export type { Ledger, Seg, Off, Culprit } from './ledger.ts';
+export { ledger, steps } from './ledger.ts';
+export type { Ledger, Seg, Off, Culprit, Step } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';
 export { blame } from './blame.ts';

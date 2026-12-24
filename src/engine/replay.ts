@@ -3,7 +3,7 @@
  *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
  *  order of arrival). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, runHolding, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
+import { graph, ready, runHolding, runBefore, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -59,7 +59,8 @@ type Plan = {
   softAt: Int32Array; soft: Int32Array; softCount: Int32Array;
   hReq: Int32Array; hReqOff: Float64Array; hLag: Float64Array; hRel: Int32Array; hRelOff: Float64Array; hDur: Float64Array; hRun: Int32Array; hSvc: Float64Array; hSkip: Uint8Array;
   reqIn: Map<Id, Id[]>; relIn: Map<Id, Id[]>;
-  r0: Int32Array; r0Off: Float64Array; r1: Int32Array; r1Off: Float64Array;
+  /** Where a root starts and ends: a run and an offset in it. `r0Lead`: the root began this long before its first run was ready. `r1Tail`: it ended this long after its last run. */
+  r0: Int32Array; r0Off: Float64Array; r0Lead: Float64Array; r1: Int32Array; r1Off: Float64Array; r1Tail: Float64Array;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
 };
@@ -83,7 +84,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), losers: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(),
   };
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
@@ -124,9 +125,13 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   });
   const softFrom: number[] = [], softTo: number[] = [];
   roots.forEach((R, i) => {
-    P.r0[i] = runHolding(g, R.first, R.t0); if (P.r0[i] >= 0) P.r0Off[i] = R.t0 - runs[P.r0[i]].t0;
-    if (R.t1 < 0) return;
-    P.r1[i] = runHolding(g, R.last, R.t1); if (P.r1[i] >= 0) P.r1Off[i] = R.t1 - runs[P.r1[i]].t0;
+    P.r0[i] = runHolding(g, R.first, R.t0);
+    if (P.r0[i] >= 0) P.r0Off[i] = R.t0 - runs[P.r0[i]].t0;
+    else if (R.first >= 0 && firstRun(g, R.first) >= 0) { const r = P.r0[i] = firstRun(g, R.first); P.r0Lead[i] = Math.max(0, P.hi[r] - R.t0); } // a click, or a job: it began before its code could run
+    if (R.t1 < 0 || R.last < 0) return;
+    P.r1[i] = runHolding(g, R.last, R.t1);
+    if (P.r1[i] >= 0) P.r1Off[i] = R.t1 - runs[P.r1[i]].t0;
+    else if ((P.r1[i] = runBefore(g, R.last, R.t1)) >= 0) { const x = runs[P.r1[i]]; P.r1Off[i] = x.t1 - x.t0; P.r1Tail[i] = R.t1 - x.t1; } // a command: the process ended after its last code
     const L = ledgerOf(i), on = new Set(L.path);
     for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
@@ -136,7 +141,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       let lo = 0, hi = L.joins.length;
       while (lo < hi) { const m = (lo + hi) >> 1; if (L.joins[m].t < runs[r].t1) lo = m + 1; else hi = m; }
       const j = L.joins[lo];
-      if (j && j.run !== r && nodes[runs[j.run].node].root === i && P.runHold[j.run] < 0 && P.pred[j.run] >= 0) { softFrom.push(r); softTo.push(j.run); P.softCount[j.run]++; }
+      // Only from a run that began before the join's run, so that no need can turn back on itself.
+      if (j && (runs[r].t0 < runs[j.run].t0 || (runs[r].t0 === runs[j.run].t0 && r < j.run)) && nodes[runs[j.run].node].root === i && P.runHold[j.run] < 0 && P.pred[j.run] >= 0) { softFrom.push(r); softTo.push(j.run); P.softCount[j.run]++; }
     }
   });
   const [at, idx] = csr(M, softFrom);
@@ -217,7 +223,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
       default: { // a thread is free
         if (busy[id] > now) break;
         if (!queue[id].a.length) { idle[id] = 1; break; }
-        const r = queue[id].pop(), f = F(r), s = now + P.lat[r], t1 = s + P.dur[r] * f;
+        const r = queue[id].pop(), f = F(r), s = now + P.lat[r] * WF(r), t1 = s + P.dur[r] * f;
         start[r] = s; end[r] = t1; busy[id] = t1; push(t1, 3, id);
         for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
         for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true);
@@ -229,7 +235,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
     }
   }
   const el = new Float64Array(roots.length).fill(NaN);
-  for (let i = 0; i < roots.length; i++) if (P.r0[i] >= 0 && P.r1[i] >= 0) el[i] = start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]) - (start[P.r0[i]] + P.r0Off[i] * F(P.r0[i]));
+  for (let i = 0; i < roots.length; i++) if (P.r0[i] >= 0 && P.r1[i] >= 0) el[i] = start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]) + P.r1Tail[i] - (Number.isNaN(P.r0Lead[i]) ? start[P.r0[i]] + P.r0Off[i] * F(P.r0[i]) : rdy[P.r0[i]] - P.r0Lead[i]);
   return { start, end, rc, G, reqT, relT, el, softBy, over };
 }
 

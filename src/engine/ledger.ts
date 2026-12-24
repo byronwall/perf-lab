@@ -48,6 +48,7 @@ export type Ledger = {
 type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
 const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;
 export const waitCause = (g: Graph, n: Id): Cause => { const nd = g.rec.nodes[n]; return nd.kind === 'timer' ? 'timer' : nd.io ? ioCause(nd.io.kind) : 'unknown'; };
+const DUST = 50;
 const heldCause = (kind: string): Cause => kind === 'lock' ? 'lock' : kind === 'pool' ? 'pool' : 'threadpool';
 
 export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
@@ -68,10 +69,19 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
   /** Adds [a, t] on a thread, split by what the thread did. `self` is the run that the node itself did, or -1 for time in the queue. */
   const onThread = (a: Us, node: Id, th: Id, self: Id) => {
-    const ps = pieces(g, th, a, t), root = nodes[node].root;
+    const ps = pieces(g, th, a, t), root = nodes[node].root, nd = nodes[node], io = nd.kind === 'timer' || nd.kind === 'io';
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i], who = p.id >= 0 ? runs[p.id].node : -1, c = own(who);
-      if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
+      if (p.kind === 0 && self < 0) {
+        // The thread did nothing while the node was ready. A timer or I/O callback that came late: the wait lasted longer than asked.
+        // A gap under 50 us between two callbacks is the runtime's own cost: it goes to the run beside it.
+        const q = ps[i + 1] ?? ps[i - 1], dust = p.t1 - p.t0 < DUST, by = q && q.id >= 0 ? runs[q.id].node : -1;
+        if (io) put(p.t0, waitCause(g, node), node, -1, own(node), 'measured');
+        else if (!dust) put(p.t0, 'queued', node, th, c, 'inferred');
+        else if (!q) put(p.t0, 'run', node, th, own(node), 'inferred');
+        else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
+        else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');
+      } else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
       else if (p.kind === 3) put(p.t0, 'queued', node, th, c, 'inferred');
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
       else put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 ? 'measured' : 'inferred');
@@ -154,7 +164,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   for (const s of segs) {
     totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0;
     // A run of shared plumbing (root -1) on the path is the root's own code.
-    if (s.cause === 'run' && !s.via) { cpuOnPath += s.t1 - s.t0; if (s.root !== rootId) cpu += s.t1 - s.t0; }
+    if (s.cause === 'run' && !s.via) { cpuOnPath += s.t1 - s.t0; if (s.root !== rootId || s.known === 'inferred') cpu += s.t1 - s.t0; }
     if (s.node >= 0 && !on.has(s.node)) { on.add(s.node); path.push(s.node); }
   }
   joins.reverse();
@@ -172,4 +182,35 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     off.push({ node: m, cause: waitCause(g, m), t0: nd.init, t1: done, slack: lo < joins.length ? joins[lo].t - done : e <= t1 ? t1 - done : -1 });
   }
   return { root: rootId, t0: R.t0, t1, open, segs, totals, path, joins, cpu, cpuOnPath, off };
+}
+
+/** One line of a ledger for display: segments next to each other with the same cause and culprit, with dust folded in. */
+export type Step = { t0: Us; t1: Us; cause: Cause; doing?: Cause; by: Culprit; via?: { root: Id; stack: Id }; node: Id; known: Known | 'none'; /** The real segments, in time order, and their time by cause. */ segs: Seg[]; totals: Partial<Record<Cause, Us>> };
+/** The ledger in a few lines. A segment under 0.5% of the root joins the line before it. Each line takes the cause, the culprit and
+ *  the node of the part of it that is longest in all. The times of the real segments stay in `segs`. */
+export function steps(L: Ledger, dust = 0.005): Step[] {
+  const key = (s: Seg) => `${s.cause}|${s.doing ?? ''}|${s.by.root}|${s.by.resource}|${s.via?.root ?? ''}|${s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.cause === 'gc' || s.via ? '' : s.node}`;
+  const min = dust * (L.t1 - L.t0), out: { k: string; segs: Seg[] }[] = [];
+  for (const s of L.segs) { const l = out[out.length - 1], k = key(s); if (l && l.k === k) l.segs.push(s); else out.push({ k, segs: [s] }); }
+  const big: { k: string; segs: Seg[] }[] = [];
+  let lead: Seg[] = [];
+  for (const x of out) {
+    const d = x.segs[x.segs.length - 1].t1 - x.segs[0].t0, l = big[big.length - 1];
+    if (d < min) { if (l) l.segs.push(...x.segs); else lead.push(...x.segs); }
+    else if (l && l.k === x.k) l.segs.push(...x.segs);
+    else { big.push({ k: x.k, segs: [...lead, ...x.segs] }); lead = []; }
+  }
+  if (lead.length) big.push({ k: '', segs: lead });
+  return big.map(x => {
+    const sum = new Map<string, { us: Us; seg: Seg }>(), totals: Partial<Record<Cause, Us>> = {};
+    let top: { us: Us; seg: Seg } | undefined;
+    for (const s of x.segs) {
+      const k = key(s), d = s.t1 - s.t0, e = sum.get(k) ?? sum.set(k, { us: 0, seg: s }).get(k)!;
+      e.us += d; if (d > e.seg.t1 - e.seg.t0) e.seg = s;
+      totals[s.cause] = (totals[s.cause] ?? 0) + d;
+      if (!top || e.us > top.us) top = e;
+    }
+    const s = top!.seg;
+    return { t0: x.segs[0].t0, t1: x.segs[x.segs.length - 1].t1, cause: s.cause, doing: s.doing, by: s.by, via: s.via, node: s.node, known: s.known, segs: x.segs, totals };
+  });
 }
