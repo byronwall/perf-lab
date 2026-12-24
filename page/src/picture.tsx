@@ -1,12 +1,12 @@
 /** Bars of time on one axis, one row for each request or run. Findings, Who and Slow all draw with it. */
 import { createMemo, For, Show, type JSX } from 'solid-js';
-import { CAUSE_TEXT, type Cause, type Deep, type Seg } from '../../src/engine/index.ts';
+import { CAUSE_TEXT, type Cause, type Deep, type Finding, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, count, data, ms, noun } from './data.ts';
-import { lane } from './request.ts';
-import { bareName, mixed, whoRan, type Event } from './events.ts';
+import { a, count, data, elapsed, ms, noun, threadName } from './data.ts';
+import { blocks, lane, model, whole } from './request.ts';
+import { bareName, events, mixed, type Event } from './events.ts';
 import { colorOf, inkOn, P } from './look.ts';
-import { hideTip, openRoot, RootCard, ticks, tip } from './ui.tsx';
+import { Head, hideTip, openRoot, RootCard, ticks, tip } from './ui.tsx';
 
 export type Bar = { t0: number; t1: number; color: string; /** The start or the end is an estimate. */ est?: boolean; pale?: boolean; text?: string; tip?: () => JSX.Element };
 export type PRow = { label: string; sub?: string; root?: Id; bars: Bar[]; value?: string; strong?: boolean; head?: string };
@@ -77,3 +77,32 @@ export function EventPicture(p: { e: Event; width: number; most?: number; keep?:
 }
 export const Marks = () => <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true"><defs>
   <pattern id="est" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" x2="0" y1="0" y2="6" stroke={P().panel} stroke-width="5" stroke-opacity=".72" /></pattern></defs></svg>;
+
+const KEEP = 6;
+/** What a finding says, drawn from the recording: the blocker over those that waited, or the steps of the example. It always takes the same place. */
+export function Proof(p: { f: Finding; width: number }) {
+  const m = createMemo((): { win: [number, number]; rows: PRow[]; left: number; band?: [number, number]; zero: number; what: string } | undefined => {
+    const f = p.f, ex = f.exemplar; if (ex < 0) return undefined;
+    const r = data.rec.roots[ex], held = f.kind === 'lock-wait' || f.kind === 'pool-wait' || f.kind === 'threadpool-queue', took = f.cost.find(c => c.root === ex)?.us ?? f.at[1] - f.at[0];
+    if (held || f.kind === 'loop-blocked') {
+      const res = f.evidence.find(e => e.resource !== undefined && e.resource >= 0)?.resource, mine = (e: Event) => e.victims.find(v => v.root === ex)?.us ?? 0;
+      const by = new Set((f.change ?? []).flatMap(c => 'speed' in c && 'root' in c.speed ? [c.speed.root!] : [])), sum = (e: Event) => e.victims.reduce((s, v) => s + v.us, 0);
+      const worst = by.size ? events().filter(e => e.resource < 0 && by.has(e.root) && !mixed(e)).sort((x, y) => sum(y) - sum(x))[0] : undefined;
+      if (worst && sum(worst) > took * 0.3) { const m = eventRows(worst, 4); return { ...m, rows: m.rows.slice(0, KEEP), zero: worst.t0, band: [worst.t0, worst.t1], what: 'its worst run, and who waited for it' }; }
+      const e = events().filter(e => (held ? e.resource >= 0 && (res === undefined || e.resource === res) : e.resource < 0) && mine(e) > 0 && e.t1 > f.at[0] - 1 && e.t0 < f.at[1] + 1).sort((x, y) => mine(y) - mine(x))[0];
+      if (e && mine(e) > took * 0.3) { const m = eventRows(e, held ? 3 : 5); return { ...m, rows: m.rows.slice(0, KEEP), zero: held ? m.win[0] : e.t0, band: held ? undefined : [e.t0, e.t1], what: held ? 'who had it, and who waited' : 'one run, and who waited for it' }; }
+    }
+    const t0 = r.t0, end = t0 + (elapsed(ex) || 1), L = whole(ex), least = (end - t0) / 260, name = (i: Id) => ({ label: data.rec.roots[i].name, sub: `#${i}`, root: i });
+    const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: b.est * 2 > b.t1 - b.t0, text: CAUSE_TEXT[b.cause], tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b></> })) });
+    const zero = t0, win: [number, number] = [t0, end];
+    if (f.kind === 'loop-blocked' || f.kind === 'gc') {
+      // Many short pieces: the whole request, over what its thread ran.
+      const th = L.segs.find(s => s.t1 > f.at[0] && s.thread >= 0)?.thread ?? 0, near = f.cost.filter(c => c.root !== ex && data.rec.roots[c.root].t0 < end && data.rec.roots[c.root].t0 + elapsed(c.root) > t0).slice(0, KEEP - 2).map(c => c.root);
+      const ran: PRow = { label: `Thread ${threadName(th)}`, strong: true, bars: lane(th, t0, end, least).filter(b => b.us > least * 0.4).map(b => ({ t0: b.t0, t1: b.t1, color: b.root === ex ? P().busy : P().ink, text: b.root < 0 ? `no ${noun(1)}` : data.rec.roots[b.root].name, tip: () => <><b>{b.root < 0 ? `Code of no ${noun(1)}` : `${data.rec.roots[b.root].name} #${b.root}`} <span class="right">{ms(b.us)}</span></b></> })) };
+      return { win, zero, left: 190, rows: [ran, bar(ex, true), ...near.map(i => bar(i))], what: near.length ? 'the thread, the example, and others that lost time then' : 'the thread, and the example' };
+    }
+    const all = model(ex).rows.slice(1).filter(x => x.t1 > x.t0), big = [...all].sort((x, y) => y.onUs - x.onUs || y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, KEEP - 1), rows = all.filter(x => big.includes(x));
+    return { win, zero, left: 190, band: f.kind === 'serial-awaits' || f.kind === 'own-code' ? undefined : f.at[1] > f.at[0] ? f.at : undefined, what: 'the example, and its steps on the path', rows: [bar(ex, true), ...rows.map((x): PRow => ({ label: x.label || x.sub, sub: undefined, root: ex, value: x.onUs > 0 ? ms(x.onUs) : '', bars: [...x.open.slice(0, 60).map(o => ({ t0: o[0], t1: o[1], color: P().wait })), ...x.path.filter(o => o.t1 - o.t0 > least * 0.3).map(o => ({ t0: o.t0, t1: o.t1, color: colorOf(o.cause), est: o.est, text: CAUSE_TEXT[o.cause], tip: () => <><b>{CAUSE_TEXT[o.cause]} <span class="right">{ms(o.t1 - o.t0)}</span></b></> }))] }))] };
+  });
+  return <div class="proof"><Head t={`What ${p.f.id} looks like`} sub={m()?.what ?? ''} /><Show when={m()} fallback={<div class="noproof sub">No {noun(1)} waited for it, so there is no example.</div>}>{m => <Picture win={m().win} zero={m().zero} width={p.width} left={m().left} rows={m().rows} keep={KEEP} band={m().band} label={`An example of ${p.f.title}`} />}</Show></div>;
+}

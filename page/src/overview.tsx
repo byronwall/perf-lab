@@ -40,7 +40,7 @@ export function Overview() {
   const time = rec.roots.map((_, i) => Math.max(elapsed(i), 10)), low = Math.log10(Math.min(...time, 1e3)) - 0.08, high = Math.log10(time.reduce((x, y) => Math.max(x, y), low + 1)) + 0.08;
   const y = (us: number) => NAMES + PLOT - (Math.log10(Math.max(us, 10)) - low) / (high - low || 1) * PLOT;
   let W = 1000; const x = (t: number) => L + t / end * (W - L - R), T = (px: number) => Math.max(0, Math.min(end, (px - L) / (W - L - R) * end));
-  const top = runs().slice(0, 5), wide = runs().filter(e => e.t1 - e.t0 >= end / 1000).slice(0, 200);
+  const top = runs().filter(e => e.t1 - e.t0 >= 3000).slice(0, 5), wide = runs().filter(e => e.t1 - e.t0 >= end / 1000).slice(0, 200);
   // The order in which dots are drawn: requests that waited for others last, so that they are on top.
   const order = rec.roots.map((_, i) => i).sort((p, q) => main[q] - main[p]);
   const [hover, setHover] = createSignal<{ x: number; root: Id; e?: Event }>(), [drag, setDrag] = createSignal<[number, number]>();

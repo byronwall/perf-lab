@@ -2,10 +2,11 @@
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
-import { analyze, site, type Analysis } from './engine/index.ts';
+import { analyze, site, type Analysis, type Change } from './engine/index.ts';
 import { load } from './load.ts';
 import type { PageData, Source } from '../page/src/shape.ts';
 import { LISTS, pack } from '../page/src/pack.ts';
+import { lost } from '../page/src/lost.ts';
 
 const TEMPLATE = resolve(import.meta.dirname, '../page/dist/index.html'), AROUND = 6, CAP = 400_000;
 
@@ -65,11 +66,24 @@ function names({ rec }: Analysis): Record<number, string> {
 /** Files of the user's code that changed after the recording began: their lines are not the lines that ran. */
 const changed = ({ rec }: Analysis) => [...new Set(rec.frames.filter(f => f.kind === 'own' && isAbsolute(f.file)).map(f => f.file))].filter(f => { try { return statSync(f).mtimeMs > Date.parse(rec.meta.date) + 1000; } catch { return false; } });
 
+/** The first findings fixed one after the other: what all requests save after each step. Stops after about 4 s. */
+function order(a: Analysis): PageData['order'] {
+  const out: PageData['order'] = [], t0 = Date.now(), changes: Change[] = [];
+  for (const f of a.findings().filter(f => f.change && !f.minor).slice(0, 7)) {
+    if (Date.now() - t0 > 4000) break;
+    const r = a.replay([...changes, ...f.change!]); if (r.invalid) continue;
+    let total = 0, sure = 0; a.rec.roots.forEach((_, i) => { const o = r.of(i), us = lost(o) ? 0 : o.saves; total += us; if (o.verdict === 'replay') sure += us; });
+    const had = out.at(-1)?.total ?? 0; if (total < had + 100) continue;
+    changes.push(...f.change!); out.push({ id: f.id, total, sure: sure > total * 0.5 });
+  }
+  return out;
+}
+
 /** Writes `page.html` into the folder of a recording and returns its path. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir))): string {
   if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
   const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
-  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a) } satisfies Record<keyof PageData, unknown>;
+  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a), story: a.headline(), pairs: a.pairs(), order: order(a) } satisfies Record<keyof PageData, unknown>;
   // JSON has no Infinity. A change with k = Infinity removes the thing.
   const json = JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v), out = join(dir, 'page.html');
   writeFileSync(out, readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => gzipSync(json).toString('base64')));

@@ -1,6 +1,7 @@
 /** Replays off the main thread. It holds its own copy of the recording and runs the same engine. */
 import { analyze, ledger, CAUSE_TEXT, ms, type Analysis, type Change, type Cause, type Limit } from '../../src/engine/index.ts';
 import { unpack } from './bytes.ts';
+import { lost } from './lost.ts';
 
 export type Ask = { id: number; changes: Change[]; /** Roots to say the next limit of. */ limits?: number[]; /** The root whose changed ledger to send. */ after?: number };
 export type Answer = {
@@ -23,8 +24,7 @@ onmessage = async (e: MessageEvent<Uint8Array<ArrayBuffer> | Ask>) => {
   const out: Answer = { id: q.id, invalid: r.invalid, now: new Float64Array(n), low: new Float64Array(n), verdict: new Uint8Array(n), why: new Uint8Array(n), whys, limits: {} };
   for (let i = 0; i < n; i++) {
     let o = r.of(i);
-    // The replay lost this request: even with no change it does not give back its time, and now nothing is left of it. That is no saving.
-    if (o.verdict === 'bound' && o.now < o.was * 0.02 && o.why.startsWith('The unchanged replay')) o = { ...o, now: o.was, low: o.was, verdict: 'invalid', why: 'The replay loses this request: also with no change it does not give back its time.' };
+    if (o.verdict !== 'invalid' && lost(o)) o = { ...o, now: o.was, low: o.was, verdict: 'invalid', why: 'The replay loses this request: also with no change it does not give back its time.' };
     let w = whys.indexOf(o.why); if (w < 0) w = whys.push(o.why) - 1;
     out.now[i] = o.now; out.low[i] = o.low; out.verdict[i] = VERDICTS.indexOf(o.verdict); out.why[i] = w;
   }

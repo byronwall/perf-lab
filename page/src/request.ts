@@ -61,6 +61,8 @@ export type Steps = { rows: Row[]; hidden: number; /** The row of a segment. */ 
 /** The steps of one root, with its part of the path: `segs`. Steps under a share of `E` are left out, and counted. A request that another
  *  recorded process answered, and that the path went through, has its own steps under the call. */
 function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, deeper: Map<Id, Steps>): Steps {
+  /** By function: the rows of equal waits, so that a repeated wait finds its row at once. */
+  const twins = new Map<unknown, Map<string, Row[]>>();
   const { rec, graph: g } = a, i = L.root, end = L.t1, least = 0.006;
   const top: Fn = { key: '', name: rec.roots[i].name, place: -1, kids: new Map(), nodes: [], waits: [], depth: 0 };
   const seen = new Map<string, Fn>(), known = new Map<Id, Fn>(), slack = new Map(L.off.map(o => [o.node, o.slack]));
@@ -102,11 +104,11 @@ function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, dee
     const label = held && !nd.io ? a.resources[g.holds[g.nodeHold[n]].resource].name : (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nd.io?.detail || '';
     const run: [number, number][] = first ? [[first.t0, Math.min(first.t1, end)]] : [];
     // The same wait again, later: one row. At the same time: a row of its own.
-    const twin = fn.waits.find(w => w.cause === cause && w.label === label && w.t1 <= nd.init + 1);
+    const tk = `${cause}|${label}`, kin = (twins.get(fn) ?? twins.set(fn, new Map()).get(fn)!), alike = kin.get(tk) ?? kin.set(tk, []).get(tk)!, twin = alike.find(w => w.t1 <= nd.init + 1);
     const m = first ? moments(n) : undefined, late: Piece[] = m && m.ran - m.hi > E * 0.002 ? [{ t0: m.hi, t1: Math.min(m.ran, end), cause: 'queued', est: m.est || m.hi - m.lo > (m.ran - m.hi) * 0.5 }] : [];
     if (twin) { twin.late.push(...late); twin.open.push([nd.init, t1]); twin.runs.push(...run); twin.t1 = t1; twin.times++; waitRow.set(n, twin); continue; }
     const row: Row = { key: `${fn.key}~${n}`, depth: 0, kind: 'wait', label, sub: CAUSE_TEXT[cause], place: placeOf(nd.stack), cause, open: [[nd.init, t1]], runs: run, late: [], path: [], onUs: 0, t0: nd.init, t1, times: 1, slack: s, node: n };
-    row.late = late; fn.waits.push(row); waitRow.set(n, row);
+    if (alike.length < 16) alike.push(row); row.late = late; fn.waits.push(row); waitRow.set(n, row);
   }
   /** The deepest function that waited all through [t0, t1]. */
   const cover = (t0: number, t1: number): Fn | undefined => { let b: typeof holdsOn[number] | undefined; for (const h of holdsOn) if (h.t0 <= t0 + 1 && h.t1 >= t1 - 1 && (!b || h.deep > b.deep || (h.deep === b.deep && h.t0 > b.t0))) b = h; return b?.fn; };
@@ -188,7 +190,7 @@ function steps(L: Ledger, segs: Deep[], all: Deep[], E: number, cap: number, dee
 const models = new Map<Id, Steps>();
 /** The requests with the longest ledgers take the longest to open: build them while nothing else happens. */
 export function warm(): void {
-  const list = data.rec.roots.map((_, i) => i).sort((x, y) => a.ledger(y).segs.length - a.ledger(x).segs.length).slice(0, 12);
+  const g = a.graph, size = (i: Id) => a.ledger(i).segs.length + g.rnAt[i + 1] - g.rnAt[i], list = data.rec.roots.map((_, i) => i).sort((x, y) => size(y) - size(x)).slice(0, 12);
   const next = () => { const i = list.shift(); if (i === undefined) return; model(i); setTimeout(next, 60); }; next();
 }
 /** The rows of a request and of every request that its path went through. */

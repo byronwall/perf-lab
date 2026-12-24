@@ -14,7 +14,7 @@ export let main: Uint8Array;
 let worker: Worker | undefined;
 
 export function start(d: PageData, bytes: Uint8Array<ArrayBuffer>) {
-  data = d; for (const f of d.findings) { f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
+  data = d; for (const f of d.findings) { const c = f.change?.[0]; if (c && 'speed' in c && 'fn' in c.speed) f.title = f.title.replace(/\(anonymous\)(?! \()/, fnName(c.speed.fn!)); f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
   a = analyze(d.rec);
   main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(mainGroup(L.totals)));
   S = makeScope();
@@ -64,7 +64,7 @@ let places: Map<string, string> | undefined;
 export function named(t: string): string {
   if (!t.includes('anonymous')) return t;
   if (!places) { places = new Map(); for (const i in data.names) { const x = data.rec.frames[i]; places.set(`${fileOf(x)}:${x.line}`, data.names[i]); } }
-  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all);
+  return t.replace(/(?:[\w$]+\.)?[(<]anonymous[)>]((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all).replace(/(?:[\w$]+\.)?[(<]anonymous[)>] \(\(?([^\s()]+)\)?:(\d+)\)/g, 'code at $1:$2');
 }
 export const linesAt = (f: Frame, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
@@ -92,7 +92,7 @@ export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
 export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : tidy(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
-export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
+export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d|\()/g, noun(1));
 /** The root that a segment blames, or -1. */
 export const blamed = (s: Seg): Id => s.via ? s.via.root : s.cause === 'queued' || s.cause === 'self' || s.by.resource >= 0 ? s.by.root : -1;
 

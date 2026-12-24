@@ -7,7 +7,7 @@ import { GROUP_OF } from './look.ts';
 import { at, go, view } from './state.ts';
 import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
 import { hidden, model, moments, sampled, whole } from './request.ts';
-import { CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
+import { tenth, CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
 import { FrameInfo } from './views/Code.tsx';
 import { EventInfo, PairInfo, ResourceInfo, WhoStart } from './views/Who.tsx';
 import { CauseInfo, SlowStart } from './views/Slow.tsx';
@@ -46,17 +46,17 @@ export function Inspector() {
 const Nothing = () => <Show when={!S.scope().all} fallback={<><h3>No finding.</h3><p class="sub">No wait and no code of this recording is long enough to report. Choose a {noun(1)} to see where its time went.</p></>}><h3>No finding in this selection.</h3><p class="sub">{many(S.scope().ids.length, noun(1))} of {count(data.rec.roots.length)} are in it.</p><div class="acts"><button class="btn" onClick={() => go({ t: undefined, k: undefined })}>Show the whole recording</button></div></Show>;
 
 /* ---------- a finding ---------- */
-const VERDICT = { replay: 'from a replay', bound: 'at most', invalid: 'no replay' };
 export function FindingInfo(p: { f: Finding }) {
   const f = () => p.f, place = createMemo(() => placeIn(f())), ex = () => f().exemplar;
-  const [r, setR] = createSignal<Answer>();
+  const [r, setR] = createSignal<Answer>(), sure = () => f().saving.replayed && f().saving.verdict === 'replay', with_ = () => data.pairs.flatMap(q => { const o = q.a === f().id ? q.b : q.b === f().id ? q.a : '', x = data.findings.find(x => x.id === o); return x?.saving.replayed && f().saving.replayed && q.alone[0] > 0 && q.alone[1] > 0 ? [{ id: o, both: q.both, sum: q.alone[0] + q.alone[1] }] : []; });
   createEffect(() => { const g = f(); setR(undefined); if (g.change && ex() >= 0) replay(g.change, { after: ex(), limits: [ex()], rank: 2 }).then(x => { if (f() === g) setR(x); }); });
   const prompt = () => [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f()), '', ...(place() >= 0 ? [`Code: ${data.rec.frames[place()].file}:${data.rec.frames[place()].line}`, ''] : []),
     'To see where the time of the example went:', `  node src/cli.ts root ${data.dir} ${ex()}`, 'After the change, record again and compare the finding:', `  node src/cli.ts explain ${data.dir}`].join('\n');
   return <>
     <div class="kick"><Dot c={CAUSE_OF[f().kind]} />Finding {f().id}</div><h3>{f().title}</h3>
     <dl class="kv2">
-      <dt>Saving</dt><dd><Show when={f().saving.us > 0} fallback={f().saving.text}><b class="num">{ms(f().saving.us)}</b> over {many(f().roots.length, noun(1))}, <span class={`verdict ${f().saving.replayed ? f().saving.verdict : 'bound'}`}>{f().saving.replayed ? VERDICT[f().saving.verdict] : 'at most, not replayed'}</span></Show></dd>
+      <dt>Saving</dt><dd><Show when={f().saving.us > 0} fallback={f().saving.text}>{sure() ? '' : 'Up to '}<b class="num">{ms(f().saving.us)}</b> over {many(f().roots.length, noun(1))}{tenth(f()) ? ', for 10% off' : ''}. <span class="sub">{sure() ? 'From a replay.' : f().saving.replayed ? 'The replay gives only a bound.' : 'Not replayed: the time in the ledgers.'}</span></Show></dd>
+      <For each={with_()}>{w => <><dt>With {w.id}</dt><dd>{ms(w.both)} for both, over all {noun()}, not {ms(w.sum)}: {w.both < w.sum ? 'they save the same wait' : 'each alone only moves the wait'}.</dd></>}</For>
       <dt>Known</dt><dd>{f().how}</dd>
       <Show when={f().limits}><dt>Limit</dt><dd>{f().limits}</dd></Show>
     </dl>
