@@ -257,7 +257,23 @@ export function runOfRoot(g: Graph, root: Id, t: Us): Id {
  *  Find when it was there. See `Graph.ioEst`. */
 function ioEnds(g: Graph) {
   const { nodes, runs, roots } = g.rec, N = nodes.length, est = new Float64Array(N).fill(NaN);
-  const busy = (th: Id, a: Us, b: Us) => pieces(g, th, a, b).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0);
+  // The time in a..b in which a thread ran code or was paused: the union of its runs and pauses, with a running sum.
+  const { pauses } = g.rec, idx = g.rec.threads.map((_, th) => {
+    const iv: [Us, Us][] = [];
+    for (let i = g.trAt[th]; i < g.trAt[th + 1]; i++) iv.push([runs[i].t0, runs[i].t1]);
+    if (g.tpAt[th] < g.tpAt[th + 1]) { for (let p = g.tpAt[th]; p < g.tpAt[th + 1]; p++) iv.push([pauses[p].t0, pauses[p].t1]); iv.sort((x, y) => x[0] - y[0]); }
+    const S: Us[] = [], E: Us[] = [], C: Us[] = [0];
+    for (const [x, y] of iv) { const k = S.length - 1; if (k >= 0 && x <= E[k]) { if (y > E[k]) { C[k + 1] += y - E[k]; E[k] = y; } } else if (y > x) { S.push(x); E.push(y); C.push(C[C.length - 1] + y - x); } }
+    return { S, E, C };
+  });
+  const busy = (th: Id, a: Us, b: Us) => {
+    const { S, E, C } = idx[th];
+    let lo = 0, hi = S.length;
+    while (lo < hi) { const m = (lo + hi) >> 1; if (E[m] <= a) lo = m + 1; else hi = m; }
+    const k0 = lo;
+    for (hi = S.length; lo < hi;) { const m = (lo + hi) >> 1; if (S[m] < b) lo = m + 1; else hi = m; }
+    return lo <= k0 ? 0 : C[lo] - C[k0] - Math.max(0, a - S[k0]) - Math.max(0, E[lo - 1] - b);
+  };
   type W = { n: Id; r: Id; lo: Us; hi: Us; stall: Us; site: string; cls: string };
   const waits: W[] = [], clean = new Map<string, number[]>();
   for (let n = 0; n < N; n++) {
