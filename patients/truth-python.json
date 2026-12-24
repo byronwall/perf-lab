@@ -1,0 +1,18 @@
+{
+  "clean":      { "wall": 20,  "cause": "timer", "fix": "none" },
+  "serial":     { "wall": 120, "cause": "timer", "fix": "run 3 independent steps together", "whatif_parallel": 50, "functions": ["load_user", "load_orders", "load_prices"] },
+  "fanout":     { "wall": 100, "cause": "timer", "critical": "slow_shard", "whatif_without_critical": 15 },
+  "race":       { "wall": 30,  "cause": "timer", "not_critical": "the 200 ms loser" },
+  "hog":        { "wall": 120, "cause": "running", "function": "build_report" },
+  "victim":     { "wall": 123, "cause": "blocked by the event loop", "ready_after": 10, "blamed": "hog", "function": "build_report" },
+  "lock":       { "walls": [40, 80, 120, 160], "cause": "waiting for another request", "holder": "lock", "resource": "ledger", "size": 1 },
+  "pool":       { "walls": [50, 50, 100, 100, 150, 150], "cause": "waiting for another request", "holder": "pool", "resource": "db", "size": 2 },
+  "semaphore":  { "walls": [50, 50, 100, 100], "cause": "waiting for another request", "holder": "semaphore", "resource": "gate", "size": 2 },
+  "shared":     { "wall": 90,  "cause": "timer", "owner": "the first request", "note": "the 2 others wait for a task that the first request started" },
+  "threads":    { "cause": "thread pool", "queued": 4, "size": 4, "resource": "hashers", "function": "derive" },
+  "child":      { "wall": 80,  "cause": "child process", "command": "/bin/sleep 0.08" },
+  "chain":      { "wall": 80,  "cause": "running", "turns": 20, "note": "unlike Node, asyncio polls between the turns: other requests can run between them" },
+  "syncsleep":  { "wall": 80,  "cause": "a blocking call on the event loop", "call": "time.sleep", "function": "get_prices_sync", "cpu": 0 },
+  "threadlock": { "walls": [40, 80, 120], "cause": "waiting for another request", "holder": "threadlock", "resource": "stock", "size": 1 },
+  "procpool":   { "walls": [60, 120], "cause": "process pool", "size": 1, "function": "crunch", "job": 60 }
+}
