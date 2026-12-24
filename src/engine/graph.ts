@@ -186,6 +186,8 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
     if (c >= 0 && g.turns[runs[c].thread]) lo = runs[turnAt(g, runs[c].thread, runs[c].turn)].t0 + nd.delay;
   } else if (nd.kind === 'io') {
     if (nd.io?.done != null && nd.io.done >= 0 && prev < 0) lo = hi = nd.io.done;
+    // A thread that is not a loop is blocked in the call itself. Nothing else can hold it, and the call returns when it is done.
+    else if (!g.rec.threads[run.thread].loop) lo = hi = t;
     else if (g.turns[run.thread]) {
       hi = runs[turnAt(g, run.thread, run.turn)].t0;
       const k = turnAt(g, run.thread, run.turn - 1) - 1;

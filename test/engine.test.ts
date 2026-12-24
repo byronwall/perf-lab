@@ -308,6 +308,8 @@ test('broken links: the engine ends on any recording, and each ledger still tile
       const L = a.ledger(i);
       assert.equal(L.segs.reduce((s, x) => s + x.t1 - x.t0, 0), L.t1 - L.t0, `seed ${seed} root ${i}`);
       assert.ok(L.segs.every((s, k) => s.t1 > s.t0 && (k === 0 || s.t0 === L.segs[k - 1].t1)), `seed ${seed} root ${i}`);
+      // Time in a queue names a recorded run that held the thread.
+      assert.ok(L.segs.every(s => !['self', 'queued'].includes(s.doing ?? s.cause) || s.by.node >= 0), `seed ${seed} root ${i}`);
     });
     a.blame(); a.stalls(); a.deep(0); a.cohort(rec.roots[0].name); a.findings({ replays: 2 }); a.replay([{ speed: { root: 0 }, k: 2 }]).of(0);
   }

@@ -94,7 +94,9 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         // A gap under 50 us between two callbacks is the runtime's own cost: it goes to the run beside it.
         const q = ps[i + 1] ?? ps[i - 1], dust = p.t1 - p.t0 < DUST, by = q && q.id >= 0 ? runs[q.id].node : -1;
         if (io) put(p.t0, waitCause(g, node), node, -1, own(node), guess ? 'inferred' : 'measured');
-        else if (!dust) put(p.t0, 'queued', node, th, c, 'inferred');
+        // Nothing ran, so this is not time in a queue. The node waited on: for the other root that settled its promise, as a bound
+        // (the thread may be blocked in the call), else for a thing that no record names.
+        else if (!dust) { const keep = via; via ??= foreign(node); put(p.t0, 'unknown', node, -1, own(node), via ? 'bound' : 'none'); via = keep; }
         else if (!q || by < 0) put(p.t0, 'run', node, th, own(node), 'inferred');
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
         else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');
@@ -103,6 +105,13 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
       else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }
     }
+  };
+  /** For a reaction whose promise another root settled: how it waits for that root. */
+  const foreign = (node: Id): Via | undefined => {
+    const nd = nodes[node], p = nd.kind === 'reaction' ? nd.trigger : -1, s = p < 0 ? -1 : nodes[p].settler, from = s < 0 ? -1 : nodes[s].root, res = g.handover.get(p) ?? -1;
+    if (from < 0 || from === rootId || from === nd.root) return undefined;
+    return nodes[p].type === 'message' ? { cause: 'process', root: from, stack: nodes[s].stack, resource: -1 }
+      : { cause: g.waiters[p] > 1 ? 'shared' : res >= 0 ? heldCause(g.resources[res].kind) : 'request', root: from, stack: nodes[s].stack, resource: g.waiters[p] > 1 ? -1 : res };
   };
   const wait = (a: Us, node: Id, th: Id, lo: Us) => {
     // A root that this root began in another process, which ended in this wait: the answer was there when that root ended.
@@ -175,11 +184,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       const p = nd.trigger, s = p < 0 ? -1 : nodes[p].settler;
       if (p < 0 || s < 0) none(floor, n);
       else {
-        let v = via;
-        const from = nodes[s].root, res = g.handover.get(p) ?? -1;
-        if (!v && from >= 0 && from !== rootId && from !== nd.root)
-          v = nodes[p].type === 'message' ? { cause: 'process', root: from, stack: nodes[s].stack, resource: -1 }
-            : { cause: g.waiters[p] > 1 ? 'shared' : res >= 0 ? heldCause(g.resources[res].kind) : 'request', root: from, stack: nodes[s].stack, resource: g.waiters[p] > 1 ? -1 : res };
+        const v = via ?? foreign(n);
         joins.push({ t, run: r });
         stack.push({ n: nd.creator, stop, via });
         n = s; stop = floor; via = v;
