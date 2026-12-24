@@ -3,11 +3,12 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ProcessFile, Root, Run, Id } from '../src/recording.ts';
+import { load } from '../src/load.ts';
 
 const repo = join(import.meta.dirname, '..');
 const truth = JSON.parse(readFileSync(join(repo, 'patients/truth-python.json'), 'utf8'));
@@ -205,4 +206,32 @@ os.waitpid(pid, 0); print('ready', pid, flush=True); time.sleep(30)`;
     assert.equal(read(forked).parents[0], `${child.pid}:0`);
     rmSync(out, { recursive: true });
   }
+});
+
+test('a wait for a message ends at the process that sent it, unless two sent the same bytes', () => {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-')), code = join(out, 'pool.py');
+  writeFileSync(code, `import multiprocessing as mp, time
+def work(pipe, say):
+    pipe.recv(); time.sleep(.1); pipe.send(say)
+if __name__ == '__main__':
+    ctx = mp.get_context('spawn')
+    def ask(says):
+        jobs = [(ctx.Pipe(), say) for say in says]
+        ps = [ctx.Process(target=work, args=(b, say)) for (a, b), say in jobs]
+        for q in ps: q.start()
+        time.sleep(.3)
+        for n, ((a, b), say) in enumerate(jobs): a.send([n, says])
+        for (a, b), say in jobs: a.recv()
+        for q in ps: q.join()
+    ask(['only one']); ask(['same', 'same'])
+`);
+  execFileSync(python, [code], { env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+  const rec = load(out), main = rec.roots.findIndex(r => r.parent < 0);
+  const waits = rec.nodes.filter(n => n.root === main && n.type === 'multiprocessing.Connection.recv');
+  const linked = waits.filter(n => n.kind === 'reaction').map(n => rec.nodes[n.trigger]);
+  assert.equal(linked.length, 1);
+  assert.equal(rec.roots[rec.nodes[linked[0].settler].root].name, 'process work');
+  assert.ok(Math.abs(linked[0].settled - linked[0].init - 100_000) < 40_000, `${linked[0].settled - linked[0].init}`);
+  assert.ok(waits.some(n => n.kind === 'io'), 'the two equal messages stay a wait with no sender');
+  rmSync(out, { recursive: true });
 });

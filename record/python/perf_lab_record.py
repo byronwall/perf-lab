@@ -78,6 +78,7 @@ gaps = dict.fromkeys([
     'Reads and writes of files are not recorded as I/O. They show only in the samples.',
 ])
 parents = {}
+messages = {'sent': [], 'got': []}  # [size:checksum, time, node] of each message between processes; load.ts pairs them
 cmd = {'index': None, 'parent': os.environ.get('PERF_LAB_ROOT', ''), 'first': -1, 'name': None}
 lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
 dumped = False
@@ -215,7 +216,7 @@ class Loader:
 class State:
     """What one thread does now."""
     __slots__ = ('tid', 'ident', 'name', 'node', 'root', 'running', 't0', 'turn', 'loop', 'isloop', 'hide', 'linger', 'settled',
-                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu')
+                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got')
 
     def __init__(self):
         self.ident = _thread.get_ident()
@@ -229,7 +230,7 @@ class State:
         self.busy = (0, 0, 0)
         self.linger = None
         self.settles = {}
-        self.cpu = None
+        self.cpu = self.got = None
         with lock:
             self.tid = len(states)
             states.append(self)
@@ -462,6 +463,7 @@ def waited(ts, t0, kind, type_, io=-1, settled=-1, settler=-1, settler_root=CMD,
         fix(n, DONE, t1)
     stop(ts, t0)
     begin(ts, n, root, t1)
+    return n
 
 
 def blocking(kind, type_, detail):
@@ -475,6 +477,7 @@ def blocking(kind, type_, detail):
             if ts.hide or not ts.running:
                 return fn(*a, **k)
             ts.hide = True
+            ts.got = None
             t0 = (clock() + OFF) // 1000
             try:
                 return fn(*a, **k)
@@ -482,7 +485,9 @@ def blocking(kind, type_, detail):
                 ts.hide = False
                 try:
                     if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
-                        waited(ts, t0, IO, type_, (kind, detail(a, k)))
+                        n = waited(ts, t0, IO, type_, (kind, detail(a, k)))
+                        if ts.got and n is not None:
+                            ts.got[2] = n
                 except Exception as e:
                     gap(f'{type_}: {e!r}')
         return call
@@ -1807,7 +1812,7 @@ def hook_mp_process(m):
     def listen(self):
         cmd['parent'] = self.__dict__.get('_perf_lab_parent') or cmd['parent']
         target = self.__dict__.get('_target')
-        cmd['name'] = f'process {self.name}' + (f': {label_of(target)}' if target else '')
+        cmd['name'] = f'process {label_of(target)}' if target else 'process ' + self.name.rstrip('0123456789').rstrip('-')
 
     def start(orig):
         def start(self):
@@ -1831,6 +1836,32 @@ def hook_mp_queues(m):
 
 
 def hook_mp_connection(m):
+    from zlib import crc32
+
+    def send(orig):
+        def _send_bytes(self, buf):
+            out = orig(self, buf)
+            try:
+                ts, t = state(), now()
+                messages['sent'].append((f'{len(buf)}:{crc32(buf)}', t, touch(ts, t)))
+            except Exception as e:
+                gap(f'Connection.send: {e!r}')
+            return out
+        return _send_bytes
+
+    def recv(orig):
+        def _recv_bytes(self, *a, **k):
+            out = orig(self, *a, **k)
+            try:
+                with out.getbuffer() as buf:
+                    state().got = got = [f'{len(buf)}:{crc32(buf)}', now(), -1]
+                messages['got'].append(got)
+            except Exception as e:
+                gap(f'Connection.recv: {e!r}')
+            return out
+        return _recv_bytes
+    patch(m.__name__, m.Connection, '_send_bytes', send)
+    patch(m.__name__, m.Connection, '_recv_bytes', recv)
     patch(m.__name__, m.Connection, '_recv_bytes', blocking('other', 'multiprocessing.Connection.recv', lambda a, k: 'a message from another process'))
 
 
@@ -2364,7 +2395,7 @@ def after_fork():
     tls = _thread._local()
     dumped = False
     START = now()
-    for a in (nodes, fixes, runs, holds, samples, pauses, spans, roots, states):
+    for a in (nodes, fixes, runs, holds, samples, pauses, spans, roots, states, *messages.values()):
         del a[:]
     for d in (open_holds, live, pend, readers, infos, children, parents):
         d.clear()
@@ -2503,7 +2534,7 @@ def write():
         holds.extend((hold, res, o[2], o[0], o[1], -1, o[4]))
 
     if cmd['index'] is not None or not roots:
-        r = Root('command', cmd['name'] or command([os.path.basename(sys.orig_argv[0]), *sys.orig_argv[1:]])[0], START, cmd['first'])
+        r = Root('command', cmd['name'] or command([a.rstrip('/').rsplit('/', 1)[-1] for a in sys.orig_argv])[0][:120], START, cmd['first'])
         r.t1, r.last = end, last
         r.failed = getattr(sys, 'last_value', None) is not None
         if cmd['index'] is None:
@@ -2589,6 +2620,7 @@ def write():
     out = {
         'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
+        'messages': {k: [(m[0], m[1], at.get(m[2], -1)) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
         'roots': out_roots,
         'nodes': out_nodes,
