@@ -222,24 +222,26 @@ function build(end, last) {
   // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
   const boot = make('entry', 'program start', START, -1, -1), stackNow = ATTACH ? [] : [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
   byId.set(1, boot); const ended = new Map(), lastOf = new Map(); let following = -1, burst = 0; // when each node last stopped, and the last node of each root
-  let open = ATTACH ? null : { node: boot, t0: 0, turn: 0 }, turn = 0, booting = !ATTACH;
-  const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
+  let ran = boot, open = ATTACH ? null : { node: boot, t0: 0, turn: 0 }, turn = 0, booting = !ATTACH;
+  const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(ran = open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
   const start = (node, t) => { open = { node, t0: t, turn }; };
   const top = () => stackNow.at(-1);
+  // Node goes on with loading modules from native code, with no context. Until the event loop starts, that is still the start of the program.
+  const loopAt = performance.nodeTiming.loopStart, starting = t => !ATTACH && (loopAt < 0 || t < loopAt);
   const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top().node, root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
   for (const [ci, c] of log.entries()) for (let i = 0; i < (ci === log.length - 1 ? at : CHUNK); i += W) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
       case INIT: {
         if (b < 0) { const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
-        const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: -1, root: -1, exec: 0 };
+        const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: starting(t) ? ran : -1, root: -1, exec: 0 };
         const n = make(kind, type, t, from.node, SHARED.test(type) ? -1 : from.root, io); byId.set(a, n);
         if (b === PROMISE && x !== from.exec) { const q = nodes[n].trigger = byId.get(x) ?? -1; if (following >= 0 && top()?.node === following && q >= 0) { const by = nodes[q].creator, e = ended.get(by); if (by >= 0 && nodes[by].root === nodes[following].root && e >= us(burst) - 1000) { nodes[following].creator = by; nodes[following].init = e; } following = -1; } }
         break;
       }
       case BEFORE: {
         if (b >= 0) turn = b;
-        let n = byId.get(a); if (n === undefined) byId.set(a, n = make('entry', 'unknown', t, -1, -1));
+        let n = byId.get(a); if (n === undefined) byId.set(a, n = starting(t) ? make('tick', 'program start', t, ran, -1) : make('entry', 'unknown', t, -1, -1));
         if (booting) { booting = false; close(t); stackNow.length = 0; }
         // `return promise` in an async function makes V8 run the function's own promise once, to follow the returned one. No hook says who
         // caused that run. It is the code that returned: the last run of this root, or better, the run that made the followed promise.
