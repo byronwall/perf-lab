@@ -84,6 +84,10 @@ type Plan = {
   answered: Map<Id, Id[]>;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
+  /** For each root: the races that the recording shows, as [run of a loser, run of the winner]. Reactions made side by side in one
+   *  run, where one settled a promise of that run and another ran after that: only a race (or `any`) looks so. With `all`, the last
+   *  one settles it. If a loser now runs before the winner, the code takes the other branch. */
+  races: Map<Id, [Id, Id][]>;
 };
 type Mods = { f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
 type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id>; /** Holds that took a resource with no room, because no node waits for them. */ over: Set<Id> };
@@ -105,7 +109,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), answered: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), races: new Map(), answered: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -251,6 +255,16 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     if (e >= 0) { P.hRel[h] = e; P.hRelOff[h] = hd.release - runs[e].t0; into(P.relIn, e, h); }
   });
   const softFrom: number[] = [], softTo: number[] = [];
+  {
+    const made = (n: Id) => nodes[n].creator * 2 ** 21 + (runHolding(g, nodes[n].creator, nodes[n].init) & (2 ** 21 - 1)), side = new Map<number, Id[]>();
+    const isR = (n: Id) => nodes[n].kind === 'reaction' && nodes[n].trigger >= 0 && nodes[n].creator >= 0 && firstRun(g, n) >= 0;
+    nodes.forEach((nd, n) => { if (isR(n)) { const k = made(n), l = side.get(k); if (l) l.push(n); else side.set(k, [n]); } });
+    nodes.forEach((nd, p) => {
+      const w = nd.settler;
+      if (w < 0 || w === p || nd.settled < 0 || nd.root < 0 || !isR(w) || nodes[w].creator !== nd.creator || made(w) !== made(p)) return;
+      for (const b of side.get(made(w))!) if (b !== w && b !== p && runs[firstRun(g, b)].t0 > nd.settled) { const l = P.races.get(nd.root), x: [Id, Id] = [firstRun(g, b), firstRun(g, w)]; if (l) l.push(x); else P.races.set(nd.root, [x]); }
+    });
+  }
   roots.forEach((R, i) => {
     if (R.t1 < 0 || R.last < 0) return;
     const L = ledgerOf(i), on = new Set(L.path);
@@ -399,7 +413,9 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
   return {
     ...rec, nodes, pauses, samples: [], spans: [],
     meta: { ...rec.meta, end: R(s.end.reduce((a, b) => b > a ? b : a, 0)) },
-    runs: order.map(r => ({ node: runs[r].node, thread: runs[r].thread, t0: R(s.start[r]), t1: R(s.end[r]), turn: -1 })),
+    // A run that was moved off its thread holds the thread for the part that stays. `off` is when its code ends.
+    runs: order.map(r => m.aw && m.aw[r] > 0 ? { node: runs[r].node, thread: runs[r].thread, t0: R(s.start[r]), t1: R(s.start[r] + (s.end[r] - s.start[r]) * (1 - m.aw[r])), turn: -1, off: R(s.end[r]) }
+      : { node: runs[r].node, thread: runs[r].thread, t0: R(s.start[r]), t1: R(s.end[r]), turn: -1 }),
     roots: rec.roots.map((x, i) => ({ ...x, t0: at(P.r0[i], x.t0, x.t0), t1: x.t1 < 0 || Number.isNaN(s.el[i]) ? -1 : at(P.r1[i], x.t1, x.t1) })),
     resources: rec.resources.map((x, i) => ({ ...x, capacity: m.cap[i] })),
     holds: rec.holds.map((h, i) => P.hSkip[i] ? h : { ...h, request: t(s.reqT[i], h.request), grant: t(s.G[i], -1), release: t(s.relT[i], -1) }),
@@ -513,6 +529,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
+      for (const [lost, won] of P.races.get(i) ?? []) if (A.start[lost] < A.start[won] - EPS) return out('invalid', 'Two pieces of work were in a race. The one that lost now ends first, so the code takes another branch.');
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
       if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');
       // A wait that is a small part of the root: the answer stands, as a bound.

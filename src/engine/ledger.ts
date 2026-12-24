@@ -175,7 +175,13 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     if (r < 0 && n >= 0) r = runBefore(g, n, t);
     if (r < 0) { none(stop, n); continue; }
     const run = runs[r], nd = nodes[n];
-    if (run.t1 < t) { none(Math.max(run.t1, stop), n); if (t <= stop) continue; }
+    if (run.t1 < t) {
+      // In a replay, code that was moved off its thread goes on after it gave the thread back, until `off`. That is still the node's code.
+      const off = (run as { off?: Us }).off ?? -1;
+      if (off > run.t1) { if (off < t) none(Math.max(off, stop), n); if (t > stop) put(Math.max(run.t1, stop), 'run', n, -1, own(n), 'inferred'); }
+      else none(Math.max(run.t1, stop), n);
+      if (t <= stop) continue;
+    }
     onThread(Math.max(run.t0, stop), n, run.thread, r);
     if (t <= stop) continue;
     const [lo, hi] = ready(g, n, r);
