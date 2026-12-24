@@ -201,6 +201,8 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
     <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times; these are of the first.` : ''}</div><Show when={child()}><div class="sub">Click opens #{w().child}.</div></Show></>;
   const click = () => { hideTip(); if (child()) openRoot(w().child!); else if (w().path.length) { const l = w().path.reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x); p.pick(l.t0, l.t1); } else p.pick(w().t0, w().t1); };
   const mid = () => p.y + ROW / 2, Hatched = (q: { x: number; w: number; y: number; h: number }) => <rect x={q.x} width={q.w} y={q.y} height={q.h} fill="url(#est)" />;
+  /** The parts on the path that are wide enough to see. */
+  const thin = () => w().kind === 'root' ? 5 : 8, boxes = createMemo(() => w().path.flatMap(o => { const c = (o.t1 - o.t0) / p.px > 0.15 && p.clip(o.t0, o.t1); return c ? [{ x: c.x, w: c.w, cause: o.cause, est: o.est }] : []; }));
   return <g classList={{ off: off() }}>
     <rect class="rowhit" x="0" y={p.y} width={p.width} height={ROW} onPointerMove={e => e.buttons === 0 && tip(e, about, 320)} onPointerLeave={hideTip} onClick={click} />
     <g pointer-events="none">
@@ -213,8 +215,8 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
       <For each={childBlocks()}>{b => <Show when={p.clip(b.t0, b.t1)}>{c => <><rect x={c().x} width={Math.max(0.75, c().w - (c().w > 4 ? 1 : 0))} y={mid() - 8} height={16} fill={colorOf(b.cause)} opacity={off() ? 0.8 : 0.32} rx={c().w > 5 ? 2 : 0} /></>}</Show>}</For>
       <For each={w().late}>{o => <Show when={p.clip(o.t0, o.t1)}>{c => <><rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().blocked} fill-opacity=".45" /><Show when={o.est}><Hatched x={c().x} w={c().w} y={mid() - 5} h={10} /></Show></>}</Show>}</For>
       <Index each={w().runs}>{o => <Show when={p.clip(o()[0], o()[1])}>{c => w().kind === 'span' ? <rect x={c().x} width={Math.max(2, c().w)} y={mid() - 5} height={10} fill="none" stroke={P().work} rx="2" /> : <rect x={c().x} width={c().w} y={mid() - 5} height={10} fill={P().busy} />}</Show>}</Index>
-      <Index each={w().path}>{o => <Show when={(o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <><rect x={c().x} width={c().w} y={mid() - thin()} height={thin() * 2} fill={colorOf(o().cause)} rx={c().w > 5 ? 2 : 0} /></>; }}</Show>}</Index>
-      <Index each={w().path}>{o => <Show when={o().est && (o().t1 - o().t0) / p.px > 0.15 && p.clip(o().t0, o().t1)}>{c => { const thin = () => w().kind === 'root' ? 5 : 8; return <Hatched x={c().x} w={c().w} y={mid() - thin()} h={thin() * 2} />; }}</Show>}</Index>
+      <Index each={boxes()}>{b => <rect x={b().x} width={b().w} y={mid() - thin()} height={thin() * 2} fill={colorOf(b().cause)} rx={b().w > 5 ? 2 : 0} />}</Index>
+      <Index each={boxes().filter(b => b.est)}>{b => <Hatched x={b().x} w={b().w} y={mid() - thin()} h={thin() * 2} />}</Index>
     </g>
   </g>;
 }
