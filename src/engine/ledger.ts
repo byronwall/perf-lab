@@ -78,7 +78,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         const q = ps[i + 1] ?? ps[i - 1], dust = p.t1 - p.t0 < DUST, by = q && q.id >= 0 ? runs[q.id].node : -1;
         if (io) put(p.t0, waitCause(g, node), node, -1, own(node), 'measured');
         else if (!dust) put(p.t0, 'queued', node, th, c, 'inferred');
-        else if (!q) put(p.t0, 'run', node, th, own(node), 'inferred');
+        else if (!q || by < 0) put(p.t0, 'run', node, th, own(node), 'inferred');
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
         else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');
       } else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');

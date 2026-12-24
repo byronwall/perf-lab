@@ -31,6 +31,8 @@ export type Graph = {
   turns: boolean[];
   /** The first reaction that waits for each promise. */
   waiter: Int32Array;
+  /** The first promise of its own root that each node settled. */
+  settles: Int32Array;
   /** For each frame of the user's code: the frames of the user's code that call it, in any stack. */
   callers: Map<Id, Set<Id>>;
   /** The span that names a node: `GET http://...`, a SQL text. */
@@ -57,13 +59,13 @@ export function graph(rec: Recording): Graph {
   if (T > 1) for (let n = 0; n < N; n++) if (nrAt[n + 1] - nrAt[n] > 1) nr.subarray(nrAt[n], nrAt[n + 1]).sort((a, b) => runs[a].t0 - runs[b].t0);
   const starts = (list: { thread: Id }[]) => { const at = new Int32Array(T + 1); for (const x of list) at[x.thread + 1]++; for (let i = 0; i < T; i++) at[i + 1] += at[i]; return at; };
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
-  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
+  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
   for (const st of rec.stacks) { let last = -1; for (const f of st) if (rec.frames[f].kind === 'own') { if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
   rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
-  for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
+  for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
-    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, callers, spanOf, holdNode: new Int32Array(0),
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, callers, spanOf, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
@@ -94,9 +96,10 @@ export function frameText(rec: Recording, f: Id): string {
 }
 /** A frame by name and file, with no line number. */
 export const frameKey = (rec: Recording, f: Id): string => { const fr = rec.frames[f]; return !fr ? '' : fr.file ? `${fr.name} ${fr.file.split('/').pop()}` : fr.name; };
-/** A stack with a frame of the user's code for a node: its own, else that of the reaction that waits for it. -1: none. */
+/** A stack with a frame of the user's code for a node: its own, else that of the code that waits for it: the reaction that it
+ *  triggers, or the promise that it settles (an async function that returns a promise). -1: none. */
 export function stackOf(g: Graph, n: Id): Id {
-  for (let i = 0; n >= 0 && i < 6; i++, n = g.waiter[n]) if (site(g.rec, g.rec.nodes[n].stack) >= 0) return g.rec.nodes[n].stack;
+  for (let i = 0; n >= 0 && i < 6; i++, n = g.waiter[n] >= 0 ? g.waiter[n] : g.settles[n]) if (site(g.rec, g.rec.nodes[n].stack) >= 0) return g.rec.nodes[n].stack;
   return -1;
 }
 /** Where in the user's code a stack is. A helper that several functions call hides the caller, so then the caller is named and the
@@ -107,8 +110,10 @@ export function spot(g: Graph, stack: Id): { frame: Id; text: string; /** The sa
   let i = s.length - 1;
   while (i >= 0 && rec.frames[s[i]].kind !== 'own') i--;
   if (i < 0) return undefined;
-  let j = i - 1;
-  while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || s[j] === s[i])) j--;
+  const out = (k: number) => { let j = k - 1; while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || s[j] === s[k])) j--; return j; };
+  // A function with no name that one function calls (a callback written in place) stands for that function.
+  for (let j = out(i); j >= 0 && /^\(?anonymous\)?$|^$/.test(rec.frames[s[i]].name) && g.callers.get(s[i])?.size === 1; j = out(i)) i = j;
+  const j = out(i);
   if (j < 0 || (g.callers.get(s[i])?.size ?? 0) < 2) return { frame: s[i], text: frameText(rec, s[i]), key: frameKey(rec, s[i]) };
   const c = rec.frames[s[j]];
   return { frame: s[j], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };

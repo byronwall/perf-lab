@@ -3,7 +3,7 @@
  *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
  *  order of arrival). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, runHolding, runBefore, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
+import { graph, ready, pieces, runHolding, runBefore, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -88,7 +88,11 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M);
-  for (let r = 0; r < M; r++) busyFrom[r] = r > 0 && runs[r - 1].thread === runs[r].thread && runs[r].t0 - runs[r - 1].t1 < 50 ? busyFrom[r - 1] : runs[r].t0;
+  for (let r = 0; r < M; r++) {
+    const p = r > 0 && runs[r - 1].thread === runs[r].thread ? runs[r - 1] : undefined;
+    // A GC pause between two runs is not idle time.
+    busyFrom[r] = p && (runs[r].t0 - p.t1 < 50 || pieces(g, p.thread, p.t1, runs[r].t0).reduce((a, x) => a + (x.kind ? 0 : x.t1 - x.t0), 0) < 50) ? busyFrom[r - 1] : runs[r].t0;
+  }
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
@@ -98,8 +102,10 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
       P.off[r] = P.hi[r] = hi;
       // A later run of a node, and a run with no cause, come from outside: they keep their time.
-      if (j > g.nrAt[n] || nd.kind === 'entry') { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
-      if (h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
+      // But a later callback of one I/O call or timer (more data, the close of a pipe) is part of that call: it moves with the call.
+      const later = j > g.nrAt[n];
+      if (nd.kind === 'entry' || (later && nd.kind !== 'io' && nd.kind !== 'timer')) { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
+      if (!later && h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
       if (q >= 0 && q !== r) {
@@ -325,7 +331,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       }
       const { node, code, fn, root, resource } = c.speed, inv = 1 / c.k;
       if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
-      else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') wf()[firstRun(g, node)] *= inv; else runsOf(node, r => f()[r] *= inv); }
+      else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') runsOf(node, r => wf()[r] *= inv); else runsOf(node, r => f()[r] *= inv); }
       else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => f()[r] *= inv); }
       else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => f()[r] *= inv); }
       else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }

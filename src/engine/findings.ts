@@ -396,9 +396,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     for (const i of f.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
     // A bound: the time lies between two replays. "Up to" names the better one.
     const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
-    f.saving = { us: Math.max(us, 0), worst: best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(best)}`) };
+    const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
+    f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(best)}`) };
     if (o.verdict === 'bound') f.limits = o.why;
-    else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now > 0) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
+    else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }
   out.sort(rank);
   out.forEach((f, i) => f.id = `F${i + 1}`);
