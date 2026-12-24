@@ -1,0 +1,57 @@
+# perf-lab
+
+Says what every request, click or command waited for, who caused the wait, and what a fix would save.
+
+**Problem:** A profiler shows where the CPU was busy. Most slow requests are slow because they wait: for another request's code on the event loop, for a lock, for a pool with two places, for steps that run one after another. A flame graph shows none of that.
+
+**Solution:** perf-lab records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
+
+**First step:** `node src/cli.ts why -- node server.js`
+
+## Record
+
+```bash
+perf-lab why -- node build.js                                    # a command
+perf-lab why --port 3000 --drive 'node load.mjs' -- node server.js   # a server, and what to do with it
+perf-lab why --url http://localhost:3000 --click '#save' -- node server.js   # real clicks in Chrome, linked to the server
+perf-lab why -- python app.py                                    # Python 3.11 or later
+perf-lab attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
+```
+
+`perf-lab` is `node ~/Projects/perf-lab/src/cli.ts`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service.
+
+## Read
+
+- `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
+- `perf-lab root DIR N` prints where the time of one request went.
+- `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two.
+- `perf-lab explain DIR --json` is for a program or an agent.
+
+Each number says how it is known. **measured**: the recorder saw it. **inferred**: it follows from what the recorder saw. **bound**: the true value is at most this. What nothing explains is `unknown`; it is never spread over the other causes.
+
+## Name what only you know
+
+The recorder needs no change to the program. With the SDK it can use your words. Without a recorder the SDK only calls your functions, so it can stay in the code.
+
+| | JavaScript (`sdk/js`) | Python (`sdk/python/perf_lab.py`) |
+|---|---|---|
+| A named part | `span('render page', () => render(items))` | `with span('render page'):` |
+| A job that somebody waits for | `root('nightly totals', () => totals())` | `with root('nightly totals'):` |
+| Facts that explain the slow ones | `note({ cache: 'miss' })` | `note(cache='miss')` |
+| The answer is usable now | `usable()` | `usable()` |
+| A lock or a pool of your own | `resource('sessions', 2).hold(fn)` | `named(Semaphore(2), 'sessions')` |
+| A queue of your own | `run = handoff()`, later `run(fn)` | the same |
+
+With facts, the page can say "the slow 5% are the cache misses".
+
+## What it costs, and what it cannot see
+
+- Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
+- A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
+- Not seen: who holds Python's GIL, time in the kernel before a server reads a request, other languages, and services on other machines.
+
+## How it is built
+
+`record/` holds the recorders, which only append to a log and write one file for each process at exit. `src/load.ts` joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (slow against typical), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
+
+`pnpm test` and `pnpm check`.
