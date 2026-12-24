@@ -1812,7 +1812,7 @@ def hook_mp_process(m):
     def listen(self):
         cmd['parent'] = self.__dict__.get('_perf_lab_parent') or cmd['parent']
         target = self.__dict__.get('_target')
-        cmd['name'] = f'process {label_of(target)}' if target else 'process ' + self.name.rstrip('0123456789').rstrip('-')
+        cmd['name'] = 'process ' + label_of(target).removeprefix('__mp_main__.') if target else 'process ' + self.name.rstrip('0123456789').rstrip('-')
 
     def start(orig):
         def start(self):
