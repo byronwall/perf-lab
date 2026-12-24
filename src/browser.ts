@@ -7,9 +7,9 @@ import { join, resolve } from 'node:path';
 import type { ProcessFile, Node, Root, Frame, Id } from './recording.ts';
 
 type Ev = { name: string; ph: string; ts: number; dur?: number; pid: number; tid: number; args?: any };
-type Taken = { origin: number; sync: number; end: number; /** When the load event was over. */ loaded: number; url: string; title: string; enters: [Id, number][]; rootOf: Id[]; spans: { name: string; attrs: Record<string, string | number>; node: Id; t0: number; t1: number }[];
+type Taken = { /** One id for each document that the page showed. */ doc: string; origin: number; sync: number; end: number; /** When the load event was over. */ loaded: number; url: string; title: string; enters: [Id, number][]; rootOf: Id[]; spans: { name: string; attrs: Record<string, string | number>; node: Id; t0: number; t1: number }[];
   roots: { name: string; t0: number; t1?: number; first: Id; last?: Id; attrs?: Record<string, string | number>; job?: boolean }[]; nodes: { kind: Node['kind']; type: string; init: number; at: string; delay?: number; io?: string; detail?: string; url?: string; body?: boolean; input?: boolean }[] };
-type Net = { url: string; /** It stays open, so nobody waits for its end. */ stream?: boolean; response?: number; done?: number };
+type Net = { url: string; at: number; /** It stays open, so nobody waits for its end. */ stream?: boolean; response?: number; done?: number };
 
 export type Visit = { out: string; url: string; /** Real mouse clicks, one after another. */ click: string[]; /** Wait for this selector before the first click. */ ready?: string; size?: string; slow?: number; /** Show the browser, and record until its window closes. */ show?: boolean };
 
@@ -38,16 +38,17 @@ export async function visit(v: Visit): Promise<void> {
     const { targetInfos } = await send('Target.getTargets'), { sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find((t: any) => t.type === 'page').targetId, flatten: true });
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
-    const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
+    const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`).catch(() => false);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
 
     const net = new Map<string, Net>(), order: Net[] = []; let busy = 0, quiet = Date.now();
-    on.set('Network.requestWillBeSent', p => { const x: Net = { url: p.request.url }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
+    on.set('Network.requestWillBeSent', p => { const x: Net = { url: p.request.url, at: p.timestamp * 1e6 }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
     on.set('Network.responseReceived', p => { const x = net.get(p.requestId); if (x) x.response = p.timestamp * 1e6; });
     const over = (p: any) => { const x = net.get(p.requestId); if (x && !x.done) { x.done = p.timestamp * 1e6; if (!x.stream) busy--; quiet = Date.now(); } };
     on.set('Network.loadingFinished', over); on.set('Network.loadingFailed', over);
     const settle = async (least = 250) => { await sleep(least); for (const end = Date.now() + 15_000; (busy > 0 || Date.now() - quiet < 200) && Date.now() < end;) await sleep(30); };
 
-    await cdp('Page.enable'); await cdp('Network.enable'); await cdp('Runtime.enable');
+    const left = new Map<string, Taken>(); on.set('Runtime.bindingCalled', p => { if (p.name === '__perfLabLeft') { const t = JSON.parse(p.payload) as Taken; left.set(t.doc, t); } });
+    await cdp('Page.enable'); await cdp('Network.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perfLabLeft' });
     if (!v.show) await cdp('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8') });
@@ -60,7 +61,7 @@ export async function visit(v: Visit): Promise<void> {
     await settle();
 
     let taken: Taken | undefined;
-    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfLab.take()'); } catch { break; } } }
+    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfLab.take()'); } catch { if (gone) break; } } }
     for (const c of v.click) {
       try { await until(c); } catch (e) { console.error(`perf-lab: ${(e as Error).message}. The recording ends here.`); break; }
       const [x, y] = await js(`(()=>{const e=${seen(c)};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
@@ -70,10 +71,10 @@ export async function visit(v: Visit): Promise<void> {
       await settle(300);
     }
     if (gone) throw new Error('the browser closed before its trace could be read. End the recording with Ctrl-C.');
-    taken = await js('__perfLab.take()') as Taken;
+    taken = await js('__perfLab.take()') as Taken; left.set(taken.doc, taken);
     const { profile } = await cdp('Profiler.stop'), end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
-    writeFileSync(join(v.out, 'proc-page.json'), JSON.stringify(build(taken, events, profile, order, v.url)));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify(build(t, events, profile, order, v.url)));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
@@ -82,11 +83,12 @@ const RENDER: Record<string, string> = { Layout: 'Layout', UpdateLayoutTree: 'St
 
 export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
-  const mark = events.filter(e => e.name === 'perf-lab-sync').at(-1); if (!mark) throw new Error('the trace has no clock mark');
+  const mark = events.filter(e => e.name === `perf-lab-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
-  const main = events.filter(e => e.pid === mark.pid && e.tid === mark.tid && e.ph === 'X').sort((a, b) => a.ts - b.ts || (b.dur ?? 0) - (a.dur ?? 0)), start = us(0);
+  const start = us(0), during = (t: number) => t >= start && t <= us(p.end); net = net.filter(q => during(ut(q.at)));
+  const main = events.filter(e => during(ut(e.ts)) && e.pid === mark.pid && e.tid === mark.tid && e.ph === 'X').sort((a, b) => a.ts - b.ts || (b.dur ?? 0) - (a.dur ?? 0));
   let over = 0;
-  const tasks = main.filter(e => /RunTask$/.test(e.name) && ut(e.ts) >= start && ut(e.ts) <= us(p.end))
+  const tasks = main.filter(e => /RunTask$/.test(e.name))
     .map(e => ({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) })).filter(t => t.t1 > over && (over = t.t1)); // Chrome writes a task inside a task: keep the outer one
   const frames: Frame[] = [], stacks: Id[][] = [], fid = new Map<string, Id>(), sid = new Map<string, Id>(), here = new URL(url).origin;
   const frame = (name: string, file: string, line: number, kind?: Frame['kind']) => { const f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension/.test(file) ? 'lib' : 'own') }) - 1); return i; };
@@ -148,7 +150,7 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   profile.samples.forEach((id: number, i: number) => {
     ts += profile.timeDeltas[i]; const len = profile.timeDeltas[i + 1] ?? 250, t = ut(ts + len), f = byId.get(id).callFrame.functionName;
     while (d < drawn.length && drawn[d].t1 < t - len) d++;
-    if (len <= 0 || t < start || (f === '(idle)' && !(drawn[d] && drawn[d].t0 < t))) return;
+    if (len <= 0 || !during(t) || (f === '(idle)' && !(drawn[d] && drawn[d].t0 < t))) return;
     samples.push({ thread: 0, t, us: len, stack: /^\((program|idle)\)$/.test(f) && drawn[d] && drawn[d].t0 < t ? stackOf([frame(RENDER[drawn[d].name], '', 0)]) : path(id) });
   });
   return { pid: mark.pid, argv: ['chrome', p.title || url], start, end: us(p.end), parents: {}, gaps: ['In a page, code after an `await` is put with the step that ended in the same task. IndexedDB, images and dynamic imports have no step of their own.'],

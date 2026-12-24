@@ -16,14 +16,14 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
   const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
-  type Message = { pid: number; t: number; node: Id };
+  type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];
   const at = (t: number) => t < 0 ? -1 : t - zero;
   for (const [key, p] of files) {
     const o = { thread: out.threads.length, root: out.roots.length, node: out.nodes.length, resource: out.resources.length, hold: out.holds.length, span: out.spans.length, frame: out.frames.length, stack: out.stacks.length };
     const id = (k: keyof typeof o, i: Id) => i < 0 ? -1 : i + o[k];
     for (const g of p.gaps) (gaps.get(g) ?? gaps.set(g, new Set()).get(g)!).add(key);
-    for (const [k, t, n] of p.messages?.sent ?? []) (sent.get(k) ?? sent.set(k, []).get(k)!).push({ pid: p.pid, t: at(t), node: id('node', n) });
+    for (const [k, t, n, pipe] of p.messages?.sent ?? []) (sent.get(k) ?? sent.set(k, []).get(k)!).push({ pid: p.pid, t: at(t), node: id('node', n), pipe });
     for (const [k, t, n] of p.messages?.got ?? []) got.push({ key: k, pid: p.pid, t: at(t), node: id('node', n) });
     for (const t of p.threads) out.threads.push(t);
     p.roots.forEach((r, i) => { rootAt.set(`${key}:${i}`, i + o.root); if (r.kind === 'command') rootAt.set(`${key}:command`, i + o.root); if (p.parents[i]) wants.push([i + o.root, p.parents[i]]); out.roots.push({ ...r, t0: at(r.t0), t1: at(r.t1), first: id('node', r.first), last: id('node', r.last), parent: -1 }); });
@@ -39,12 +39,12 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
-  // A wait for a message ends because of the code that sent it. The bytes tell which message it was. If two processes sent the
-  // same bytes, nothing tells them apart, and the wait keeps its own reason.
+  // A wait for a message ends because of the code that sent it. The bytes tell which message it was. If the
+  // same bytes went into two pipes, nothing tells them apart, and the wait keeps its own reason.
   for (const list of sent.values()) list.sort((a, b) => a.t - b.t);
   for (const m of got.sort((a, b) => a.t - b.t)) {
     const list = sent.get(m.key)?.filter(s => s.pid !== m.pid && s.t <= m.t + 1000) ?? [], from = list[0];
-    if (!from || list.some(s => s.pid !== from.pid)) continue;
+    if (!from || list.some(s => s.pid !== from.pid || s.pipe !== from.pipe)) continue;
     sent.get(m.key)!.splice(sent.get(m.key)!.indexOf(from), 1);
     if (m.node < 0 || from.node < 0) continue;
     const n = out.nodes[m.node], settled = Math.min(from.t, m.t);

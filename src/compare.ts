@@ -8,7 +8,7 @@ export type Change = {
   p50: [number, number]; p95: [number, number];
   /** 95% range of after / before for the median. Absent with fewer than 8 roots on a side. */
   range?: [number, number];
-  verdict: 'faster' | 'slower' | 'no clear difference' | 'machine not the same' | 'too few to say' | 'only before' | 'only after';
+  verdict: 'faster' | 'slower' | 'no clear difference' | 'machine not the same' | 'machine not measured' | 'too few to say' | 'only before' | 'only after';
   /** Mean time per root by cause, before and after, largest change first. They add up to the mean time of a root. */
   causes: { cause: Cause; was: number; now: number }[];
   mean: [number, number];
@@ -51,7 +51,7 @@ export function compare(before: Analysis, after: Analysis): Comparison {
     const causes = CAUSES.map(cause => ({ cause, was: per(a, cause), now: per(b, cause) })).filter(c => c.was || c.now).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was));
     return { name, count: [a.d.length, b.d.length], p50: [at(a.d, 0.5), at(b.d, 0.5)], p95: [at(a.d, 0.95), at(b.d, 0.95)], range: r, causes,
       mean: [causes.reduce((s, c) => s + c.was, 0), causes.reduce((s, c) => s + c.now, 0)],
-      verdict: !a.d.length ? 'only after' : !b.d.length ? 'only before' : !r ? 'too few to say' : drift ? 'machine not the same' : r[1] < 1 ? 'faster' : r[0] > 1 ? 'slower' : 'no clear difference' };
+      verdict: !a.d.length ? 'only after' : !b.d.length ? 'only before' : !r ? 'too few to say' : !pace ? 'machine not measured' : drift ? 'machine not the same' : r[1] < 1 ? 'faster' : r[0] > 1 ? 'slower' : 'no clear difference' };
   });
   const weigh = (c: Change) => Math.abs(c.mean[1] * c.count[1] - c.mean[0] * c.count[0]);
   const fa = before.findings().filter(f => !f.minor), fb = after.findings().filter(f => !f.minor), kb = new Map(fb.map(f => [f.key, f])), ka = new Map(fa.map(f => [f.key, f]));
@@ -61,7 +61,7 @@ export function compare(before: Analysis, after: Analysis): Comparison {
 export function compareText(before: Analysis, after: Analysis): string {
   const c = compare(before, after), out: string[] = [`${before.rec.meta.title}  →  ${after.rec.meta.title}`, ''];
   if (c.changes.some(x => x.verdict === 'machine not the same')) out.push(`The same piece of work took ${c.pace.toFixed(2)} times as long on this machine in the second recording. So the times below do not tell what your change did. Record both again, one right after the other, when the machine is quiet.`, '');
-  else if (!c.pace) out.push('The pace of the machine was not measured, so a busy machine can explain a change.', '');
+  else if (!c.pace) out.push('The pace of the machine was not measured, so a busy machine can explain any change here. Record both again.', '');
   for (const x of c.changes.slice(0, 12)) {
     out.push(`${x.name}: ${x.verdict}${x.range ? ` (median ${x.range.map(r => r.toFixed(2)).join('–')} times the time before)` : ''}`);
     out.push(`    count ${x.count[0]} → ${x.count[1]}    p50 ${ms(x.p50[0])} → ${ms(x.p50[1])}    p95 ${ms(x.p95[0])} → ${ms(x.p95[1])}`);

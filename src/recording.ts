@@ -102,5 +102,5 @@ export type Known = 'measured' | 'inferred' | 'bound';
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERF_LAB_ROOT or the request header `x-perf-lab-root`. */
 export type ProcessFile = Omit<Recording, 'meta'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>;
-  /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. */
-  messages?: { sent: [string, Us, Id][]; got: [string, Us, Id][] } };
+  /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
+  messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

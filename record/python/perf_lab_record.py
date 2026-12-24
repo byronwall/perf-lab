@@ -421,8 +421,9 @@ def split_root(ts, kind, name, type_, parent=None, t=None):
 
 @safe
 def end_root(ts, i, root=CMD, failed=False):
+    early = roots[i].t1 >= 0  # `usable()` ended it, and the code went on until now
     close_root(i, failed)
-    t = roots[i].t1
+    t = now() if early else roots[i].t1
     if ts.running:
         before = ts.node
         stop(ts, t)
@@ -1836,14 +1837,18 @@ def hook_mp_queues(m):
 
 
 def hook_mp_connection(m):
+    from itertools import count
     from zlib import crc32
+    pipes = count()
 
     def send(orig):
         def _send_bytes(self, buf):
             out = orig(self, buf)
             try:
                 ts, t = state(), now()
-                messages['sent'].append((f'{len(buf)}:{crc32(buf)}', t, touch(ts, t)))
+                if not hasattr(self, '_perf_lab_pipe'):
+                    self._perf_lab_pipe = next(pipes)
+                messages['sent'].append((f'{len(buf)}:{crc32(buf)}', t, touch(ts, t), self._perf_lab_pipe))
             except Exception as e:
                 gap(f'Connection.send: {e!r}')
             return out

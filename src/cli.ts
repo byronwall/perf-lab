@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { load } from './load.ts';
 import { visit } from './browser.ts';
-import { record } from './run.ts';
+import { empty, pace, record } from './run.ts';
 import { analyze } from './engine/index.ts';
 import { writePage } from './page.ts';
 import { attach } from './attach.ts';
@@ -55,10 +55,10 @@ try {
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perf-lab why -- node server.js');
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
-    if (!cmd.length) { await page!(); report(out); process.exit(); }
+    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
     const code = await record(cmd, { out, title: o.title, light: o.light, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
-    report(out);
+    report(out); process.exitCode = code; // as without the recorder
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
     await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });

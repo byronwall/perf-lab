@@ -4,6 +4,7 @@
    (src/recording.ts). Nothing is printed. A hook that fails turns itself off and leaves a line in `gaps`. */
 import { AsyncLocalStorage, createHook, executionAsyncId } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
+import { errorMonitor } from 'node:events';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
@@ -88,7 +89,9 @@ function timed(owner, method, label) {
     const s = openSpan(...label(a, this)), cb = a.at(-1), end = () => closeSpan(s);
     if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; return f.apply(this, a); }
     let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; }
-    if (typeof r?.then === 'function' && r instanceof Promise) r.then(end, end); else end();
+    // The program must get a promise that nobody has handled, or a failure that it does not catch would go unseen.
+    if (r?.constructor === Promise) return r.then(v => { end(); return v; }, e => { end(); throw e; });
+    if (r instanceof Promise) r.then(end, end); else end();
     return r;
   } }[method];
   Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
@@ -116,9 +119,10 @@ function hooks() {
   attempt('Child processes', () => {
     const P = get('child_process').ChildProcess.prototype, spawn = P.spawn;
     P.spawn = function (o) {
+      if (writing) return spawn.call(this, o);
       const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), { io: 'child' }), r = ref();
       if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERF_LAB_ROOT=${r}`);
-      this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once('error', () => closeSpan(s));
+      this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once(errorMonitor, () => closeSpan(s));
       return spawn.call(this, o);
     };
   });
@@ -174,7 +178,8 @@ function kindOf(type) {
 
 /** Joins the microtasks of one burst. A microtask runs because something in its own burst let it go, and all of that goes back to the
  *  callback that began the burst. So a stretch of one root with no gap has one cause, and one run says as much about waits as a
- *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between; the samples still name the functions. */
+ *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between, and the split between the request's own code and
+ *  the queue behind that same code; the samples still name the functions. */
 const SMALL = +(process.env.PERF_LAB_SMALL ?? 150_000);
 function compact(nodes, runs, roots, spans) {
   const into = new Int32Array(nodes.length).fill(-1), times = new Uint32Array(nodes.length), keep = new Uint8Array(nodes.length);
