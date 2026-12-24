@@ -25,6 +25,12 @@ test('oracle: the ledger, the slack, the blame and the replay table of the 100 m
   assert.deepEqual(mine, [[o.A, 'loop', ms(1)], [o.B, 'loop', ms(20)], [o.C, 'pool', ms(20)]]);
   assert.deepEqual([b.inflicted[o.B], b.inflicted[o.C]], [ms(20), ms(20)]);
 
+  // B held the thread 10-50. A was ready at 30: it waited 20. With B gone, F1 runs at 12 and A does not wait behind it either: 1 more.
+  // The thread is next idle at 55.
+  assert.deepEqual(a.stalls().map(s => [s.root, s.t0, s.t1, s.waited, s.victims, s.drained, s.after]), [
+    [o.B, ms(10), ms(50), ms(20), [{ root: o.A, us: ms(20) }], ms(55), ms(1)], [o.A, ms(50), ms(51), ms(1), [{ root: o.A, us: ms(1) }], ms(55), 0],
+  ]);
+
   const fastB: Change = { speed: { root: o.B }, k: 2 }, fastQuery: Change = { speed: { node: o.n.cq }, k: 2 };
   for (const [changes, now] of [[[], 100], [[fastB], 100], [[fastQuery], 81], [[fastB, fastQuery], 67.5]] as [Change[], number][]) {
     const out = a.replay(changes).of(o.A);
@@ -57,6 +63,10 @@ test('generated worlds: the ledger is the true path, and it obeys the invariants
     const r = simulate(world(seed, seed % 3 === 0)), a = analyze(r.rec), g = a.graph;
     const blamed = new Map<number, number>();
     for (const row of a.blame().rows) blamed.set(row.victim, (blamed.get(row.victim) ?? 0) + row.us);
+    // Stalls are the loop rows of the blame, cut by time. Each lies on one thread, and no victim waits longer than the stall lasts.
+    const st = a.stalls();
+    near(st.reduce((x, s) => x + s.waited, 0), a.blame().rows.reduce((x, row) => x + (row.how === 'loop' ? row.us : 0), 0), 1e-6, `seed ${seed} stalls`);
+    for (const s of st) assert.ok(s.victims.every(v => v.us <= s.t1 - s.t0) && s.victims.reduce((x, v) => x + v.us, 0) === s.waited && (s.drained < 0 || s.drained >= s.t1), `seed ${seed} stall`);
     r.rec.roots.forEach((R, i) => {
       const L = a.ledger(i), tag = `seed ${seed} root ${i}`;
       roots++;

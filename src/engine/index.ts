@@ -6,6 +6,7 @@ import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem } from './cohort.ts';
 import { findings, type Finding } from './findings.ts';
+import { stalls, type Stall } from './stalls.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
@@ -19,6 +20,8 @@ export { cohort } from './cohort.ts';
 export type { Cohort, CohortRow, CohortItem } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';
 export type { Finding, Evidence, Kind } from './findings.ts';
+export { stalls, fnsIn } from './stalls.ts';
+export type { Stall } from './stalls.ts';
 
 /** Roots of one name. Times are of the roots that ended. */
 export type RootGroup = { name: string; roots: Id[]; open: number; failed: number; p50: Us; p95: Us; max: Us; /** Sum of every ledger, by cause. */ totals: Partial<Record<Cause, Us>> };
@@ -29,7 +32,7 @@ export type Analysis = ReturnType<typeof analyze>;
 export function analyze(rec: Recording) {
   const g = graph(rec), kept: Ledger[] = [], R = replayer(rec, i => of(i));
   const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= ledger(rec, i) : ledger(rec, i, end);
-  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined;
+  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined;
   const ledgers = () => all ??= rec.roots.map((_, i) => of(i));
   /** Who or what a segment blames, in words: a root's name, a resource, a call, a place in the code. */
   const culprit = (s: Seg): string => {
@@ -66,6 +69,8 @@ export function analyze(rec: Recording) {
     /** The ledger of a root with each call that another recorded process answered opened: that root's own segments in its place. */
     deep: (i: Id): Deep[] => deep(of(i), r => of(r)),
     blame: () => bl ??= blame(g, ledgers()),
+    /** Each stretch in which one culprit held a thread while others were ready, by time waited. Their sum is the loop part of `blame()`. */
+    stalls: (): Stall[] => st ??= stalls(g, ledgers()),
     /** The slow 5% of the roots of one name against the middle. Failed and unfinished roots are left out. */
     cohort: (name: string): Cohort => cohort(name, rec.roots.flatMap((r, i): CohortItem[] => {
       if (r.name !== name || r.t1 < 0 || r.failed) return [];
