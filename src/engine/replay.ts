@@ -52,6 +52,8 @@ type Plan = {
   cross: Id[];
   /** Roots that took or gave a home-made lock or pool. */
   stock: Set<Id>;
+  /** For a run that waited for a hand-over of a home-made lock or pool: that resource. Else -1. */
+  hand: Int32Array;
   /** The hold whose grant lets the run go. */
   runHold: Int32Array;
   depAt: Int32Array; dep: Int32Array;
@@ -61,10 +63,12 @@ type Plan = {
   reqIn: Map<Id, Id[]>; relIn: Map<Id, Id[]>;
   /** Where a root starts and ends: a run and an offset in it. `r0Lead`: the root began this long before its first run was ready. `r1Tail`: it ended this long after its last run. */
   r0: Int32Array; r0Off: Float64Array; r0Lead: Float64Array; r1: Int32Array; r1Off: Float64Array; r1Tail: Float64Array;
+  /** A wait node whose call a recorded root of another process answered: those roots. To speed up the wait is to speed up them. */
+  answered: Map<Id, Id[]>;
   /** Work of a root that was not done when the root ended: the node and its run. If a change lets it end first, the flow may change. */
   losers: Map<Id, [Id, Id][]>;
 };
-type Mods = { f: Float64Array | null; wf: Float64Array | null; cap: number[]; hf: number[] };
+type Mods = { f: Float64Array | null; wf: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
 type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id>; /** Holds that took a resource with no room, because no node waits for them. */ over: Set<Id> };
 
 function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
@@ -80,11 +84,11 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   const { nodes, runs, roots } = g.rec, M = runs.length, H = g.holds.length;
   const P: Plan = {
     g, dur: new Float64Array(M), front: new Uint8Array(M), hi: new Float64Array(M), lat: new Float64Array(M), cls: new Uint8Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
-    pred2: new Int32Array(M).fill(-1), off2: new Float64Array(M), dep2At: new Int32Array(0), dep2: new Int32Array(0), cross: [], stock: new Set(),
+    pred2: new Int32Array(M).fill(-1), off2: new Float64Array(M), dep2At: new Int32Array(0), dep2: new Int32Array(0), cross: [], stock: new Set(), hand: new Int32Array(M).fill(-1),
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
-    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(),
+    r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(), answered: new Map(),
   };
   // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
   const busyFrom = new Float64Array(M), idleSum = new Float64Array(M); // idleSum: the idle time of the thread before each run
@@ -95,10 +99,27 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     busyFrom[r] = p && gap < 50 ? busyFrom[r - 1] : runs[r].t0;
     idleSum[r] = p ? idleSum[r - 1] + gap : 0;
   }
+  // A call that a recorded root of another process answered. The run that took the answer follows the end of that root, and that
+  // root's first code follows the call. So a change in one process moves the other, also over a socket that many requests share.
+  const calls: { kid: Id; run: Id; callRun: Id; at: Us }[] = [], ansAt = new Map<Id, Us>();
+  for (const i of g.kids.keys()) {
+    if (roots[i].t1 < 0) continue;
+    const segs = ledgerOf(i).segs;
+    for (let k = 0; k < segs.length; k++) {
+      const s = segs[k], K = s.inside === undefined ? undefined : roots[s.inside];
+      if (!K || K.t1 < 0) continue;
+      let e = k + 1;
+      while (e < segs.length && segs[e].node === s.node && !(segs[e].cause === 'run' && !segs[e].via)) e++;
+      const run = e < segs.length && segs[e].node === s.node ? runHolding(g, s.node, segs[e].t1) : -1, callRun = runOfRoot(g, i, s.t0);
+      if (run < 0 || callRun < 0 || runs[run].t0 < K.t1 || ansAt.has(run)) continue;
+      calls.push({ kid: s.inside!, run, callRun, at: s.t0 }); ansAt.set(run, K.t1);
+      const l = P.answered.get(s.node); if (l) l.push(s.inside!); else P.answered.set(s.node, [s.inside!]);
+    }
+  }
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
-      const r = g.nr[j], run = runs[r], known = ready(g, n, r)[1];
+      const r = g.nr[j], run = runs[r], known = ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
       // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
       // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
       let lo = g.trAt[run.thread], up = r;
@@ -120,9 +141,28 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       if (q >= 0 && q !== r) {
         P.pred[r] = q; P.off[r] = p!.settled - runs[q].t0; if (late > 0) P.wait[r] = hi - p!.settled;
         if (c >= 0 && c !== r) { P.pred2[r] = c; P.off2[r] = nd.init - runs[c].t0; }
-        if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root && p!.type !== 'message') P.cross.push(r);
+        if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root && p!.type !== 'message') { P.cross.push(r); if (c >= 0 && c !== r) P.hand[r] = g.handover.get(nd.trigger) ?? -1; }
       } else if (c >= 0 && c !== r) { P.pred[r] = c; P.off[r] = nd.init - runs[c].t0; P.wait[r] = Math.max(0, hi - nd.init); }
     }
+  }
+  roots.forEach((R, i) => {
+    P.r0[i] = runHolding(g, R.first, R.t0);
+    if (P.r0[i] >= 0) P.r0Off[i] = R.t0 - runs[P.r0[i]].t0;
+    else if (R.first >= 0 && firstRun(g, R.first) >= 0) { const r = P.r0[i] = firstRun(g, R.first); P.r0Lead[i] = Math.max(0, P.hi[r] - R.t0); } // a click, or a job: it began before its code could run
+    if (R.t1 < 0 || R.last < 0) return;
+    P.r1[i] = runHolding(g, R.last, R.t1);
+    if (P.r1[i] >= 0) P.r1Off[i] = R.t1 - runs[P.r1[i]].t0;
+    else if ((P.r1[i] = runBefore(g, R.last, R.t1)) >= 0) { const x = runs[P.r1[i]]; P.r1Off[i] = x.t1 - x.t0; P.r1Tail[i] = R.t1 - x.t1; } // a command: the process ended after its last code
+  });
+  const outside = (r: Id) => P.pred[r] < 0 && P.runHold[r] < 0;
+  for (const c of calls) {
+    const K = roots[c.kid], e = P.r1[c.kid];
+    // The answer: after the end of the root that made it, then the way back.
+    if (e >= 0 && outside(c.run)) { P.pred[c.run] = e; P.off[c.run] = P.r1Off[c.kid]; P.wait[c.run] = Math.max(0, P.hi[c.run] - K.t1) + P.r1Tail[c.kid]; P.front[c.run] = 0; }
+    // The call: the first run of the answering root, or the run from outside that led to it (data came in on its socket).
+    let a = K.first >= 0 ? firstRun(g, K.first) : -1;
+    for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
+    if (a >= 0 && outside(a) && a !== c.run && runs[a].t0 >= c.at && runs[a].thread !== runs[c.callRun].thread) { P.pred[a] = c.callRun; P.off[a] = c.at - runs[c.callRun].t0; P.wait[a] = Math.max(0, P.hi[a] - c.at); P.front[a] = 0; }
   }
   [P.depAt, P.dep] = csr(M, P.pred); [P.dep2At, P.dep2] = csr(M, P.pred2);
   for (const p of g.handover.keys()) { P.stock.add(nodes[p].root); P.stock.add(nodes[nodes[p].settler].root); }
@@ -143,13 +183,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   });
   const softFrom: number[] = [], softTo: number[] = [];
   roots.forEach((R, i) => {
-    P.r0[i] = runHolding(g, R.first, R.t0);
-    if (P.r0[i] >= 0) P.r0Off[i] = R.t0 - runs[P.r0[i]].t0;
-    else if (R.first >= 0 && firstRun(g, R.first) >= 0) { const r = P.r0[i] = firstRun(g, R.first); P.r0Lead[i] = Math.max(0, P.hi[r] - R.t0); } // a click, or a job: it began before its code could run
     if (R.t1 < 0 || R.last < 0) return;
-    P.r1[i] = runHolding(g, R.last, R.t1);
-    if (P.r1[i] >= 0) P.r1Off[i] = R.t1 - runs[P.r1[i]].t0;
-    else if ((P.r1[i] = runBefore(g, R.last, R.t1)) >= 0) { const x = runs[P.r1[i]]; P.r1Off[i] = x.t1 - x.t0; P.r1Tail[i] = R.t1 - x.t1; } // a command: the process ended after its last code
     const L = ledgerOf(i), on = new Set(L.path);
     for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
@@ -213,7 +247,9 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
     if ((P.hRel[h] < 0 || m.hf[res] !== 1) && !Number.isNaN(P.hDur[h])) push(now + P.hDur[h] * k, 0, h);
     else if (early[h]) push(now, 0, h);
   };
-  for (let r = 0; r < M; r++) { need[r] = 1 + (P.pred2[r] >= 0 ? 1 : 0) + (useSoft ? P.softCount[r] : 0); if (P.pred[r] < 0 && P.runHold[r] < 0) cond(r, P.off[r], true); }
+  // With a home-made lock or pool set free, the run that waited for it follows only the run that made it.
+  const freed = (r: Id) => P.hand[r] >= 0 && (m.free === 'all' || m.free!.has(P.hand[r]));
+  for (let r = 0; r < M; r++) { need[r] = 1 + (P.pred2[r] >= 0 ? 1 : 0) + (useSoft ? P.softCount[r] : 0) - (m.free && freed(r) ? 1 : 0); if (P.pred[r] < 0 && P.runHold[r] < 0) cond(r, P.off[r], true); }
   for (let h = 0; h < H; h++) if (!P.hSkip[h] && P.hReq[h] < 0) push(P.hReqOff[h] + P.hLag[h], 1, h);
   while (events.a.length) {
     const e = events.pop(), now = et[e], id = ei[e];
@@ -244,7 +280,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
         if (!queue[id].a.length) { idle[id] = 1; break; }
         const r = queue[id].pop(), f = F(r), s = now + P.lat[r], t1 = s + P.dur[r] * f;
         start[r] = s; end[r] = t1; busy[id] = t1; push(t1, 3, id);
-        for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
+        for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; if (!m.free || !freed(d)) cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
         for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true);
         if (useSoft) for (let i = P.softAt[r]; i < P.softAt[r + 1]; i++) cond(P.soft[i], t1, false, r);
         const rq = P.reqIn.get(r), rl = P.relIn.get(r);
@@ -324,10 +360,16 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     const P = init(), m = none(), M = runs.length;
     let invalid: string | undefined, inferred = false, capacity = false;
     const pooled = new Set<Id>();
+    let roomy: Set<Id> | undefined, freeAll: Sim | undefined;
     const f = () => m.f ??= new Float64Array(M).fill(1), wf = () => m.wf ??= new Float64Array(M).fill(1);
     const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
     for (const c of changes) {
-      if ('capacity' in c) { if (!g.resources[c.capacity] || !(c.n >= 1)) invalid = 'There is no such resource or size.'; else { m.cap[c.capacity] = c.n; capacity = true; if (g.resources[c.capacity].site >= 0) invalid = 'A lock or pool that is only inferred has no size to change.'; } continue; }
+      if ('capacity' in c) { if (!g.resources[c.capacity] || !(c.n >= 1)) invalid = 'There is no such resource or size.'; else if (g.resources[c.capacity].site < 0) { m.cap[c.capacity] = c.n; capacity = true; }
+        // A home-made lock or pool has no holds to replay. With more room, the time lies between no change and no wait for it at all.
+        else if (c.n > g.resources[c.capacity].capacity) (roomy ??= new Set()).add(c.capacity);
+        else invalid = 'A lock or pool that is only inferred can only get more room.';
+        continue;
+      }
       if ('parallel' in c) {
         const list = [...c.parallel].sort((a, b) => nodes[a].init - nodes[b].init), first = list.map(n => nodes[n] ? firstRun(g, n) : -1);
         if (list.length < 2 || list.some((n, i) => first[i] < 0 || (nodes[n].kind !== 'timer' && nodes[n].kind !== 'io') || nodes[n].root !== nodes[list[0]].root || P.pred[first[i]] < 0 || (i > 0 && ready(g, list[i - 1], first[i - 1])[1] > nodes[n].init))) { invalid = 'These are not timers or I/O of one root that ran one after the other.'; continue; }
@@ -340,13 +382,22 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       }
       const { node, code, fn, root, resource } = c.speed, inv = 1 / c.k;
       if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
-      else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') runsOf(node, r => wf()[r] *= inv); else runsOf(node, r => f()[r] *= inv); }
+      else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') {
+        runsOf(node, r => wf()[r] *= inv);
+        // A recorded root answered the call: all that it did is as much faster.
+        for (const k of P.answered.get(node) ?? []) if (nodes[node].root >= 0) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { f()[r] *= inv; wf()[r] *= inv; });
+      } else runsOf(node, r => f()[r] *= inv); }
       else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => f()[r] *= inv); }
       else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => f()[r] *= inv); }
       else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }
       else if (resource != null) { if (!g.resources[resource]) invalid = 'There is no such resource.'; else m.hf[resource] *= inv; }
     }
-    const A = invalid ? base! : simulate(P, m, true), B = invalid || !A.softBy.size ? A : simulate(P, m, false);
+    const A = invalid ? base! : simulate(P, m, true), B = invalid || (!A.softBy.size && !roomy) ? A : simulate(P, { ...m, free: roomy }, false);
+    // For a root that uses a home-made lock or pool: the same with no wait for any of them. It may now take one with no wait.
+    const free = () => freeAll ??= simulate(P, { ...m, free: 'all' }, false);
+    const asks = new Map<Id, Id[]>();
+    if (!invalid) for (const r of P.cross) if (P.hand[r] >= 0) { const i = nodes[runs[r].node].root, l = asks.get(i); if (l) l.push(r); else asks.set(i, [r]); }
+    const moved = (i: Id) => (asks.get(i) ?? []).some(r => { const c = P.pred2[r]; return Math.abs(A.start[c] + P.off2[r] * F(c) - base!.start[c] - P.off2[r]) > 1; });
     const F = (r: Id) => m.f ? m.f[r] : 1;
     const overflow = [...A.over].some(h => !base!.over.has(h));
     // An await that waited for another root's work and now does not: the code may take another branch.
@@ -361,7 +412,10 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       if (Number.isNaN(A.el[i])) return out('invalid', 'The replay does not reach the end of this root.');
       // The difference of two replays, so that an error of the model that is in both cancels.
       // With and without the inferred needs of the joins: the true time lies between the two.
-      const a = Math.max(0, was - (base!.el[i] - A.el[i])), b = Math.max(0, was - (base!.el[i] - B.el[i])), now = Math.max(a, b), low = Math.min(a, b);
+      const a = Math.max(0, was - (base!.el[i] - A.el[i])), b = Math.max(0, was - (base!.el[i] - B.el[i])), now = Math.max(a, b);
+      let low = Math.min(a, b);
+      const took = !roomy && moved(i);
+      if (took && !Number.isNaN(free().el[i])) low = Math.min(low, Math.max(0, was - (base!.el[i] - free().el[i])));
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
       if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this root.');
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
@@ -373,7 +427,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       // A wait that is a small part of the root: the answer stands, as a bound.
       if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This root waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
       if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);
+      if (took && low < now - EPS) return out('bound', 'This root now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
+      if (roomy) return out('bound', 'The lock or pool is inferred from who waited for whom. The time lies between no change and no wait for it at all.', now, low);
       if (P.stock.has(i)) return out('bound', 'This root uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
       if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, low);
       if (low < now - EPS) return out('bound', 'Work that no path waited for now ends at another time. A join may need it.', now, low);

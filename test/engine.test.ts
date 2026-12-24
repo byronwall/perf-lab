@@ -265,3 +265,24 @@ test('findings: the planted faults of patients/truth.json, with what a fix would
   near(by('own-code').saving.us / 1000, 60, 1, 'the hog at twice the speed');
   for (const f of fs) for (const s of [f.title, f.how, f.limits, f.next, f.saving.text, ...f.evidence.map(e => e.text)]) for (const part of s.split(/(?<=[.:]) /)) assert.ok(part.split(' ').length <= 20, `over 20 words: ${part}`);
 });
+
+test('a call over a shared socket that another recorded process answered: a change in one process moves the other', () => {
+  // Thread 0: A reads a file at 2 (done at 3). H holds the loop 2-52, so A goes on at 52 and sends its call at 53.
+  // Thread 1: K, the root that A began, runs 53.2-54.2, sleeps 10 and ends at 65. The answer comes on a socket of no root at 65.3.
+  const b = builder(2), A = b.root('A', 1, 67), H = b.root('H', 2, 52), K = b.root('K', 53.2, 65);
+  b.rec.roots[K].parent = A;
+  const S = b.io(-1, 'net', 0, -1, -1), a1 = b.entry(A, 1), F = b.io(A, 'fs', 2, 3, a1), h1 = b.entry(H, 2);
+  const p = b.promise(A, 52.5, F), ra = b.reaction(A, 53, F, p), k1 = b.entry(K, 53.2), kt = b.timer(K, 54, 10, k1);
+  const T = b.node('tick', -1, 65.5, S);
+  b.settle(p, 66.3, T);
+  b.run(S, 0, 0.1); b.run(a1, 1, 2); b.run(h1, 2, 52); b.run(F, 52, 53); b.run(S, 65.3, 66); b.run(T, 66, 66.5); b.run(ra, 66.5, 67);
+  b.run(k1, 53.2, 54.2, 1); b.run(kt, 64, 65, 1);
+  Object.assign(b.rec.roots[A], { first: a1, last: ra }); Object.assign(b.rec.roots[H], { first: h1, last: h1 }); Object.assign(b.rec.roots[K], { first: k1, last: kt });
+  const a = analyze(b.done()), L = a.ledger(A), net = L.segs.find(s => s.cause === 'net')!;
+  assert.deepEqual([net.t0, net.t1, net.inside], [ms(53), ms(65), K], 'the wait for the answer is the time of K');
+  assert.equal(sum(L.segs, s => s.cause === 'queued' && s.by.root === H), 49);
+  // With H gone, A goes on at 3, 49 sooner. K and the answer follow: 67 - 1 - 49 = 17.
+  near(a.replay([{ speed: { root: H }, k: Infinity }]).of(A).now, ms(17), 1, 'A without H');
+  // K sleeps 10 from 54. With no sleep its timer is due at 54, but K's first run holds the thread to 54.2: K ends 9.8 sooner, and so does A.
+  near(a.replay([{ speed: { node: kt }, k: Infinity }]).of(A).now, ms(56.2), 1, 'A with no sleep in K');
+});

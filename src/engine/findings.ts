@@ -253,7 +253,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         // The wait was for I/O with no recorded end. Say how the end is known.
         const io = CAUSE_TEXT[waitCause(g, s.node)];
         if (s.est === 1) ev(`The ${io} answer was there ${ms(b - a)} before its callback ran: the process that sent it had ended.`, { node: s.node });
-        if (s.est === 2) ev(`The same ${io} call takes ${ms(g.ioTypical[s.node])} when the loop is free, in ${plural(g.ioCount[s.node], 'call')}. Here its callback came ${ms(b - nodes[s.node].init)} after the call.`, { node: s.node });
+        if (s.est === 2) ev(`The same ${io} call takes ${g.ioTypical[s.node] < 100 ? 'under 0.1 ms' : ms(g.ioTypical[s.node])} when the loop is free, in ${plural(g.ioCount[s.node], 'call')}. Here its callback came ${ms(b - nodes[s.node].init)} after the call.`, { node: s.node });
         if (s.est === 3) ev(`One run held the loop for the whole ${io} call. The call took between 0 ms and ${ms(b - nodes[s.node].init)}.`, { node: s.node });
         ev(many);
         f.how = s.est === 1 ? 'The runs on the thread are timed. The end of the answering process is recorded.' : s.est ? 'The runs on the thread are timed. When the I/O ended is an estimate.' : s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
@@ -345,7 +345,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         ev(many);
         f.known = !res || res.inferred ? 'inferred' : 'measured';
         f.how = !res ? '' : !res.inferred ? 'The recorder saw each request, grant and release.' : res.kind === 'threads' ? '4 threads is the libuv default. The recorder does not see when a job starts.' : `A run of the holder settled the promise of each waiter${lock ? ', one at a time' : ''}.`;
-        if (res && res.site < 0) f.change = [{ capacity: s.by.resource, n: 1e9 }];
+        if (res) f.change = [{ capacity: s.by.resource, n: 1e9 }];
         f.saving.text = `Up to ${ms(top.us)} on this root, with no wait for it.`;
         f.limits = res?.kind === 'threads' ? 'The CPU cores: more threads do not make more of them.' : 'How long each holder keeps it, and what the holders wait for.';
         f.next = lock ? 'Keep the lock for less time, or guard less with it.' : pool ? 'Give the pool more room, or keep each item for less time.' : res?.inferred ? 'Raise UV_THREADPOOL_SIZE, or start fewer jobs at one time.' : 'Give the pool more threads, or start fewer jobs at one time.';
