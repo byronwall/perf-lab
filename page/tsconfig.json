@@ -1,0 +1,5 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "module": "esnext", "moduleResolution": "bundler", "jsx": "preserve", "jsxImportSource": "solid-js", "types": ["vite/client"] },
+  "include": ["src"]
+}

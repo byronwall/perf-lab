@@ -1,0 +1,53 @@
+import { createMemo, For, Match, Show, Switch } from 'solid-js';
+import { count, data, many, ms, noun, S } from './data.ts';
+import { flipTheme, theme } from './look.ts';
+import { go, view, VIEWS, type View } from './state.ts';
+import { FloatLayer } from './ui.tsx';
+import { Overview } from './overview.tsx';
+import { Inspector } from './inspector.tsx';
+import Findings from './views/Findings.tsx';
+import Request from './views/Request.tsx';
+import Threads, { usedThreads } from './views/Threads.tsx';
+import Who, { whoCells } from './views/Who.tsx';
+import Slow, { comparable } from './views/Slow.tsx';
+import WhatIf, { fixes } from './views/WhatIf.tsx';
+import Code from './views/Code.tsx';
+
+export default function App() {
+  const { meta } = data.rec, one = noun(1);
+  const tabs: Record<View, { text: string; n: () => number | undefined }> = {
+    findings: { text: 'Findings', n: () => S.rows().length },
+    request: { text: one[0].toUpperCase() + one.slice(1), n: () => S.scope().ids.length },
+    threads: { text: 'Threads', n: () => usedThreads().length },
+    who: { text: 'Who delays whom', n: () => whoCells() },
+    slow: { text: 'Slow against normal', n: () => comparable().length },
+    whatif: { text: 'What if', n: () => fixes().length || undefined },
+    code: { text: 'Code', n: () => undefined },
+  };
+  const sc = S.scope;
+  const digits = createMemo(() => count(data.rec.roots.length).length);
+  return <div class="app">
+    <header class="top">
+      <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="3" fill="var(--ink)" /><rect x="3" y="4" width="4" height="2" fill="var(--c-work)" /><rect x="6" y="7" width="6" height="2" fill="var(--c-blocked)" /><rect x="10" y="10" width="3" height="2" fill="var(--c-outside)" /></svg>
+      <strong class="title">{meta.title}</strong>
+      <Show when={meta.command && meta.command !== meta.title}><span class="mono sub cut">{meta.command}</span></Show>
+      <span class="sub">{many(data.rec.roots.length, noun(1))} in {ms(meta.end)}<Show when={meta.date}> · {new Date(meta.date).toLocaleString('en-US', { dateStyle: 'medium', timeStyle: 'short' })}</Show><Show when={meta.machine}> · {meta.machine}</Show></span>
+      <span class="grow" />
+      <Show when={!sc().all || sc().range || sc().kind !== undefined} fallback={<span class="sub">No filter</span>}>
+        <span class="sub">Showing <b class="num" style={{ 'min-width': `${digits()}ch`, display: 'inline-block', 'text-align': 'right' }}>{count(sc().ids.length)}</b> of {count(data.rec.roots.length)}</span>
+        <Show when={sc().kind !== undefined}><button class="chip" onClick={() => go({ k: undefined })}><span class="cut">{sc().kind}</span><X /></button></Show>
+        <Show when={sc().range}>{r => <button class="chip num" onClick={() => go({ t: undefined })}>{ms(r()[0])} to {ms(r()[1])}<X /></button>}</Show>
+      </Show>
+      <button class="icon" aria-label={theme() === 'dark' ? 'Use light colors' : 'Use dark colors'} onClick={flipTheme}><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" /></svg></button>
+    </header>
+    <Overview />
+    <nav class="tabs" role="tablist"><For each={VIEWS}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num">{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
+    <main class="body"><div class="main" classList={{ [`v-${view()}`]: true }}>
+      <Switch>
+        <Match when={view() === 'findings'}><Findings /></Match><Match when={view() === 'request'}><Request /></Match><Match when={view() === 'threads'}><Threads /></Match>
+        <Match when={view() === 'who'}><Who /></Match><Match when={view() === 'slow'}><Slow /></Match><Match when={view() === 'whatif'}><WhatIf /></Match><Match when={view() === 'code'}><Code /></Match>
+      </Switch></div><Inspector /></main>
+    <FloatLayer />
+  </div>;
+}
+const X = () => <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-label="Remove"><path d="M3 3l6 6M9 3l-6 6" /></svg>;

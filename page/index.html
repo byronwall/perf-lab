@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>perf-lab</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230f172a'/%3E%3Crect x='3' y='4' width='4' height='2' fill='%230f9f8f'/%3E%3Crect x='6' y='7' width='6' height='2' fill='%23d9432f'/%3E%3Crect x='10' y='10' width='3' height='2' fill='%23e0a91b'/%3E%3C/svg%3E">
+<script>document.documentElement.dataset.theme = (() => { try { return localStorage.getItem('perf-lab-theme'); } catch {} })() ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');</script>
+</head>
+<body>
+<div id="app"></div>
+<script id="recording" type="text/plain">__PERF_LAB_DATA__</script>
+<script type="module" src="./src/main.tsx"></script>
+</body>
+</html>

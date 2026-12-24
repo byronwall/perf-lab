@@ -1,0 +1,162 @@
+/** The recording, its analysis and what is in scope. Everything here comes from the engine; this file only filters and adds up. */
+import { createMemo, createRoot, createSignal } from 'solid-js';
+import { analyze, cohort, findings as findAll, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type CohortItem, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
+import type { Frame, Id } from '../../src/recording.ts';
+import type { PageData } from './shape.ts';
+import type { Answer, Ask } from './worker.ts';
+import { GROUP_OF, GROUPS, type Group } from './look.ts';
+import { at, num, pair } from './state.ts';
+import ReplayWorker from './worker.ts?worker&inline';
+
+export let data: PageData;
+export let a: Analysis;
+export let main: Uint8Array;
+let worker: Worker | undefined;
+
+export function start(d: PageData, bytes: Uint8Array<ArrayBuffer>) {
+  data = d; for (const f of d.findings) { f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
+  a = analyze(d.rec);
+  main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(topGroup(L.totals)));
+  S = makeScope();
+  try {
+    worker = new ReplayWorker();
+    worker.onmessage = (e: MessageEvent<Answer>) => { const w = waiting; waiting = undefined; w?.done(e.data); next(); };
+    worker.onerror = e => { console.error(e.message); worker = undefined; setStuck(true); };
+    worker.postMessage(bytes);
+  } catch (e) { console.error(e); setStuck(true); }
+}
+/** True when the browser does not let the page start a worker: replays then stay empty, and the page says so. */
+export const [stuck, setStuck] = createSignal(false);
+
+/* ---------- words ---------- */
+const NOUN = { http: 'request', command: 'command', interaction: 'interaction', job: 'job' } as const;
+export const noun = (n = 2) => {
+  const kinds = new Set(data.rec.roots.map(r => r.kind)), w = kinds.size === 1 ? NOUN[[...kinds][0]] : kinds.has('http') ? 'request' : 'root';
+  return n === 1 ? w : w + 's';
+};
+export const count = (n: number) => n.toLocaleString('en-US');
+export const many = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
+export const pct = (x: number) => x > 0 && x < 0.01 ? '<1%' : `${Math.round(x * 100)}%`;
+export const elapsed = (i: Id) => { const r = data.rec.roots[i]; return (r.t1 < 0 ? data.rec.meta.end : r.t1) - r.t0; };
+export { ms };
+/** A thread by name, with the process when another thread has the same name. */
+export const threadName = (i: Id) => { const t = data.rec.threads[i]; return !t ? '' : data.rec.threads.some((x, j) => j !== i && x.name === t.name) ? `${t.name} ${t.pid}` : t.name; };
+
+/* ---------- places in the code ---------- */
+const RECORDER = /\/perf-lab\/record\//;
+export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) && !f.file.startsWith('async node:');
+/** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
+export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
+export const fileOf = (f: Frame) => f.file.split('/').pop() ?? '';
+export const linesAt = (f: Frame, around = 6) => {
+  const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
+  if (!s) return undefined;
+  const from = Math.max(s.from, f.line - around), to = Math.min(s.from + s.lines.length - 1, f.line + around);
+  return { from, lines: s.lines.slice(from - s.from, to - s.from + 1) };
+};
+
+/* ---------- causes ---------- */
+export type Totals = Partial<Record<Cause, number>>;
+export const sum = (t: Totals) => { let s = 0; for (const c in t) s += t[c as Cause]!; return s; };
+export function topGroup(t: Totals): Group {
+  const g: Record<Group, number> = { work: 0, blocked: 0, held: 0, outside: 0, unknown: 0 };
+  for (const c in t) g[GROUP_OF[c as Cause]] += t[c as Cause]!;
+  return GROUPS.reduce((x, y) => g[y] > g[x] ? y : x);
+}
+/** Causes in the fixed order of the groups, largest first in a group. */
+export const ordered = (t: Totals): Cause[] => CAUSES.filter(c => t[c]).sort((x, y) => GROUPS.indexOf(GROUP_OF[x]) - GROUPS.indexOf(GROUP_OF[y]) || t[y]! - t[x]!);
+export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[c as Cause] = (into[c as Cause] ?? 0) + t[c as Cause]!; return into; };
+/** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
+export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : t; };
+/** The engine writes root ids as #r12, and calls them roots. */
+export const tidy = (t: string) => t.replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
+/** The root that a segment blames, or -1. */
+export const blamed = (s: Seg): Id => s.via ? s.via.root : s.cause === 'queued' || s.cause === 'self' || s.by.resource >= 0 ? s.by.root : -1;
+
+/* ---------- scope: the time filter and the kind filter ---------- */
+export type Scope = { ids: Id[]; has: Uint8Array; all: boolean; range?: [number, number]; kind?: string };
+export type Kind = { name: string; ids: Id[]; open: number; failed: number; p50: number; p95: number; max: number; totals: Totals };
+export const quantile = (sorted: ArrayLike<number>, p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)] : 0;
+
+const pick = (range?: [number, number], kind?: string): Scope => {
+  const { roots, meta } = data.rec, has = new Uint8Array(roots.length), ids: Id[] = [];
+  roots.forEach((r, i) => { if (kind !== undefined && r.name !== kind) return; if (range && (r.t0 > range[1] || (r.t1 < 0 ? meta.end : r.t1) < range[0])) return; has[i] = 1; ids.push(i); });
+  return { ids, has, all: ids.length === roots.length, range, kind };
+};
+export function kindsOf(ids: Id[]): Kind[] {
+  const by = new Map<string, Kind>(), { roots } = data.rec;
+  for (const i of ids) {
+    const r = roots[i]; let k = by.get(r.name);
+    if (!k) by.set(r.name, k = { name: r.name, ids: [], open: 0, failed: 0, p50: 0, p95: 0, max: 0, totals: {} });
+    k.ids.push(i); if (r.failed) k.failed++;
+    if (r.t1 < 0) k.open++; else addTotals(k.totals, a.ledger(i).totals);
+  }
+  for (const k of by.values()) { const d = k.ids.filter(i => roots[i].t1 >= 0).map(elapsed).sort((x, y) => x - y); k.p50 = quantile(d, 0.5); k.p95 = quantile(d, 0.95); k.max = d[d.length - 1] ?? 0; }
+  return [...by.values()].sort((x, y) => y.p95 - x.p95);
+}
+
+export type Row = { f: Finding; /** Affected roots in scope. */ ids: Id[]; /** Time in the ledgers of those roots. */ cost: number; per: Map<Id, number> };
+/** What each finding costs. The engine keeps only the saving once it has a replay, so ask it again without one. */
+const costs = (ids: Id[]): Map<string, { us: number; roots: Id[] }> => {
+  const list = findAll(a.graph, ids.map(i => a.ledger(i)), () => { throw new Error('no replay here'); }, { replays: 0 });
+  return new Map(list.map(f => [f.key, { us: f.saving.us * (f.kind === 'own-code' || f.kind === 'slow-wait' ? 2 : 1), roots: f.roots }]));
+};
+
+const makeScope = () => createRoot(() => {
+  const kind = createMemo(() => at('k')), range = createMemo(() => pair('t'), undefined, { equals: (x, y) => String(x) === String(y) });
+  const scope = createMemo(() => pick(range(), kind()));
+  const inRange = createMemo(() => pick(range()));
+  /** Kinds in the time range. The kind filter does not remove rows from its own table. */
+  const kinds = createMemo(() => kindsOf(inRange().ids));
+  const cost = createMemo(() => costs(scope().ids));
+  const rows = createMemo(() => data.findings.flatMap((f): { f: Finding; ids: Id[]; cost: number }[] => {
+    if (!f.roots.length) return scope().all ? [{ f, ids: [], cost: 0 }] : [];
+    const ids = f.roots.filter(i => scope().has[i]);
+    return ids.length ? [{ f, ids, cost: cost().get(f.key)?.us ?? 0 }] : [];
+  }));
+  const finding = createMemo(() => { const id = at('f'); return id === undefined ? undefined : data.findings.find(f => f.id === id); });
+  const root = createMemo(() => { const r = num('r'); if (r !== undefined && data.rec.roots[r]) return r; const f = finding(); return f && f.exemplar >= 0 ? f.exemplar : slowest(scope().ids)[0] ?? slowest(data.rec.roots.map((_, i) => i))[0] ?? -1; });
+  /** The list that "next" steps through: the finding's roots, else the roots of the same kind, slowest first. */
+  const list = createMemo((): { ids: Id[]; from: string } => {
+    const f = finding(), r = root();
+    if (f && f.roots.includes(r)) return { ids: f.roots.filter(i => scope().has[i] || i === r), from: f.id };
+    const name = r >= 0 ? data.rec.roots[r].name : '';
+    return { ids: slowest(scope().ids.filter(i => data.rec.roots[i].name === name).concat(scope().has[r] || r < 0 ? [] : [r])), from: `slowest ${name}` };
+  });
+  return { scope, inRange, kinds, rows, finding, root, list };
+});
+/** Made by start(): its memos read the recording. */
+export let S: ReturnType<typeof makeScope>;
+export const slowest = (ids: Id[]) => [...ids].sort((x, y) => elapsed(y) - elapsed(x));
+
+/** The engine's comparison, for the roots in scope. A call that another recorded process answered is named by that request. */
+export function cohortOf(name: string, ids: Id[]): Cohort {
+  return cohort(name, ids.flatMap((i): CohortItem[] => {
+    const r = data.rec.roots[i]; if (r.name !== name || r.t1 < 0 || r.failed) return [];
+    const L = a.ledger(i), parts: Record<string, Record<string, number>> = {};
+    for (const s of L.segs) { const p = parts[s.cause] ??= {}, k = s.inside !== undefined ? data.rec.roots[s.inside].name : culprit(s); p[k] = (p[k] ?? 0) + s.t1 - s.t0; }
+    return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals as Record<string, number>, parts, attrs: r.attrs }];
+  }));
+}
+
+/* ---------- replays, one at a time in the worker ---------- */
+type Job = { ask: Ask; done: (x: Answer) => void; rank: number };
+let jobs: Job[] = [], waiting: Job | undefined, serial = 0;
+const kept = new Map<string, Promise<Answer>>();
+function next() {
+  if (waiting || !worker || !jobs.length) return;
+  jobs.sort((x, y) => y.rank - x.rank || x.ask.id - y.ask.id);
+  waiting = jobs.shift()!; worker.postMessage(waiting.ask);
+}
+/** rank: a higher one goes first. `only`: drops the waiting jobs of the same name, so that a slider does not make a queue. */
+export function replay(changes: Change[], o: { limits?: Id[]; after?: Id; rank?: number; only?: string } = {}): Promise<Answer> {
+  const key = JSON.stringify([changes, o.limits, o.after], (_, v) => v === Infinity ? 'inf' : v);
+  const had = kept.get(key);
+  if (had) { const j = jobs.find(j => (j as Job & { key?: string }).key === key); if (j) j.rank = Math.max(j.rank, o.rank ?? 0); return had; }
+  if (o.only) { for (const j of jobs) if ((j as Job & { only?: string }).only === o.only) kept.delete((j as Job & { key?: string }).key!); jobs = jobs.filter(j => (j as Job & { only?: string }).only !== o.only); }
+  const p = new Promise<Answer>(done => jobs.push({ ask: { id: serial++, changes, limits: o.limits, after: o.after }, done, rank: o.rank ?? 0, key, only: o.only } as Job));
+  if (kept.size > 80) kept.delete(kept.keys().next().value!);
+  kept.set(key, p); next();
+  return p;
+}
+export type { Answer, Cause, Finding, Ledger, Seg, Change, Cohort };

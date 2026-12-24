@@ -1,0 +1,18 @@
+import { render } from 'solid-js/web';
+import { createSignal, Show } from 'solid-js';
+import './style.css';
+import App from './App.tsx';
+import { start } from './data.ts';
+import { unpack } from './bytes.ts';
+
+const [state, set] = createSignal<'wait' | 'ready' | string>('wait');
+render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state() === 'wait' ? 'Reading the recording…' : state()}</div>}><App /></Show>, document.getElementById('app')!);
+(async () => {
+  const text = document.getElementById('recording')!.textContent!;
+  if (text.startsWith('__PERF')) return set('This is the empty page. `perf-lab page DIR` puts a recording in it.');
+  const bin = atob(text), bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const data = await unpack(bytes);
+  document.title = `${data.rec.meta.title} · perf-lab`;
+  start(data, bytes); set('ready');
+})().catch(e => { console.error(e); set(`The page cannot read its recording: ${e.message}`); });
