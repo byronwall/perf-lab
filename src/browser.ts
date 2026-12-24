@@ -9,7 +9,7 @@ import type { ProcessFile, Node, Root, Frame, Id } from './recording.ts';
 type Ev = { name: string; ph: string; ts: number; dur?: number; pid: number; tid: number; args?: any };
 type Taken = { origin: number; sync: number; end: number; /** When the load event was over. */ loaded: number; url: string; title: string; enters: [Id, number][]; rootOf: Id[]; spans: { name: string; attrs: Record<string, string | number>; node: Id; t0: number; t1: number }[];
   roots: { name: string; t0: number; t1?: number; first: Id; last?: Id; attrs?: Record<string, string | number>; job?: boolean }[]; nodes: { kind: Node['kind']; type: string; init: number; at: string; delay?: number; io?: string; detail?: string; url?: string; body?: boolean; input?: boolean }[] };
-type Net = { url: string; response?: number; done?: number };
+type Net = { url: string; /** It stays open, so nobody waits for its end. */ stream?: boolean; response?: number; done?: number };
 
 export type Visit = { out: string; url: string; /** Real mouse clicks, one after another. */ click: string[]; /** Wait for this selector before the first click. */ ready?: string; size?: string; slow?: number; /** Show the browser, and record until its window closes. */ show?: boolean };
 
@@ -41,9 +41,9 @@ export async function visit(v: Visit): Promise<void> {
     const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
 
     const net = new Map<string, Net>(), order: Net[] = []; let busy = 0, quiet = Date.now();
-    on.set('Network.requestWillBeSent', p => { const x = { url: p.request.url }; net.set(p.requestId, x); order.push(x); busy++; quiet = Date.now(); });
+    on.set('Network.requestWillBeSent', p => { const x = { url: p.request.url }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
     on.set('Network.responseReceived', p => { const x = net.get(p.requestId); if (x) x.response = p.timestamp * 1e6; });
-    const over = (p: any) => { const x = net.get(p.requestId); if (x && !x.done) { x.done = p.timestamp * 1e6; busy--; quiet = Date.now(); } };
+    const over = (p: any) => { const x = net.get(p.requestId); if (x && !x.done) { x.done = p.timestamp * 1e6; if (!x.stream) busy--; quiet = Date.now(); } };
     on.set('Network.loadingFinished', over); on.set('Network.loadingFailed', over);
     const settle = async (least = 250) => { await sleep(least); for (const end = Date.now() + 15_000; (busy > 0 || Date.now() - quiet < 200) && Date.now() < end;) await sleep(30); };
 
