@@ -502,14 +502,15 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       let low = Math.min(a, b);
       const took = !roomy && moved(i);
       if (took && !Number.isNaN(free().el[i])) low = Math.min(low, Math.max(0, was - (base!.el[i] - free().el[i])));
-      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
-      if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');
+      // A race: the loser may now win, also when nothing on the path of this request moved.
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
       for (const [n, r] of P.losers.get(i) ?? []) {
         const c = r >= 0 ? -1 : runHolding(g, nodes[n].creator, nodes[n].init);
         const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
         if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
+      if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
+      if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');
       // A wait that is a small part of the root: the answer stands, as a bound.
       if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This request waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
       if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);

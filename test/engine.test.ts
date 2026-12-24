@@ -157,6 +157,8 @@ test('a race: the loser is not on the path, and a change that lets it win is inv
   assert.deepEqual(L.off, [{ node: t2, cause: 'timer', t0: ms(1), t1: ms(200), slack: -1 }]);
   assert.equal(a.replay([{ speed: { node: t1 }, k: 2 }]).of(R).verdict, 'replay');
   assert.equal(a.replay([{ speed: { node: t1 }, k: 0.1 }]).of(R).verdict, 'invalid', 'the 290 ms timer would lose to the 199 ms one');
+  assert.equal(a.replay([{ speed: { node: t2 }, k: 10 }]).of(R).verdict, 'invalid', 'the loser, now 19.9 ms, would win, though nothing on the path moved');
+  assert.equal(a.replay([{ speed: { node: t2 }, k: 2 }]).of(R).verdict, 'replay', 'the loser at 99.5 ms still loses');
 });
 
 test('a promise that was settled before the await: the cause is the code that awaited, not the code that settled', () => {
