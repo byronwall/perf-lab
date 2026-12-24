@@ -187,3 +187,22 @@ test('running code: chain has 20 turns, and a sync sleep on the loop is not work
   assert.ok(during.length > 3 && cpu < 5000, `${during.length} samples, ${cpu} us of CPU`);
   assert.equal(p.parents[sync.id], '4242:7');
 });
+
+test('a signal still kills a program that does not handle it, and its forked child is linked', async () => {
+  const code = `import os, time, sys
+pid = os.fork()
+if pid == 0: time.sleep(.01); os._exit(0)
+os.waitpid(pid, 0); print('ready', pid, flush=True); time.sleep(30)`;
+  for (const signal of ['SIGTERM', 'SIGINT'] as const) {
+    const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-'));
+    const child = spawn(python, ['-c', code], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+    const forked = await new Promise<string>(ok => child.stdout.once('data', d => ok(String(d).split(' ')[1].trim())));
+    const died = new Promise(ok => child.on('exit', (_, s) => ok(s)));
+    child.kill(signal);
+    assert.equal(await died, signal);
+    const read = (pid: unknown): ProcessFile => JSON.parse(readFileSync(join(out, `proc-${pid}.json`), 'utf8'));
+    assert.equal(read(child.pid).roots[0].kind, 'command');
+    assert.equal(read(forked).parents[0], `${child.pid}:0`);
+    rmSync(out, { recursive: true });
+  }
+});
