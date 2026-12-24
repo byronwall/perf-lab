@@ -82,8 +82,9 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   const mark = events.filter(e => e.name === 'perf-lab-sync').at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
   const main = events.filter(e => e.pid === mark.pid && e.tid === mark.tid && e.ph === 'X').sort((a, b) => a.ts - b.ts || (b.dur ?? 0) - (a.dur ?? 0)), start = us(0);
+  let over = 0;
   const tasks = main.filter(e => /RunTask$/.test(e.name) && ut(e.ts) >= start && ut(e.ts) <= us(p.end))
-    .map(e => ({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) })).filter((t, i, l) => { for (let k = i - 1; k >= 0 && k > i - 4; k--) if (l[k].t1 >= t.t1) return false; return true; }); // Chrome writes a task inside a task: keep the outer one
+    .map(e => ({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) })).filter(t => t.t1 > over && (over = t.t1)); // Chrome writes a task inside a task: keep the outer one
   const frames: Frame[] = [], stacks: Id[][] = [], fid = new Map<string, Id>(), sid = new Map<string, Id>(), here = new URL(url).origin;
   const frame = (name: string, file: string, line: number, kind?: Frame['kind']) => { const f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension/.test(file) ? 'lib' : 'own') }) - 1); return i; };
   const stackOf = (l: Id[]) => { const k = l.join(); let s = sid.get(k); if (s === undefined) sid.set(k, s = stacks.push(l) - 1); return s; };

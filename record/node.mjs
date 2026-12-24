@@ -185,8 +185,9 @@ function build(end, last) {
   // `stackNow` holds the nodes that run now. A run inside another run (AsyncResource, a request that starts inside the socket's
   // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
   const boot = make('entry', 'program start', 0, -1, -1), stackNow = [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
-  byId.set(1, boot); let open = { node: boot, t0: 0, turn: 0 }, turn = 0, booting = true;
-  const close = t => { if (open) { if (t > open.t0) runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); open = null; } };
+  byId.set(1, boot); const ended = new Map(), lastOf = new Map(); let following = -1, burst = 0; // when each node last stopped, and the last node of each root
+  let open = { node: boot, t0: 0, turn: 0 }, turn = 0, booting = true;
+  const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
   const start = (node, t) => { open = { node, t0: t, turn }; };
   const top = () => stackNow.at(-1);
   const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top().node, root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
@@ -197,13 +198,18 @@ function build(end, last) {
         if (b < 0) { const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
         const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: -1, root: -1, exec: 0 };
         const n = make(kind, type, t, from.node, SHARED.test(type) ? -1 : from.root, io); byId.set(a, n);
-        if (b === PROMISE && x !== from.exec) nodes[n].trigger = byId.get(x) ?? -1;
+        if (b === PROMISE && x !== from.exec) { const q = nodes[n].trigger = byId.get(x) ?? -1; if (following >= 0 && top()?.node === following && q >= 0) { const by = nodes[q].creator, e = ended.get(by); if (by >= 0 && nodes[by].root === nodes[following].root && e >= us(burst) - 1000) { nodes[following].creator = by; nodes[following].init = e; } following = -1; } }
         break;
       }
       case BEFORE: {
         if (b >= 0) turn = b;
         let n = byId.get(a); if (n === undefined) byId.set(a, n = make('entry', 'unknown', t, -1, -1));
         if (booting) { booting = false; close(t); stackNow.length = 0; }
+        // `return promise` in an async function makes V8 run the function's own promise once, to follow the returned one. No hook says who
+        // caused that run. It is the code that returned: the last run of this root, or better, the run that made the followed promise.
+        const p = nodes[n]; following = -1;
+        if (!stackNow.length && b < 0) { if (!burst) burst = t; } else burst = 0;
+        if (p.type === 'PROMISE' && (p.trigger < 0 || ended.has(n))) { const by = lastOf.get(p.root) ?? -1; following = n = make('tick', 'follow a returned promise', t, by, p.root); nodes[n].init = by < 0 ? us(t) : ended.get(by); }
         if (stackNow.length) { inner(a, a, nodes[n].type, nodes[n].root, t); break; }
         stackNow.push({ id: a, exec: a, node: n, root: nodes[n].root }); start(n, t); break;
       }
