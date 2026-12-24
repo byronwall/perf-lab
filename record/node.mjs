@@ -14,7 +14,7 @@ import { isMainThread, threadId } from 'node:worker_threads';
 const OUT = process.env.PERF_LAB_OUT;
 const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
 const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
-const MOST = 12e6, MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
+const MOST = +(process.env.PERF_LAB_MOST ?? 12e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -24,12 +24,12 @@ const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is no
 // ---- the log ----
 const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
-let cur = log[0], at = 0, count = 0, on = false, writing = false;
+let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
 function put(op, a, b, c, t) {
-  if (writing || count >= MOST) return;
+  if (writing || full) return;
   if (at === CHUNK) { log.push(cur = new Float64Array(CHUNK)); at = 0; }
   cur[at] = op; cur[at + 1] = a; cur[at + 2] = b; cur[at + 3] = c; cur[at + 4] = t;
-  at += W; count++;
+  at += W; if (++count === MOST) full = now();
 }
 
 // ---- stacks: V8 keeps the frames now and writes the text only when it is read, at exit ----
@@ -72,12 +72,12 @@ const current = () => inRoot.getStore() ?? -1;
 const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
-function openRoot(kind, name, attrs, parent) { if (writing) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
+function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
 function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
-function openSpan(name, attrs = {}) { if (writing) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
+function openSpan(name, attrs = {}) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
-function ask(res) { if (writing) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
+function ask(res) { if (writing || full) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
 function grant(h) { put(GRANT, h, 0, 0, now()); }
 function release(h) { if (h != null && h >= 0) put(RELEASE, h, 0, 0, now()); }
 /** Wraps a call that returns a promise or takes a callback last, and times it as a named part. */
@@ -97,7 +97,7 @@ function timed(owner, method, label) {
 function hooks() {
   const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/').replace(/[^/]+(\.(?:js|mjs|ts|tsx|jsx|css|map|svg|png|jpe?g|webp|gif|ico|woff2?|ttf))$/, '*$1') }; // files of one folder are one kind
   subscribe('http.server.request.start', ({ request: q, response: s }) => {
-    if (writing) return;
+    if (writing || full) return;
     const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
     // Nobody waits for the end of an event stream. It is usable when it opens.
@@ -152,7 +152,7 @@ const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak 
 let stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (writing || !on) return; writing = true; stopped ||= typeof signal === 'string';
-  const end = now(), last = executionAsyncId();
+  const end = full || now(), last = executionAsyncId();
   attempt('The recording', () => {
     hook.disable();
     const text = JSON.stringify(build(end, last));
@@ -274,7 +274,7 @@ function build(end, last) {
       case RELEASE: H[a].release = us(t); break;
     }
   }
-  if (count >= MOST) gaps.push(`The log was full after ${MOST / 1e6} million events. The end of the recording is missing.`);
+  if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
   if (errors.length >= MOST_AWAITS) gaps.push(`The program made very many async steps. After the first ${MOST_AWAITS.toLocaleString('en')}, an await has no source line.`);
   const lastNode = top()?.node ?? runs.at(-1)?.node ?? boot; close(end);
   if (!roots.length) { // a command: everything it does is one root
