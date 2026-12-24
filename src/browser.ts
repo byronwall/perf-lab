@@ -41,7 +41,7 @@ export async function visit(v: Visit): Promise<void> {
     const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
 
     const net = new Map<string, Net>(), order: Net[] = []; let busy = 0, quiet = Date.now();
-    on.set('Network.requestWillBeSent', p => { const x = { url: p.request.url }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
+    on.set('Network.requestWillBeSent', p => { const x: Net = { url: p.request.url }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
     on.set('Network.responseReceived', p => { const x = net.get(p.requestId); if (x) x.response = p.timestamp * 1e6; });
     const over = (p: any) => { const x = net.get(p.requestId); if (x && !x.done) { x.done = p.timestamp * 1e6; if (!x.stream) busy--; quiet = Date.now(); } };
     on.set('Network.loadingFinished', over); on.set('Network.loadingFailed', over);
