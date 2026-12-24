@@ -18,7 +18,7 @@ perf-lab why -- python app.py                                    # Python 3.11 o
 perf-lab attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
 ```
 
-`perf-lab` is `node ~/Projects/perf-lab/src/cli.ts`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service.
+`perf-lab` is `node ~/Projects/perf-lab/src/cli.ts`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
 
 ## Read
 
