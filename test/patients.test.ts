@@ -100,7 +100,7 @@ function check(a: Analysis, truth: any) {
   // child and chain.
   const [child] = of('child'), [chain] = of('chain');
   near(part(child.i, 'child'), truth.child.wall, 'child process');
-  near(a.replay(finding('slow-wait', 'child').change!).of(child.i).now / 1000, truth.child.wall / 2, 'child at twice the speed', 20);
+  near(a.replay(finding('slow-wait', 'child').change!).of(child.i).now / 1000, truth.child.wall * 0.9, 'child with 10% off the call', 12);
   near(part(chain.i, 'run', 'self'), truth.chain.wall, 'chain runs');
 
   // Every root is explained, and the unchanged replay gives back the recording.

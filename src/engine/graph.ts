@@ -37,6 +37,8 @@ export type Graph = {
   fn: Int32Array;
   /** For each function of the user's code (`fn`): the functions of the user's code that call it, in any stack. */
   callers: Map<Id, Set<Id>>;
+  /** The functions of the user's code that call other code of the user. */
+  calls: Set<Id>;
   /** The span that names a node: `GET http://...`, a SQL text. */
   spanOf: Map<Id, Id>;
   /** The roots that each root began: `roots[x].parent`. */
@@ -50,7 +52,7 @@ export type Graph = {
 
 const cache = new WeakMap<Recording, Graph>();
 /** A function with no name of its own: a callback written in place, a lambda. */
-const NO_NAME = /^\(?anonymous\)?$|^$|^<.*>$/;
+const NO_NAME = /^\(?anonymous\)?$|^$|<.*>/;
 const INF = Infinity;
 
 function csr(n: number, count: number, key: (i: number) => number): [Int32Array, Int32Array] {
@@ -70,17 +72,17 @@ export function graph(rec: Recording): Graph {
   if (T > 1) for (let n = 0; n < N; n++) if (nrAt[n + 1] - nrAt[n] > 1) nr.subarray(nrAt[n], nrAt[n + 1]).sort((a, b) => runs[a].t0 - runs[b].t0);
   const starts = (list: { thread: Id }[]) => { const at = new Int32Array(T + 1); for (const x of list) at[x.thread + 1]++; for (let i = 0; i < T; i++) at[i + 1] += at[i]; return at; };
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
-  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), spanOf = new Map<Id, Id>();
+  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), calls = new Set<Id>(), spanOf = new Map<Id, Id>();
   const fn = new Int32Array(rec.frames.length), named = new Map<string, Id>();
   rec.frames.forEach((f, i) => { const k = `${f.kind}|${f.file}|${f.name}`; fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
-  for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); last = f; } }
+  for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) { (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); calls.add(last); } last = f; } }
   const kids = new Map<Id, Id[]>();
   rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
   rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
   for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
-    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, spanOf, kids, holdNode: new Int32Array(0),
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, calls, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
     resHolds: [], resEnd: [], handover: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
@@ -119,7 +121,7 @@ export function stackOf(g: Graph, n: Id): Id {
 }
 /** Where in the user's code a stack is. A helper that several functions call hides the caller, so then the caller is named and the
  *  helper added: `loadUser → sleep (server.mjs:42)`. `frame` is the named frame. The CLI, the findings and the page all use this. */
-export function spot(g: Graph, stack: Id): { frame: Id; text: string; /** The same with no line number: it stays the same when the code moves. */ key: string } | undefined {
+export function spot(g: Graph, stack: Id, wait = false): { frame: Id; text: string; /** The same with no line number: it stays the same when the code moves. */ key: string } | undefined {
   const rec = g.rec, s = stack >= 0 ? rec.stacks[stack] : undefined;
   if (!s) return undefined;
   let i = s.length - 1;
@@ -129,12 +131,14 @@ export function spot(g: Graph, stack: Id): { frame: Id; text: string; /** The sa
   // A function with no name that one function calls (a callback written in place) stands for that function.
   for (let j = out(i); j >= 0 && NO_NAME.test(rec.frames[s[i]].name) && g.callers.get(fn[s[i]])?.size === 1; j = out(i)) i = j;
   const j = out(i);
-  if (j < 0 || (g.callers.get(fn[s[i]])?.size ?? 0) < 2) return { frame: fn[s[i]], text: frameText(rec, fn[s[i]]), key: frameKey(rec, s[i]) };
+  // For a wait, also a helper with one caller that calls no code of the user (`sleep`, a promise wrapper) gives way to its caller.
+  const n = g.callers.get(fn[s[i]])?.size ?? 0, tiny = wait && n === 1 && !g.calls.has(fn[s[i]]) && j >= 0 && !NO_NAME.test(rec.frames[s[j]].name);
+  if (j < 0 || (n < 2 && !tiny)) return { frame: fn[s[i]], text: frameText(rec, fn[s[i]]), key: frameKey(rec, s[i]) };
   const c = rec.frames[fn[s[j]]];
   return { frame: fn[s[j]], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
 }
 /** Where in the user's code a node was made, in words. '' when no frame of the user's code is known. */
-export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n))?.text ?? '';
+export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n), g.rec.nodes[n].kind === 'timer' || g.rec.nodes[n].kind === 'io')?.text ?? '';
 /** A sample that is not work: the thread was off the CPU. */
 export const offCpu = (rec: Recording, stack: Id): boolean => { const s = rec.stacks[stack]; return !!s?.length && rec.frames[s[s.length - 1]].name === '(off CPU)'; };
 

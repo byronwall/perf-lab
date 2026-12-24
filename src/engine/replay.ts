@@ -407,9 +407,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       const was = roots[i].t1 < 0 ? rec.meta.end - roots[i].t0 : roots[i].t1 - roots[i].t0;
       const out = (verdict: Verdict, why: string, now = was, low = now): Outcome => ({ root: i, was, now, low, saves: was - now, verdict, why, known: verdict === 'bound' ? 'bound' : inferred ? 'inferred' : 'measured' });
       if (invalid) return out('invalid', invalid);
-      if (roots[i].t1 < 0) return out('invalid', 'This root did not end in the recording.');
-      if (Number.isNaN(base!.el[i])) return out('invalid', 'No recorded run holds the start and the end of this root.');
-      if (Number.isNaN(A.el[i])) return out('invalid', 'The replay does not reach the end of this root.');
+      if (roots[i].t1 < 0) return out('invalid', 'This request did not end in the recording.');
+      if (Number.isNaN(base!.el[i])) return out('invalid', 'No recorded run holds the start and the end of this request.');
+      if (Number.isNaN(A.el[i])) return out('invalid', 'The replay does not reach the end of this request.');
       // The difference of two replays, so that an error of the model that is in both cancels.
       // With and without the inferred needs of the joins: the true time lies between the two.
       const a = Math.max(0, was - (base!.el[i] - A.el[i])), b = Math.max(0, was - (base!.el[i] - B.el[i])), now = Math.max(a, b);
@@ -417,21 +417,21 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       const took = !roomy && moved(i);
       if (took && !Number.isNaN(free().el[i])) low = Math.min(low, Math.max(0, was - (base!.el[i] - free().el[i])));
       if (Math.abs(now - was) < EPS && Math.abs(low - was) < EPS) return capacity ? out('bound', 'The replay shows no change. With another size, requests can come in another order.') : out('replay', '');
-      if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this root.');
+      if (Number.isNaN(now)) return out('invalid', 'The replay does not reach the end of this request.');
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
       for (const [n, r] of P.losers.get(i) ?? []) {
         const c = r >= 0 ? -1 : runHolding(g, nodes[n].creator, nodes[n].init);
         const due = r >= 0 ? A.rc[r] : c >= 0 ? A.start[c] + (nodes[n].init - runs[c].t0) * F(c) + nodes[n].delay : Infinity;
-        if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this root now ends before it. The flow of the code may change.');
+        if (due < endAt - EPS) return out('invalid', 'A timer or I/O that ended after this request now ends before it. The flow of the code may change.');
       }
       // A wait that is a small part of the root: the answer stands, as a bound.
-      if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This root waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
+      if ((flipped.get(i) ?? 0) >= 0.05 * was) return out('invalid', 'This request waited for work of another request. That work now ends before the wait begins, so the code may take another branch.');
       if (flipped.has(i)) return out('bound', 'A short wait for another request now has nothing to wait for. The code after it may differ.', now, low);
-      if (took && low < now - EPS) return out('bound', 'This root now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
+      if (took && low < now - EPS) return out('bound', 'This request now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
       if (roomy) return out('bound', 'The lock or pool is inferred from who waited for whom. The time lies between no change and no wait for it at all.', now, low);
-      if (P.stock.has(i)) return out('bound', 'This root uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
-      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this root.', now, low);
+      if (P.stock.has(i)) return out('bound', 'This request uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
+      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this request.', now, low);
       if (low < now - EPS) return out('bound', 'Work that no path waited for now ends at another time. A join may need it.', now, low);
       if (pooled.has(i)) return out('bound', 'A lock or pool between these steps may make them wait in turn.', now, low);
       if (capacity) return out('bound', 'More work at one time can make each piece of work slower.', now, low);

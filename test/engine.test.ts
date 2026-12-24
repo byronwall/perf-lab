@@ -262,7 +262,7 @@ test('findings: the planted faults of patients/truth.json, with what a fix would
   near(branch.saving.us / 1000, 85, 1, 'saving of the fan-out');
   // hog: its own code is its path.
   assert.deepEqual([by('own-code').exemplar, by('own-code').saving.verdict], [3, 'replay']);
-  near(by('own-code').saving.us / 1000, 60, 1, 'the hog at twice the speed');
+  near(by('own-code').saving.us / 1000, 12, 0.2, 'the hog, 120 ms of code: 12 ms for each 10% off');
   for (const f of fs) for (const s of [f.title, f.how, f.limits, f.next, f.saving.text, ...f.evidence.map(e => e.text)]) for (const part of s.split(/(?<=[.:]) /)) assert.ok(part.split(' ').length <= 20, `over 20 words: ${part}`);
 });
 

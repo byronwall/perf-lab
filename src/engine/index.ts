@@ -5,7 +5,7 @@ import { ledger, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem } from './cohort.ts';
-import { findings, type Finding } from './findings.ts';
+import { findings, RUNTIME, type Finding } from './findings.ts';
 import { stalls, type Stall } from './stalls.ts';
 
 export { graph, site, frameText, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
@@ -39,8 +39,10 @@ export function analyze(rec: Recording) {
     const nd = s.node >= 0 ? rec.nodes[s.node] : undefined;
     if (s.by.resource >= 0) return g.resources[s.by.resource].name;
     if (s.via) return rec.roots[s.via.root].name;
-    if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no root' : 'nothing recorded';
-    return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || nd?.type || '';
+    if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no request' : 'nothing recorded';
+    if (s.inside !== undefined) return rec.roots[s.inside].name;
+    // Never a type name of the runtime (TCPWRAP): the cause says as much in plain words.
+    return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) ? nd.type : '');
   };
   const groups = (): RootGroup[] => {
     if (gs) return gs;
