@@ -143,6 +143,7 @@ export function analyze(rec: Recording) {
     })),
     findings: (opts?: { replays?: number }): Finding[] => opts ? findings(g, ledgers(), R.replay, opts) : fs ??= findings(g, ledgers(), R.replay),
     replay: (changes: Change[]): Replay => R.replay(changes),
+    replayer: R,
     /** True when the unchanged replay gives back the recorded time of the root within 1%. */
     gate: R.gate,
   };

@@ -1,9 +1,12 @@
 /** What a change would save: a discrete-event replay of the whole recording.
  *  A thread runs one thing at a time. A run is let go when its cause is done: the run that made it or settled its promise (at the same
- *  place in that run), then its own wait, then a grant. A thread takes the ready run with the lowest (microtask first, ready time,
- *  order of arrival). A resource grants in the order of the requests. The unchanged replay must give back the recording. */
+ *  place in that run), then its own wait, then a grant. A resource grants in the order of the requests.
+ *  A thread takes the ready run with the lowest key. The key is the time the run was ready; a microtask has the key of the callback
+ *  that let it go. A run that was recorded before runs that were ready sooner had the right of way: its key is moved down to theirs,
+ *  so the keys of a thread rise in the recorded order. With no change, each thread so takes its runs in the recorded order and at
+ *  the recorded times: the unchanged replay is the recording. A change moves a run in the order only as far as it moves its ready time. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { graph, ready, pieces, runHolding, runBefore, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
+import { graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -41,7 +44,15 @@ export type Replay = {
 
 type Plan = {
   g: Graph;
-  dur: Float64Array; lat: Float64Array; cls: Uint8Array; front: Uint8Array;
+  dur: Float64Array;
+  /** Time after a run in which the thread took nothing, though a run was ready: work of the runtime that is not recorded, or a GC pause. */
+  tail: Float64Array;
+  /** How much sooner than its ready time a run sorts (0 or less), and if it sorts with the run that let it go. */
+  dK: Float64Array; micro: Uint8Array;
+  /** Among runs with one key, the one that was ready first goes first. This moves that ready time down where the recorded order needs it. */
+  dS: Float64Array;
+  /** The order in which the runs came to be ready in the unchanged replay. Set by that replay. */
+  came0?: Int32Array;
   /** When each run was ready in the recording. */
   hi: Float64Array;
   /** The run this run follows (-1: a fixed time, in `off`), where in that run, and the wait after it. */
@@ -83,7 +94,7 @@ function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
 function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   const { nodes, runs, roots } = g.rec, M = runs.length, H = g.holds.length;
   const P: Plan = {
-    g, dur: new Float64Array(M), front: new Uint8Array(M), hi: new Float64Array(M), lat: new Float64Array(M), cls: new Uint8Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
+    g, dur: new Float64Array(M), tail: new Float64Array(M), dK: new Float64Array(M), dS: new Float64Array(M), micro: new Uint8Array(M), hi: new Float64Array(M), pred: new Int32Array(M).fill(-1), off: new Float64Array(M), wait: new Float64Array(M),
     pred2: new Int32Array(M).fill(-1), off2: new Float64Array(M), dep2At: new Int32Array(0), dep2: new Int32Array(0), cross: [], stock: new Set(), hand: new Int32Array(M).fill(-1),
     runHold: new Int32Array(M).fill(-1), depAt: new Int32Array(0), dep: new Int32Array(0), softAt: new Int32Array(0), soft: new Int32Array(0), softCount: new Int32Array(M),
     hReq: new Int32Array(H).fill(-1), hReqOff: new Float64Array(H), hLag: new Float64Array(H), hRel: new Int32Array(H).fill(-1), hRelOff: new Float64Array(H), hDur: new Float64Array(H).fill(NaN),
@@ -116,25 +127,40 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       const l = P.answered.get(s.node); if (l) l.push(s.inside!); else P.answered.set(s.node, [s.inside!]);
     }
   }
+  // When each run was ready, as far as the recording says, and if it then sat in the queue of a busy thread.
+  const known = new Float64Array(M), waited = new Uint8Array(M);
+  for (let r = 0; r < M; r++) {
+    const run = runs[r], n = run.node;
+    known[r] = ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
+    // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
+    // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
+    let lo = g.trAt[run.thread], up = r;
+    while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t1 <= known[r]) lo = k + 1; else up = k; }
+    const idle = idleSum[r] - idleSum[lo] + Math.max(0, Math.min(runs[lo].t0, run.t0) - Math.max(known[r], lo > g.trAt[run.thread] ? runs[lo - 1].t1 : -Infinity));
+    waited[r] = +(known[r] >= run.t0 || (idle < 1000 && idle <= 0.02 * (run.t0 - known[r])));
+  }
+  // A gap between two runs is idle time only if no later run of the thread was ready before the gap ended. Else the thread did work
+  // that is not recorded, and the gap goes with the run before it. After idle time, a run that did not wait in the queue was ready
+  // when the thread woke up at the earliest: as late as the recorded order allows.
+  for (let th = 0; th < g.trAt.length - 1; th++) {
+    const a = g.trAt[th], b = g.trAt[th + 1], first = new Float64Array(b - a + 1).fill(Infinity);
+    for (let r = b - 1; r >= a; r--) first[r - a] = Math.min(first[r - a + 1], waited[r] ? known[r] : Infinity);
+    let woke = a < b ? runs[a].t0 : 0;
+    for (let r = a; r < b; r++) {
+      if (r > a) { if (first[r - a] < runs[r].t0) P.tail[r - 1] = runs[r].t0 - runs[r - 1].t1; else woke = runs[r].t0; }
+      P.hi[r] = waited[r] ? known[r] : Math.max(known[r], woke);
+    }
+  }
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
-      const r = g.nr[j], run = runs[r], known = ansAt.size && ansAt.has(r) ? Math.min(Math.max(ansAt.get(r)!, ready(g, n, r)[0]), run.t0) : ready(g, n, r)[1];
-      // A loop does not leave a ready callback while it sits idle. So a run that came after idle time was not ready before that time.
-      // But a loop that was busy for 98% of the time since the run was ready (short pauses between callbacks) had the run in its queue.
-      let lo = g.trAt[run.thread], up = r;
-      while (lo < up) { const k = (lo + up) >> 1; if (runs[k].t1 <= known) lo = k + 1; else up = k; }
-      const idle = idleSum[r] - idleSum[lo] + Math.max(0, Math.min(runs[lo].t0, run.t0) - Math.max(known, lo > g.trAt[run.thread] ? runs[lo - 1].t1 : -Infinity));
-      const queued = known >= run.t0 || (idle < 1000 && idle <= 0.02 * (run.t0 - known));
-      const hi = queued ? known : busyFrom[r] === run.t0 ? run.t0 : Math.max(known, runs[r - 1].t1), late = hi - known; // as late as the recorded order allows
+      const r = g.nr[j], run = runs[r], hi = P.hi[r], late = hi - known[r];
       P.dur[r] = run.t1 - run.t0;
-      P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
-      P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
-      P.off[r] = P.hi[r] = hi;
+      P.off[r] = hi;
       // A later run of a node, and a run with no cause, come from outside: they keep their time.
       // But a later callback of one I/O call or timer (more data, the close of a pipe) is part of that call: it moves with the call.
       const later = j > g.nrAt[n];
-      if (nd.kind === 'entry' || (later && (nd.root < 0 || (nd.kind !== 'io' && nd.kind !== 'timer')))) { P.front[r] = +(hi === run.t0 && r > g.trAt[run.thread] && runs[r - 1].t1 === run.t0); continue; }
+      if (nd.kind === 'entry' || (later && (nd.root < 0 || (nd.kind !== 'io' && nd.kind !== 'timer')))) continue;
       if (!later && h >= 0 && g.holds[h].grant >= 0) { P.runHold[r] = h; P.hRun[h] = r; P.hSvc[h] = Math.max(0, hi - g.holds[h].grant); continue; }
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
@@ -158,12 +184,29 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   for (const c of calls) {
     const K = roots[c.kid], e = P.r1[c.kid];
     // The answer: after the end of the root that made it, then the way back.
-    if (e >= 0 && outside(c.run)) { P.pred[c.run] = e; P.off[c.run] = P.r1Off[c.kid]; P.wait[c.run] = Math.max(0, P.hi[c.run] - K.t1) + P.r1Tail[c.kid]; P.front[c.run] = 0; }
+    if (e >= 0 && outside(c.run)) { P.pred[c.run] = e; P.off[c.run] = P.r1Off[c.kid]; P.wait[c.run] = Math.max(0, P.hi[c.run] - K.t1) + P.r1Tail[c.kid]; }
     // The call: the first run of the answering root, or the run from outside that led to it (data came in on its socket).
     let a = K.first >= 0 ? firstRun(g, K.first) : -1;
     for (let k = 0; a >= 0 && k < 4 && !outside(a); k++) a = P.pred[a];
-    if (a >= 0 && outside(a) && a !== c.run && runs[a].t0 >= c.at && runs[a].thread !== runs[c.callRun].thread) { P.pred[a] = c.callRun; P.off[a] = c.at - runs[c.callRun].t0; P.wait[a] = Math.max(0, P.hi[a] - c.at); P.front[a] = 0; }
+    if (a >= 0 && outside(a) && a !== c.run && runs[a].t0 >= c.at && runs[a].thread !== runs[c.callRun].thread) { P.pred[a] = c.callRun; P.off[a] = c.at - runs[c.callRun].t0; P.wait[a] = Math.max(0, P.hi[a] - c.at); }
   }
+  // The keys. A tick or a reaction that a run of its thread let go at once is a microtask: it sorts with that run.
+  const K0 = new Float64Array(M), nat = new Float64Array(M);
+  for (let r = 0; r < M; r++) {
+    const q = P.pred[r], c = P.pred2[r], kind = nodes[runs[r].node].kind;
+    const rel = q < 0 ? -1 : c >= 0 && runs[c].t0 + P.off2[r] > runs[q].t0 + P.off[r] + P.wait[r] ? c : q;
+    P.micro[r] = +((kind === 'tick' || kind === 'reaction') && rel >= 0 && rel < r && runs[rel].thread === runs[r].thread && P.runHold[r] < 0 && (rel === c || P.wait[r] === 0));
+    // A run that a grant let go at once, where a run of the same thread gave the resource up: it goes on as a microtask of that run.
+    const h = P.runHold[r], G = h >= 0 ? g.holds[h].grant : -1;
+    let giver = -1;
+    if (h >= 0 && P.hSvc[h] === 0 && (kind === 'tick' || kind === 'reaction')) { const i = runAfter(g, runs[r].thread, G - 1); if (i < r && i >= g.trAt[runs[r].thread] && runs[i].t0 <= G) giver = i; }
+    if (giver >= 0) P.micro[r] = 1;
+    nat[r] = giver >= 0 ? nat[giver] : P.micro[r] ? nat[rel] : P.hi[r];
+  }
+  // A run that the thread took before runs that were ready sooner had the right of way (a microtask, a phase of the loop). Its key is
+  // moved down to theirs. No key is moved up: a run that was ready keeps its place among the others that were ready.
+  for (let r = M - 1; r >= 0; r--) { const k = r + 1 < M && runs[r + 1].thread === runs[r].thread ? Math.min(nat[r], K0[r + 1]) : nat[r]; K0[r] = k; P.dK[r] = k - nat[r]; }
+  for (let r = M - 1, sec = 0; r >= 0; r--) { sec = r + 1 < M && runs[r + 1].thread === runs[r].thread && K0[r + 1] === K0[r] ? Math.min(P.hi[r], sec) : P.hi[r]; P.dS[r] = sec - P.hi[r]; }
   [P.depAt, P.dep] = csr(M, P.pred); [P.dep2At, P.dep2] = csr(M, P.pred2);
   for (const p of g.handover.keys()) { P.stock.add(nodes[p].root); P.stock.add(nodes[nodes[p].settler].root); }
   const into = (m: Map<Id, Id[]>, r: Id, h: Id) => { const l = m.get(r); if (l) l.push(h); else m.set(r, [h]); };
@@ -219,37 +262,46 @@ class Heap {
 function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
   const g = P.g, { runs, roots } = g.rec, M = runs.length, H = g.holds.length, T = g.rec.threads.length;
   const start = new Float64Array(M).fill(NaN), end = new Float64Array(M).fill(NaN), rdy = new Float64Array(M), rc = new Float64Array(M).fill(-Infinity);
-  // A run from outside with no recorded arrival, which began as the thread came free, was ready at some time before: it goes first.
-  const key = new Float64Array(M), ord = new Int32Array(M);
-  let came = 0;
+  const key = new Float64Array(M).fill(NaN), nat = new Float64Array(M), by = new Int32Array(M).fill(-1);
   const need = new Int32Array(M), softBy = new Map<Id, Id>(), over = new Set<Id>(), st = new Float64Array(useSoft ? M : 0).fill(-Infinity), sb = new Int32Array(useSoft ? M : 0);
   const G = new Float64Array(H).fill(NaN), reqT = new Float64Array(H).fill(NaN), relT = new Float64Array(H).fill(NaN), early = new Uint8Array(H), gone = new Uint8Array(H);
   const et: number[] = [], ek: number[] = [], ei: number[] = [];
   const events = new Heap((a, b) => et[a] < et[b] || (et[a] === et[b] && (ek[a] < ek[b] || (ek[a] === ek[b] && a < b))));
   const push = (t: number, kind: number, id: number) => { et.push(t); ek.push(kind); ei.push(id); events.push(et.length - 1); };
-  const queue = Array.from({ length: T }, () => new Heap((a, b) => P.cls[a] < P.cls[b] || (P.cls[a] === P.cls[b] && (key[a] < key[b] || (key[a] === key[b] && (P.hi[a] === P.hi[b] ? a < b : ord[a] < ord[b]))))));
+  const queue = Array.from({ length: T }, () => new Heap((a, b) => {
+    if (key[a] !== key[b]) return key[a] < key[b];
+    const x = rdy[a] + P.dS[a], y = rdy[b] + P.dS[b];
+    if (x !== y) return x < y;
+    // All equal: first come, first run, if that is also what the recording shows for these two. Else the recorded order.
+    return P.came0 && (P.came0[a] < P.came0[b]) === (a < b) ? came[a] < came[b] : a < b;
+  }));
+  const came = new Int32Array(M);
+  let seq = 0;
   const busy = new Float64Array(T).fill(-Infinity), idle = new Uint8Array(T).fill(1);
   const inUse = new Int32Array(g.resources.length), waitq: Id[][] = g.resources.map(() => []), head = new Int32Array(g.resources.length);
   const F = (r: Id) => m.f ? m.f[r] : 1, WF = (r: Id) => m.wf ? m.wf[r] : 1;
   const cond = (r: Id, t: number, causal: boolean, from = -1) => {
-    if (causal) { if (t > rc[r]) rc[r] = t; } else if (t > st[r]) { st[r] = t; sb[r] = from; }
+    if (causal) { if (t > rc[r] || (t === rc[r] && from === P.pred[r])) { rc[r] = t; by[r] = from; } } else if (t > st[r]) { st[r] = t; sb[r] = from; }
     if (--need[r]) return;
     rdy[r] = rc[r];
-    if (useSoft && st[r] > rc[r]) { rdy[r] = st[r]; softBy.set(r, sb[r]); }
-    key[r] = P.front[r] ? -Infinity : rdy[r];
+    let b = by[r];
+    if (useSoft && st[r] > rc[r]) { rdy[r] = st[r]; softBy.set(r, sb[r]); b = sb[r]; } // the join goes on as a microtask of the branch that ended last
+    nat[r] = P.micro[r] && b >= 0 && runs[b].thread === runs[r].thread ? nat[b] : rdy[r];
+    key[r] = nat[r] + P.dK[r];
     push(rdy[r], 2, r);
   };
-  const grant = (h: Id, now: number) => {
+  const gaveUp = new Int32Array(H).fill(-1), asked = new Int32Array(H).fill(-1); // the run in which each hold was given up, and asked for
+  const grant = (h: Id, now: number, from = -1) => {
     const res = g.holds[h].resource, r = P.hRun[h], k = m.hf[res] * (r >= 0 ? WF(r) : 1);
     if (inUse[res]++ >= m.cap[res]) over.add(h);
     G[h] = now;
-    if (r >= 0) cond(r, now + P.hSvc[h] * k, true);
+    if (r >= 0) cond(r, now + P.hSvc[h] * k, true, from);
     if ((P.hRel[h] < 0 || m.hf[res] !== 1) && !Number.isNaN(P.hDur[h])) push(now + P.hDur[h] * k, 0, h);
     else if (early[h]) push(now, 0, h);
   };
   // With a home-made lock or pool set free, the run that waited for it follows only the run that made it.
   const freed = (r: Id) => P.hand[r] >= 0 && (m.free === 'all' || m.free!.has(P.hand[r]));
-  for (let r = 0; r < M; r++) { need[r] = 1 + (P.pred2[r] >= 0 ? 1 : 0) + (useSoft ? P.softCount[r] : 0) - (m.free && freed(r) ? 1 : 0); if (P.pred[r] < 0 && P.runHold[r] < 0) cond(r, P.off[r], true); }
+  for (let r = 0; r < M; r++) { need[r] = 1 + (P.pred2[r] >= 0 ? 1 : 0) + (useSoft ? P.softCount[r] : 0) - (m.free && freed(r) ? 1 : 0); if (P.pred[r] < 0 && P.runHold[r] < 0) cond(r, P.off[r], true, -1); }
   for (let h = 0; h < H; h++) if (!P.hSkip[h] && P.hReq[h] < 0) push(P.hReqOff[h] + P.hLag[h], 1, h);
   while (events.a.length) {
     const e = events.pop(), now = et[e], id = ei[e];
@@ -259,18 +311,18 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
         if (gone[id]) break;
         const res = g.holds[id].resource, q = waitq[res];
         gone[id] = 1; relT[id] = now; inUse[res]--;
-        while (head[res] < q.length && inUse[res] < m.cap[res]) grant(q[head[res]++], now);
+        while (head[res] < q.length && inUse[res] < m.cap[res]) grant(q[head[res]++], now, gaveUp[id]);
         break;
       }
       case 1: { // a request for a hold
         const res = g.holds[id].resource;
         reqT[id] = now - P.hLag[id];
-        if (P.hRun[id] < 0 || (inUse[res] < m.cap[res] && head[res] === waitq[res].length)) grant(id, now); else waitq[res].push(id);
+        if (P.hRun[id] < 0 || (inUse[res] < m.cap[res] && head[res] === waitq[res].length)) grant(id, now, asked[id]); else waitq[res].push(id);
         break;
       }
       case 2: { // a run is ready
         const th = runs[id].thread;
-        ord[id] = came++; // equal ready times: the recorded order if they were equal in the recording too, else first come, first run
+        came[id] = seq++;
         queue[th].push(id);
         if (idle[th]) { idle[th] = 0; push(now, 3, th); }
         break;
@@ -278,19 +330,20 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
       default: { // a thread is free
         if (busy[id] > now) break;
         if (!queue[id].a.length) { idle[id] = 1; break; }
-        const r = queue[id].pop(), f = F(r), s = now + P.lat[r], t1 = s + P.dur[r] * f;
-        start[r] = s; end[r] = t1; busy[id] = t1; push(t1, 3, id);
-        for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; if (!m.free || !freed(d)) cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
-        for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true);
+        const r = queue[id].pop(), f = F(r), s = now, t1 = s + P.dur[r] * f;
+        start[r] = s; end[r] = t1; busy[id] = t1 + P.tail[r]; push(t1 + P.tail[r], 3, id);
+        for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; if (!m.free || !freed(d)) cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true, r); }
+        for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true, r);
         if (useSoft) for (let i = P.softAt[r]; i < P.softAt[r + 1]; i++) cond(P.soft[i], t1, false, r);
         const rq = P.reqIn.get(r), rl = P.relIn.get(r);
-        if (rq) for (const h of rq) if (!P.hSkip[h]) push(s + P.hReqOff[h] * f + P.hLag[h], 1, h);
-        if (rl) for (const h of rl) if (m.hf[g.holds[h].resource] === 1) push(s + P.hRelOff[h] * f, 0, h);
+        if (rq) for (const h of rq) if (!P.hSkip[h]) { asked[h] = r; push(s + P.hReqOff[h] * f + P.hLag[h], 1, h); }
+        if (rl) for (const h of rl) if (m.hf[g.holds[h].resource] === 1) { gaveUp[h] = r; push(s + P.hRelOff[h] * f, 0, h); }
       }
     }
   }
   const el = new Float64Array(roots.length).fill(NaN);
   for (let i = 0; i < roots.length; i++) if (P.r0[i] >= 0 && P.r1[i] >= 0) el[i] = start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]) + P.r1Tail[i] - (Number.isNaN(P.r0Lead[i]) ? start[P.r0[i]] + P.r0Off[i] * F(P.r0[i]) : rdy[P.r0[i]] - P.r0Lead[i]);
+  P.came0 ??= came;
   return { start, end, rc, G, reqT, relT, el, softBy, over };
 }
 
@@ -328,7 +381,7 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
 const EPS = 1e-6;
 
 /** Makes `replay(changes)` for one recording. The plan and the unchanged replay are made once, at the first call. */
-export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** Roots whose unchanged replay is within 1% of the recording. */ gate(root: Id): boolean; base(root: Id): number } {
+export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** Roots whose unchanged replay is within 1% of the recording. */ gate(root: Id): boolean; base(root: Id): number; starts(): Float64Array } {
   const g = graph(rec), { nodes, runs, roots } = rec;
   let P: Plan | undefined, base: Sim | undefined;
   const none = (): Mods => ({ f: null, wf: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
@@ -459,5 +512,5 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     function startsAt(n: Id, t: Us): Id { const r = n >= 0 ? firstRun(g, n) : -1; return r >= 0 && Math.round(A.start[r]) === t ? r : -1; }
     return { changes, invalid, of, saves: total, recording, limit };
   }
-  return { replay, gate, base: i => { init(); return base!.el[i]; } };
+  return { replay, gate, base: i => { init(); return base!.el[i]; }, /** When each run starts in the unchanged replay. */ starts: () => { init(); return base!.start; } };
 }
