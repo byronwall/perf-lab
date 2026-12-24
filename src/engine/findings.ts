@@ -229,9 +229,15 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
     // A call that a recorded root answered is not a finding of the caller: the cause is in that root, and its own findings say it.
     for (const s of waits) if (s.cause !== 'timer' && s.inside === undefined && !taken.has(s.node) && s.t1 - s.t0 >= Math.max(2000, 0.5 * E)) {
-      // One call can be several nodes, such as a child process and its pipes: all I/O that the same run began.
-      const nd = nodes[s.node], run = runHolding(g, nd.creator, nd.init), mates = [s.node];
-      for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) { const m = g.rn[k]; if (m !== s.node && nodes[m].io && nodes[m].creator === nd.creator && firstRun(g, m) >= 0 && runHolding(g, nd.creator, nodes[m].init) === run) mates.push(m); }
+      // One call can be several nodes, such as a child process and its pipes: I/O of the same kind that the same run began. A run
+      // that began two child processes began two calls: each process node starts a new one, and its pipes come after it.
+      const nd = nodes[s.node], run = runHolding(g, nd.creator, nd.init), all = [s.node];
+      for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) { const m = g.rn[k]; if (m !== s.node && nodes[m].io?.kind === nd.io?.kind && nodes[m].creator === nd.creator && firstRun(g, m) >= 0 && runHolding(g, nd.creator, nodes[m].init) === run) all.push(m); }
+      all.sort((a, b) => nodes[a].init - nodes[b].init || a - b);
+      const lead = (m: Id) => nodes[m].type === 'PROCESSWRAP', at = all.indexOf(s.node);
+      let lo = 0, hi = all.length;
+      if (all.filter(lead).length > 1) { for (lo = at; lo > 0 && !lead(all[lo]); lo--); for (hi = at + 1; hi < all.length && !lead(all[hi]); hi++); }
+      const mates = [s.node, ...all.slice(lo, hi).filter(m => m !== s.node)];
       hit('slow-wait', `${name}|${s.cause}|${(nodes[s.node].io?.detail ?? '').replace(/\d+|'[^']*'|"[^"]*"/g, '?')}|${fkey(s.node)}`, i, s).nodes.set(i, mates);
     }
   }
