@@ -1,13 +1,13 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, blamed, count, culprit, data, elapsed, many, ms, noun, pct, S, slowest, sum, threadName, type Totals } from '../data.ts';
+import { a, count, culprit, data, elapsed, many, ms, noun, S, threadName } from '../data.ts';
 import { CAUSE_TEXT, type Seg as LSeg } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
-import { card, CauseBar, hideTip, Num, openRoot, RootCard, RootLink, ticks, tip } from '../ui.tsx';
+import { hideTip, openRoot, RootLink, ticks, tip } from '../ui.tsx';
 import { blocks, hidden, lane, steps, type Block, type Row } from '../request.ts';
 import type { Id } from '../../../src/recording.ts';
 
-const LEFT = 268, PATH = 76, RIGHT = 14, ROW = 24, LEDGER = 40, LANE = 26;
+const LEFT = 268, PATH = 96, RIGHT = 14, ROW = 24, LEDGER = 40, LANE = 26;
 
 export default function RequestView() {
   const root = S.root;
@@ -112,10 +112,10 @@ function Canvas(p: { i: Id }) {
       <div class="trail"><button class="link" onClick={() => go({ v: 'findings' })}>{list().from.startsWith('F') ? list().from : 'Findings'}</button><span class="sub">›</span>
         <span class="sub fixed">{list().from.startsWith('F') ? 'affected' : 'by time'}, <span class="num">{count(pos() + 1)}</span> of <span class="num">{count(list().ids.length)}</span></span>
         <button class="icon" aria-label="Previous (the [ key)" disabled={pos() <= 0} onClick={() => step(-1)}><Chevron d="left" /></button><button class="icon" aria-label="Next (the ] key)" disabled={pos() >= list().ids.length - 1} onClick={() => step(1)}><Chevron d="right" /></button></div>
-      <h1 title={r().name}>{r().name} <span class="sub num">#{p.i}</span></h1>
+      <h1 onPointerMove={e => e.currentTarget.scrollWidth > e.currentTarget.clientWidth && tip(e, () => <b class="wrap">{r().name}</b>, 520)} onPointerLeave={hideTip}>{r().name} <span class="sub num">#{p.i}</span></h1>
       <span class="big num">{ms(E())}</span>
       <Show when={L().open}><span class="flag">not finished</span></Show><Show when={r().failed}><span class="flag bad">failed</span></Show>
-      <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · slower than {count(same().faster)} of the {count(same().n - 1)} others</Show><Show when={r().parent >= 0}> · made by <RootLink i={r().parent} /></Show></span>
+      <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · {same().faster === same().n - 1 ? `the slowest of ${count(same().n)}` : `slower than ${count(same().faster)} of the ${count(same().n - 1)} others`}</Show><Show when={r().parent >= 0}> · made by <RootLink i={r().parent} /></Show></span>
       <span class="grow" />
       <Show when={idle().length}><button class="btn" classList={{ on: at('cut') === '1' }} disabled={!!zoom()} aria-pressed={at('cut') === '1'} onClick={() => go({ cut: at('cut') === '1' ? undefined : 1 }, 'replace')}>Cut long waits</button></Show>
       <button class="btn" disabled={!zoom()} onClick={() => go({ z: undefined })}>Fit</button>
@@ -192,9 +192,9 @@ function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: numbe
   const list = createMemo(() => blocks(p.L, E() * 0.005)), big = createMemo(() => new Set([...list()].sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, MOST)));
   const shown = createMemo(() => all() ? list() : list().filter(b => big().has(b))), rest = () => list().length - big().size, left = () => list().filter(b => !big().has(b)).reduce((s, b) => s + b.t1 - b.t0, 0), max = () => Math.max(...list().map(b => b.t1 - b.t0));
   return <section class="story"><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>Step</span></div>
-    <For each={shown()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, inside = b.seg.inside; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = inside ?? b.root; if (r >= 0 && r !== p.L.root) openRoot(r); }}>
+    <For each={shown()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, inside = b.seg.inside, says = () => { const t = p.who(b); return f() && b.root < 0 && t === `${f()!.name} (${f()!.file.split('/').pop()}:${f()!.line})` ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = inside ?? b.root; if (r >= 0 && r !== p.L.root) openRoot(r); }}>
       <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r">{ms(b.t1 - b.t0)}</span><span class="stbar"><i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} /></span>
-      <span>{CAUSE_TEXT[b.cause]}</span><span class="cut">{inside !== undefined ? <>{data.rec.roots[inside].name} <span class="num sub">#{inside}</span> answered</> : p.who(b)}<Show when={hidden(b.seg)}>{h => <span class="sub">{p.who(b) || inside !== undefined ? '; ' : ''}{h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} kept the thread busy</span>}</Show></span><span class="cut mono">{row.kind === 'wait' && f() ? f()!.name : row.label || row.sub}<Show when={f()}> <span class="sub">{f()!.file.split('/').pop()}:{f()!.line}</span></Show></span></button>; }}</For>
+      <span>{CAUSE_TEXT[b.cause]}</span><span class="cut">{inside !== undefined ? <>{data.rec.roots[inside].name} <span class="num sub">#{inside}</span> answered</> : says()}<Show when={hidden(b.seg)}>{h => <span>{says() || inside !== undefined ? '; ' : ''}{h().root >= 0 ? `${data.rec.roots[h().root].name} #${h().root}` : 'other code'} kept the thread busy</span>}</Show></span><span class="cut mono">{row.kind === 'wait' && f() ? f()!.name : row.label || row.sub}<Show when={f()}> <span class="sub">{f()!.file.split('/').pop()}:{f()!.line}</span></Show></span></button>; }}</For>
     <Show when={rest() > 0}><button class="btn quiet more" onClick={() => setAll(!all())}>{all() ? `Show the ${MOST} longest` : `Show ${count(rest())} shorter, ${ms(left())} in all`}</button></Show></section>;
 }
 
@@ -202,8 +202,8 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
   const w = () => p.row, off = () => w().onUs < p.E * 0.002 && w().kind !== 'root', x = () => 12 + Math.min(w().depth, 10) * 14;
   const place = () => w().place >= 0 ? data.rec.frames[w().place] : undefined;
   const name = () => w().label || w().sub, extra = () => w().label ? w().sub : '';
-  const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 6.5); return name().length > n ? name().slice(0, n - 1) + '…' : name(); };
-  const left = () => { const n = Math.floor((room() - cut().length * 6.5 - 8) / 5.9); return extra() && n > 4 ? extra().length > n ? extra().slice(0, n - 1) + '…' : extra() : ''; };
+  const room = () => LEFT - x() - 10, cut = () => { const n = Math.floor(room() / 7); return name().length > n ? name().slice(0, n - 1) + '…' : name(); };
+  const left = () => { const n = Math.floor((room() - cut().length * 7 - 8) / 5.9); return extra() && n > 4 ? extra().length > n ? extra().slice(0, n - 1) + '…' : extra() : ''; };
   const childBlocks = createMemo(() => w().child !== undefined ? blocks(a.ledger(w().child!), p.px * 3) : []);
   const about = () => <><b class="wrap">{w().label || w().sub} <span class="right">{ms(w().t1 - w().t0)}</span></b><Show when={w().label}><div class="sub mono wrap">{w().sub}{w().kind === 'fn' || !place() ? '' : ` at ${place()!.name}:${place()!.line}`}</div></Show>
     <div>{off() ? w().slack > 0 ? `Not on the path: it could take ${ms(w().slack)} more at no cost.` : 'Not on the path.' : `${ms(w().onUs)} of it is on the path.`}{w().times > 1 ? ` ${w().times} times.` : ''}</div><Show when={w().child !== undefined}><div class="sub">Click opens #{w().child}.</div></Show></>;
@@ -225,4 +225,3 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
   </g>;
 }
 export const Chevron = (p: { d: 'left' | 'right' | 'down' }) => <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={p.d === 'left' ? 'M8.5 3.5 5 7l3.5 3.5' : p.d === 'right' ? 'M5.5 3.5 9 7l-3.5 3.5' : 'M3.5 5.5 7 9l3.5-3.5'} /></svg>;
-export { card, CauseBar, RootCard, Num, slowest, sum, blamed, type Totals };

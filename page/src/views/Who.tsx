@@ -1,11 +1,13 @@
 import { createMemo, createRoot, For, Show } from 'solid-js';
-import { a, count, threadName, data, elapsed, many, ms, noun, quantile, S, sum } from '../data.ts';
+import { a, count, threadName, data, many, ms, noun, quantile, S, sum } from '../data.ts';
 import { CAUSE_TEXT, type BlameRow, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, inkOn, mix, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Canvas, Dot, Head, hideTip, Place, RootLink, Some, tip } from '../ui.tsx';
 import { drawSteps, loopQueue, once, queue, usedThreads, type Steps } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
+import { placeOf } from '../data.ts';
+import { Code as Lines } from '../ui.tsx';
 
 const NONE = 'Code of no request';
 type Line = { key: string; how: BlameRow['how']; res: Id; culprit: string; us: number; cells: Map<string, number>; rows: BlameRow[] };
@@ -58,7 +60,6 @@ export function PairInfo(p: { pair: string }) {
     <Head t="Worst waits" n={rows().length} /><Some of={rows()} most={8}>{r => <div class="line"><RootLink i={r.victim} /><span class="sub">for</span><RootLink i={r.culprit} short={r.culprit >= 0} /><span class="grow" /><span class="num">{ms(r.us)}</span></div>}</Some>
     <Show when={worst().length > 1}><Head t="Who caused the most" /><Some of={worst()} most={8}>{([i, us]) => <div class="line"><RootLink i={i} /><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></Show></Show>;
 }
-import { placeOf } from '../data.ts';
 export function ResourceInfo(p: { r: Id }) {
   const r = () => a.resources[p.r], holds = createMemo(() => a.holds.map((h, i) => ({ h, i })).filter(x => x.h.resource === p.r && x.h.grant >= 0 && (x.h.root < 0 || S.scope().has[x.h.root])));
   const times = createMemo(() => holds().filter(x => x.h.release >= 0).map(x => x.h.release - x.h.grant).sort((x, y) => x - y)), waits = createMemo(() => holds().filter(x => x.h.grant - x.h.request > 50).map(x => x.h.grant - x.h.request).sort((x, y) => x - y));
@@ -72,7 +73,5 @@ export function ResourceInfo(p: { r: Id }) {
     <Show when={who().length}><Head t="Kept others waiting" n={who().length} /><Some of={who()} most={6}>{([i, us]) => <div class="line"><RootLink i={i} /><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></Show>
     <Show when={!r().inferred}><div class="acts"><button class="btn" onClick={() => go({ v: 'whatif', w: `res${p.r}:${r().capacity * 2}`, s: undefined })}>Try twice the size</button></div></Show></>;
 }
-import { Code as Lines } from '../ui.tsx';
 /** With nothing chosen: the worst pair. */
 export const whoStart = () => { const l = M().groups[0]?.lines[0]; if (!l) return <p class="sub">Nobody waited for another here.</p>; const v = [...l.cells].sort((x, y) => y[1] - x[1])[0][0]; return <PairInfo pair={pairKey(l, v).slice(2)} />; };
-export { elapsed };

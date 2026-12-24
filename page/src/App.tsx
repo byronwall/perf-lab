@@ -15,13 +15,14 @@ import Code from './views/Code.tsx';
 
 export default function App() {
   const { meta } = data.rec, one = noun(1);
-  const tabs: Record<View, { text: string; n: () => number | undefined }> = {
-    findings: { text: 'Findings', n: () => S.rows().length },
-    request: { text: one[0].toUpperCase() + one.slice(1), n: () => S.scope().ids.length },
+  /** `most` is the largest count a tab can show. Its width is kept, so that a filter does not move the tabs. */
+  const tabs: Record<View, { text: string; n: () => number | undefined; most?: number }> = {
+    findings: { text: 'Findings', n: () => S.rows().length, most: data.findings.length },
+    request: { text: one[0].toUpperCase() + one.slice(1), n: () => S.scope().ids.length, most: data.rec.roots.length },
     threads: { text: 'Threads', n: () => usedThreads().length },
-    who: { text: 'Who delays whom', n: () => whoCells() },
+    who: { text: 'Who delays whom', n: () => whoCells(), most: 100 },
     slow: { text: 'Slow against normal', n: () => comparable().length },
-    whatif: { text: 'What if', n: () => fixes().length || undefined },
+    whatif: { text: 'What if', n: () => fixes().length, most: data.findings.length },
     code: { text: 'Code', n: () => undefined },
   };
   const sc = S.scope;
@@ -41,7 +42,7 @@ export default function App() {
       <button class="icon" aria-label={theme() === 'dark' ? 'Use light colors' : 'Use dark colors'} onClick={flipTheme}><svg width="16" height="16" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M8 2.5a5.5 5.5 0 0 1 0 11z" fill="currentColor" /></svg></button>
     </header>
     <Overview />
-    <nav class="tabs" role="tablist"><For each={VIEWS}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num">{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
+    <nav class="tabs" role="tablist"><For each={VIEWS}>{v => <button class="tab" role="tab" aria-selected={view() === v} classList={{ on: view() === v }} onClick={() => go({ v, s: undefined, z: undefined })}>{tabs[v].text}<Show when={tabs[v].n() !== undefined}><span class="n num" style={{ 'min-width': `${count(tabs[v].most ?? 0).length}ch` }}>{count(tabs[v].n()!)}</span></Show></button>}</For></nav>
     <main class="body"><div class="main" classList={{ [`v-${view()}`]: true }}>
       <Switch>
         <Match when={view() === 'findings'}><Findings /></Match><Match when={view() === 'request'}><Request /></Match><Match when={view() === 'threads'}><Threads /></Match>

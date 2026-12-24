@@ -1,9 +1,9 @@
 import { createEffect, createMemo, createRoot, createSignal, For, Show } from 'solid-js';
 import { a, count, data, elapsed, many, ms, noun, pct, quantile, replay, S, stuck, type Answer, type Change, type Finding } from '../data.ts';
-import { colorOf, P } from '../look.ts';
+import { P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Dot, Head, hideTip, Num, RootRow, Some, tip } from '../ui.tsx';
-import { CAUSE_OF, placeIn } from './Findings.tsx';
+import { CAUSE_OF } from './Findings.tsx';
 import { functions, weigh } from '../flame.tsx';
 import { Curves } from './Slow.tsx';
 import { frameText } from '../../../src/engine/index.ts';
@@ -71,7 +71,8 @@ export default function WhatIf() {
           return <button class="row wk" classList={{ on: pick()?.name === k.name }} aria-pressed={pick()?.name === k.name} onClick={() => go({ c: k.name }, 'replace')}><span class="name">{k.name}</span><span class="num r sub">{ms(k.p50)}</span><Num class="r" us={p5()} known={known()} why={why()} /><span class="num r sub">{ms(k.p95)}</span><Num class="r strong" us={p9()} known={known()} why={why()} />
             <svg width={W} height="20"><line x1="0" x2={W} y1="10" y2="10" stroke={P().grid} /><line x1={p9() / scale() * (W - 10) + 5} x2={k.p95 / scale() * (W - 10) + 5} y1="10" y2="10" stroke={P().busy} stroke-width="3" /><circle cx={k.p95 / scale() * (W - 10) + 5} cy="10" r="4" fill={P().panel} stroke={P().subtle} stroke-width="2" /><circle cx={p9() / scale() * (W - 10) + 5} cy="10" r="4" fill={P().ink} /></svg>
             <span class="sure" onPointerMove={e => s.res() && tip(e, () => <><b>{count(n()[0])} replayed, {count(n()[1])} a bound, {count(n()[2])} not possible</b><div>{why()}</div></>, 300)} onPointerLeave={hideTip}><For each={n()}>{(q, i) => <i class={['replay', 'bound', 'invalid'][i()]} style={{ 'flex-grow': q }} hidden={!q} />}</For></span>
-            <span class="sub cut">{s.res()?.limits[rep()]?.text ?? ''}</span></button>; }}</For></div>
+            <span class="sub cut">{s.res()?.limits[rep()]?.text.replace(` (${k.name})`, '') ?? ''}</span></button>; }}</For></div>
+      <Show when={!kinds().length}><p class="empty">No {noun(1)} ran in this selection.</p></Show>
       <div class="surekey sub"><span class="sure"><i class="replay" /></span>replayed <span class="sure"><i class="bound" /></span>a bound: the true time can differ <span class="sure"><i class="invalid" /></span>no replay, counted at the old time</div>
       <Head t="Before and after" sub="for each kind, the share that took this long or less"><span class="reqkey"><span><i class="dot" style={{ background: P().faint }} />Now</span><span><i class="dot" style={{ background: P().ink }} />Then</span></span></Head>
       <div class="multi"><Some of={kinds()} most={6} word="kinds">{k => <button class="row mini" classList={{ on: pick()?.name === k.name }} aria-pressed={pick()?.name === k.name} onClick={() => go({ c: k.name }, 'replace')}><span class="cut">{k.name}</span>
@@ -89,4 +90,3 @@ export function WhatIfInfo() {
     <Show when={worse().length}><Head t="Get slower" n={worse().length} sub="the queue moved" /><Some of={worse()} most={5}>{([i, us]) => <RootRow i={i} max={Math.max(...worse().map(g => elapsed(g[0])))} value={-us} more={{ f: undefined }} />}</Some></Show>
     <Show when={not().length}><Head t="No replay" n={not().length} sub="counted at the old time" /><For each={lost()}>{([w, n]) => <p class="sub">{count(n)}: {w}</p>}</For></Show></Show>;
 }
-export { colorOf, placeIn };

@@ -30,9 +30,10 @@ export const [stuck, setStuck] = createSignal(false);
 
 /* ---------- words ---------- */
 const NOUN = { http: 'request', command: 'command', interaction: 'interaction', job: 'job' } as const;
+let word = '';
 export const noun = (n = 2) => {
-  const kinds = new Set(data.rec.roots.map(r => r.kind)), w = kinds.size === 1 ? NOUN[[...kinds][0]] : kinds.has('http') ? 'request' : 'root';
-  return n === 1 ? w : w + 's';
+  if (!word) { const kinds = new Set(data.rec.roots.map(r => r.kind)); word = kinds.size === 1 ? NOUN[[...kinds][0]] : kinds.has('http') ? 'request' : 'root'; }
+  return n === 1 ? word : word + 's';
 };
 export const count = (n: number) => n.toLocaleString('en-US');
 export const many = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
@@ -113,7 +114,7 @@ const makeScope = () => createRoot(() => {
     if (!f.roots.length) return scope().all ? [{ f, ids: [], cost: 0 }] : [];
     const ids = f.roots.filter(i => scope().has[i]);
     return ids.length ? [{ f, ids, cost: cost().get(f.key)?.us ?? 0 }] : [];
-  }));
+  }).sort((x, y) => scope().all ? 0 : y.cost - x.cost)); // all: the engine's order, by saving
   const finding = createMemo(() => { const id = at('f'); return id === undefined ? undefined : data.findings.find(f => f.id === id); });
   const root = createMemo(() => { const r = num('r'); if (r !== undefined && data.rec.roots[r]) return r; const f = finding(); return f && f.exemplar >= 0 ? f.exemplar : slowest(scope().ids)[0] ?? slowest(data.rec.roots.map((_, i) => i))[0] ?? -1; });
   /** The list that "next" steps through: the finding's roots, else the roots of the same kind, slowest first. */
@@ -127,7 +128,8 @@ const makeScope = () => createRoot(() => {
 });
 /** Made by start(): its memos read the recording. */
 export let S: ReturnType<typeof makeScope>;
-export const slowest = (ids: Id[]) => [...ids].sort((x, y) => elapsed(y) - elapsed(x));
+/** Slowest first. The command of a server lasts as long as the recording, so commands come after requests. */
+export const slowest = (ids: Id[]) => { const { roots } = data.rec, last = (i: Id) => +(roots[i].kind === 'command' && noun(1) !== 'command'); return [...ids].sort((x, y) => last(x) - last(y) || elapsed(y) - elapsed(x)); };
 
 /** The engine's comparison, for the roots in scope. A call that another recorded process answered is named by that request. */
 export function cohortOf(name: string, ids: Id[]): Cohort {

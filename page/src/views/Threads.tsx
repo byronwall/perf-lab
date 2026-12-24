@@ -1,6 +1,6 @@
-import { createMemo, createRoot, createSignal, For, Show } from 'solid-js';
-import { a, count, data, main, many, ms, noun, pct, S, slowest, elapsed, threadName, type Kind } from '../data.ts';
-import { colorOf, GROUPS, inkOn, P } from '../look.ts';
+import { createMemo, createSignal, For, Show } from 'solid-js';
+import { a, count, data, many, ms, noun, pct, S, slowest, elapsed, threadName } from '../data.ts';
+import { colorOf, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
 import { Canvas, hideTip, Head, openRoot, RootRow, Some, ticks, tip } from '../ui.tsx';
 import { Flame, FlameFrames, FlameKey, weigh } from '../flame.tsx';
@@ -47,11 +47,12 @@ export default function Threads() {
   const draw = (c: CanvasRenderingContext2D, width: number) => {
     w = width; const p = P(), [t0, t1] = win(), kind = S.scope().kind;
     c.fillStyle = p.subtle; c.strokeStyle = p.grid; for (const t of ticks(t0, t1, (w - L) / 120)) { c.textAlign = x(t) < L + 20 ? 'left' : x(t) > w - 40 ? 'right' : 'center'; c.fillText(ms(t), x(t), 9); c.beginPath(); c.moveTo(x(t) + 0.5, TOP - 4); c.lineTo(x(t) + 0.5, H); c.stroke(); }
+    const scale = (w - L - R) / (t1 - t0), at = (t: number) => L + (t - t0) * scale, colors = new Map<Id, string>(), fillOf = (r: Id) => { let v = colors.get(r); if (!v) colors.set(r, v = r < 0 ? p.busy : kindColor(r)); return v; };
     list.forEach((th, k) => {
       const y = TOP + k * (LANE + QUEUE + GAP), t = data.rec.threads[th], q = loopQueue(th);
       c.textAlign = 'left'; c.fillStyle = p.ink; c.font = '500 12px "Inter Variable", sans-serif'; c.fillText(t.name.slice(0, 16), 12, y + 10); c.font = '11px "Inter Variable", sans-serif'; c.fillStyle = p.subtle; c.fillText(`${t.runtime} ${t.pid}`, 12, y + 24); c.fillText(`waiting, up to ${q.max}`, 12, y + LANE + 14);
       c.fillStyle = p.grid; c.fillRect(L, y, w - L - R, LANE);
-      for (const b of bars()[k]) { const px = x(b.t0), pw = Math.max(0.6, x(b.t1) - px), fill = kindColor(b.root), dim = kind !== undefined && (b.root < 0 || data.rec.roots[b.root].name !== kind); c.globalAlpha = dim ? 0.18 : 1; c.fillStyle = b.root < 0 ? p.busy : fill; c.fillRect(px, y + 1, pw > 3 ? pw - 0.6 : pw, LANE - 2); if (pw > 58 && !dim) { c.fillStyle = b.root < 0 ? inkOn(p.busy) : inkOn(fill); const text = b.root < 0 ? 'no request' : `${data.rec.roots[b.root].name} #${b.root}`; if (text.length * 6 < pw - 8) c.fillText(text, px + 5, y + LANE / 2 + 0.5); } }
+      for (const b of bars()[k]) { const px = at(b.t0), pw = Math.max(0.6, at(b.t1) - px), fill = fillOf(b.root), dim = kind !== undefined && (b.root < 0 || data.rec.roots[b.root].name !== kind); c.globalAlpha = dim ? 0.18 : 1; c.fillStyle = fill; c.fillRect(px, y + 1, pw > 3 ? pw - 0.6 : pw, LANE - 2); if (pw > 58 && !dim) { c.fillStyle = inkOn(fill); const text = b.root < 0 ? 'no request' : `${data.rec.roots[b.root].name} #${b.root}`; if (text.length * 6 < pw - 8) c.fillText(text, px + 5, y + LANE / 2 + 0.5); } }
       c.globalAlpha = 1;
       for (let j = a.graph.tpAt[th]; j < a.graph.tpAt[th + 1]; j++) { const g = data.rec.pauses[j]; if (g.t1 < t0 || g.t0 > t1) continue; c.fillStyle = colorOf('gc'); c.fillRect(x(g.t0), y + LANE - 4, Math.max(1, x(g.t1) - x(g.t0)), 3); }
       drawSteps(c, q, t0, t1, L, y + LANE + 2, w - L - R, QUEUE, p.blocked);
@@ -90,4 +91,3 @@ export function RangeInfo() {
     <For each={facts()}>{f => <><Head t={`Thread ${threadName(f.th)}`} sub={`${pct(f.share)} busy, up to ${count(f.top)} waiting`} /><Some of={f.by} most={5}>{([k, us]) => <div class="line"><i class="dot" style={{ background: hues().includes(k) ? P().kinds[hues().indexOf(k)] : k.startsWith('Code of') ? P().busy : P().other }} /><span class="cut">{k}</span><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></>}</For>
     <Head t={`Slowest ${noun()} here`} n={inside().length} /><Some of={inside()} most={8}>{i => <RootRow i={i} max={elapsed(inside()[0])} more={{ f: undefined, q: undefined }} />}</Some></>;
 }
-export { createRoot, GROUPS, main, type Kind };

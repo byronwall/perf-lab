@@ -57,7 +57,7 @@ export function steps(L: Ledger, least = 0.006): Steps {
     else for (const f of own) {
       const fr = rec.frames[f], named = fr.name && fr.name !== '(anonymous)';
       if (!named && at !== top) continue;
-      const k = `${fr.name}|${fr.file}`;
+      const k = `${named ? fr.name : ''}|${fr.file}`;
       if (at.key.endsWith('>' + k)) continue; // a function that calls itself is one step
       let next = at.kids.get(k);
       // V8 cuts an async stack where the caller has no await yet. The rest of the stack still names the step: join it there.
@@ -80,6 +80,7 @@ export function steps(L: Ledger, least = 0.006): Steps {
     const t1 = Math.min(first ? first.t1 : end, end), s = slack.get(n) ?? 0;
     if (t1 - nd.init < E * 0.01) continue;
     if (!first && nd.kind === 'timer' && !(slack.has(n))) continue;
+    if (!first && nd.kind === 'io' && !held && !placeName(n) && !nd.io?.detail && !g.spanOf.has(n)) continue; // a handle of the runtime, open to the end
     if (!first && nd.kind === 'timer' && !placeName(n)) continue; // a guard timer of the runtime that never fired
     const cause: Cause = held && !nd.io ? (a.resources[g.holds[g.nodeHold[n]].resource].kind === 'lock' ? 'lock' : a.resources[g.holds[g.nodeHold[n]].resource].kind === 'pool' ? 'pool' : 'threadpool') : nd.kind === 'timer' ? 'timer' : nd.io ? (nd.io.kind === 'other' ? 'io' : nd.io.kind) : 'unknown';
     const label = held && !nd.io ? a.resources[g.holds[g.nodeHold[n]].resource].name : (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nd.io?.detail || '';

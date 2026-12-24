@@ -20,7 +20,7 @@ const LIGHT = {
 };
 const DARK: typeof LIGHT = {
   work: '#1fb5a3', blocked: '#e0455f', held: '#8a70ea', outside: '#b39c1c', unknown: '#64748b',
-  kinds: ['#c25b95', '#86a526', '#b5622c', '#6373d3', '#5b8fd9'], other: '#64748b',
+  kinds: ['#c25b95', '#86a526', '#b5622c', '#7a5fd0', '#4a9fd0'], other: '#64748b',
   ink: '#e8edf5', muted: '#a9b4c6', subtle: '#8a97ac', faint: '#64748b', line: '#263246', strong: '#3a4860', grid: '#1b2536', panel: '#111827', page: '#0b111d', wait: '#27334a', busy: '#4b5b76', accent: '#6ea0ff', selected: '#1a2b4d',
 };
 const [theme, setTheme] = createSignal(document.documentElement.dataset.theme as 'light' | 'dark');

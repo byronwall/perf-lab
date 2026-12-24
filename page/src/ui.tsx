@@ -1,10 +1,10 @@
 /** Small shared parts. One floating layer for the whole page: a tip on a mark, or a card on a link. */
 import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } from 'solid-js';
 import { Portal } from 'solid-js/web';
-import { a, addTotals, blamed, count, data, elapsed, fileOf, isOwn, linesAt, many, ms, ordered, pct, sum, topGroup, threadName, type Cause, type Totals } from './data.ts';
+import { a, blamed, count, data, elapsed, fileOf, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
 import { CAUSE_TEXT } from '../../src/engine/index.ts';
-import { colorOf, GROUP_OF, P, theme } from './look.ts';
-import { at, go } from './state.ts';
+import { colorOf, GROUP_OF, theme } from './look.ts';
+import { go } from './state.ts';
 import type { Id } from '../../src/recording.ts';
 
 /* ---------- floating layer ---------- */
@@ -99,7 +99,7 @@ export function Place(p: { f: Id; bare?: boolean }) {
 /** The lines around a place, with the line marked. */
 export function Code(p: { f: Id; around?: number }) {
   const f = () => data.rec.frames[p.f], s = () => linesAt(f(), p.around);
-  return <Show when={!data.changed.includes(f().file)} fallback={<p class="sub">{fileOf(f())} changed after the recording, so its lines do not match. Record again to see them.</p>}><Show when={s()} fallback={<p class="sub">{isOwn(f()) ? 'The source was not there when the page was written.' : 'Library or runtime code. The page keeps only the lines of your own code.'}</p>}>{s => <pre class="lines"><For each={s().lines}>{(t, i) => <div classList={{ hit: s().from + i() === f().line }}><i>{s().from + i()}</i><span>{t || ' '}</span></div>}</For></pre>}</Show></Show>;
+  return <Show when={!data.changed.includes(f().file)} fallback={<p class="sub">{fileOf(f())} changed after the recording, so its lines do not match. Record again to see them.</p>}><Show when={s()} fallback={<p class="sub">{isOwn(f()) ? 'The source was not there when the page was written.' : 'Library or runtime code. The page keeps only the lines of your own code.'}</p>}>{s => <pre class="lines"><For each={s().lines}>{(t, i) => <div classList={{ at: s().from + i() === f().line }}><i>{s().from + i()}</i><span>{t || ' '}</span></div>}</For></pre>}</Show></Show>;
 }
 
 /* ---------- parts of a page ---------- */
@@ -145,4 +145,3 @@ export function ticks(a: number, b: number, n: number): number[] {
   const raw = (b - a) / Math.max(1, n), p = 10 ** Math.floor(Math.log10(raw || 1)), step = [1, 2, 5, 10].map(k => k * p).find(s => s >= raw) ?? raw;
   const out: number[] = []; for (let t = Math.ceil(a / step) * step; t <= b + step * 1e-6; t += step) out.push(t); return out;
 }
-export { addTotals, at, count, many, P, topGroup };

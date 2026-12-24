@@ -1,11 +1,11 @@
 /** The right column. It shows what is selected: a finding, a request, a block of time, a kind, a function, a pair, a resource or a cause. */
 import { createEffect, createMemo, createSignal, For, Match, on, Show, Switch } from 'solid-js';
-import { a, blamed, count, data, elapsed, isOwn, many, ms, noun, pct, placeOf, replay, S, slowest, stuck, sum, type Answer, type Totals } from './data.ts';
-import { CAUSE_TEXT, frameText, spot, stackOf, type Cause, type Finding } from '../../src/engine/index.ts';
+import { a, blamed, count, data, elapsed, many, ms, noun, pct, placeOf, replay, S, slowest, stuck, sum, type Answer, type Totals } from './data.ts';
+import { CAUSE_TEXT, spot, stackOf, type Cause, type Finding } from '../../src/engine/index.ts';
 import { finding as asText } from '../../src/text.ts';
 import { GROUP_OF } from './look.ts';
 import { at, go, view } from './state.ts';
-import { CauseBar, CauseTable, Code, Copy, Dot, Head, Num, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
+import { CauseBar, CauseTable, Code, Copy, Dot, Head, openRoot, Place, RootLink, RootRow, Some } from './ui.tsx';
 import { hidden, sampled, steps } from './request.ts';
 import { CAUSE_OF, openFinding, pickFinding, placeIn, shown, Spread } from './views/Findings.tsx';
 import { FrameInfo } from './views/Code.tsx';
@@ -29,7 +29,7 @@ export function Inspector() {
       <Match when={view() === 'slow'}><SlowStart /></Match>
       <Match when={view() === 'whatif'}><WhatIfInfo /></Match>
       <Match when={view() === 'code'}><FrameInfo f={-1} /></Match>
-      <Match when={true}><p class="sub">Nothing is recorded in this selection.</p></Match>
+      <Match when={true}><Nothing /></Match>
     </Switch>}>
       <Match when={is('s') && view() === 'request' && S.root() >= 0}><BlockInfo i={S.root()} /></Match>
       <Match when={is('k')}><KindInfo name={what()![1]} /></Match>
@@ -40,6 +40,8 @@ export function Inspector() {
     </Switch>
   </aside>;
 }
+
+const Nothing = () => <Show when={!S.scope().all} fallback={<><h3>No finding.</h3><p class="sub">No wait and no code of this recording is long enough to report. Choose a {noun(1)} to see where its time went.</p></>}><h3>No finding in this selection.</h3><p class="sub">{many(S.scope().ids.length, noun(1))} of {count(data.rec.roots.length)} are in it.</p><div class="acts"><button class="btn" onClick={() => go({ t: undefined, k: undefined })}>Show the whole recording</button></div></Show>;
 
 /* ---------- a finding ---------- */
 const VERDICT = { replay: 'from a replay', bound: 'at most', invalid: 'no replay' };
@@ -89,7 +91,7 @@ function RootInfo(p: { i: Id }) {
     <div class="kick">{noun(1)[0].toUpperCase() + noun(1).slice(1)} #{p.i}</div>
     <h3>{pct((L().totals[top()] ?? 0) / (L().t1 - L().t0 || 1))} of it was {CAUSE_TEXT[top()]}.</h3>
     <CauseTable totals={L().totals} known={known()} />
-    <Show when={L().segs.some(s => s.inside !== undefined)}><Head t="With its calls opened" sub="what the other process did" /><CauseTable totals={opened()} /></Show>
+    <Show when={L().segs.some(s => s.inside !== undefined)}><Head t="With its calls opened" sub="what the other process did in them" /><div class="ctable"><For each={(Object.keys({ ...L().totals, ...opened() }) as Cause[]).filter(c => Math.abs((opened()[c] ?? 0) - (L().totals[c] ?? 0)) > (L().t1 - L().t0) * 0.01)}>{c => <div class="crow"><Dot c={c} /><span>{CAUSE_TEXT[c]}</span><span class="num"><span class="sub">{ms(L().totals[c] ?? 0)} →</span> {ms(opened()[c] ?? 0)}</span><span /></div>}</For></div></Show>
     <Show when={who().length}><Head t="It waited for" n={who().length} /><Some of={who()} most={5}>{([w, x]) => <RootLine i={w} us={x.us} c={x.c} />}</Some></Show>
     <Show when={hit().length}><Head t="It delayed" n={hit().length} sub={`${ms(hit().reduce((s, x) => s + x[1], 0))} in all`} /><Some of={hit()} most={5}>{([w, us]) => <RootLine i={w} us={us} />}</Some></Show>
     <Show when={why().length}><Head t="Findings here" n={why().length} /><For each={why()}>{f => <button class="row fline" onClick={() => { pickFinding(f); go({ v: 'findings' }, 'replace'); }}><span class="num sub">{f.id}</span><Dot c={CAUSE_OF[f.kind]} /><span>{f.title}</span></button>}</For></Show>
@@ -144,4 +146,3 @@ function KindInfo(p: { name: string }) {
     <Head t="Slowest" /><Some of={slowest(k().ids)} most={6}>{i => <RootRow i={i} max={k().max || elapsed(i)} more={{ f: undefined }} />}</Some>
   </>}</Show>;
 }
-export { frameText, isOwn, CauseBar, Num };

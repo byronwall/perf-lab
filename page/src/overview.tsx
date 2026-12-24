@@ -35,7 +35,7 @@ export function Overview() {
   const draw = (c: CanvasRenderingContext2D, w: number) => {
     W = w; const p = P(), sc = S.scope(), on = lit(), sel = view() === 'request' ? S.root() : -1, hue = GROUPS.map(g => p[g]);
     c.fillStyle = p.subtle; c.strokeStyle = p.grid; c.lineWidth = 1; c.textAlign = 'right';
-    for (let e = Math.ceil(low); e <= high; e++) { const v = y(10 ** e); c.beginPath(); c.moveTo(L, v + 0.5); c.lineTo(w - R, v + 0.5); c.stroke(); if (v > TOP + 4 || high - low < 1.5) c.fillText(ms(10 ** e), L - 8, v); }
+    for (let e = Math.ceil(low); e <= high; e++) { const v = y(10 ** e); c.beginPath(); c.moveTo(L, v + 0.5); c.lineTo(w - R, v + 0.5); c.stroke(); c.fillText(ms(10 ** e), L - 8, v); }
     // The largest group last would hide the others, so draw in time order with some see-through.
     for (const pass of [0, 1]) for (let i = 0; i < rec.roots.length; i++) {
       const shown = sc.has[i] && (!on || on.has(i));
@@ -50,7 +50,7 @@ export function Overview() {
       c.fillStyle = p.grid; c.fillRect(L, top, pw, STRIP);
       for (let q = 0; q < n; q++) { const s0 = Math.floor(q / n * 1200), s1 = Math.max(s0 + 1, Math.floor((q + 1) / n * 1200)); let v = 0, gv = 0; for (let s = s0; s < s1; s++) { v += b.run[s]; gv += b.gc[s]; } v /= s1 - s0; gv /= s1 - s0; const h = Math.min(1, v) * STRIP; c.fillStyle = p.busy; c.fillRect(L + q / n * pw, top + STRIP - h, pw / n + 0.4, h); if (gv > 0.03) { c.fillStyle = colorOf('gc'); const gh = Math.min(1, gv) * STRIP; c.fillRect(L + q / n * pw, top + STRIP - gh, pw / n + 0.4, gh); } }
       c.fillStyle = p.blocked; for (const [s, e] of b.long) c.fillRect(x(s), top, Math.max(2, x(e) - x(s)), STRIP);
-      c.fillStyle = p.subtle; c.textAlign = 'right'; c.fillText(threads.length > 1 ? `${/\d+$/.exec(threadName(i))?.[0] ?? t.name.slice(0, 8)} ${pct(b.total)}` : `busy ${pct(b.total)}`, L - 8, top + STRIP / 2 + 0.5);
+      c.fillStyle = p.subtle; c.textAlign = 'right'; c.fillText(threads.length > 1 ? `${threadName(i) === t.name ? t.name.replace(/^Thread-/, 'thr ').slice(0, 7) : t.pid} ${pct(b.total)}` : `busy ${pct(b.total)}`, L - 8, top + STRIP / 2 + 0.5);
     });
     c.fillStyle = p.subtle; for (const t of ticks(0, end, w / 130)) { c.textAlign = t === 0 ? 'left' : x(t) > w - 50 ? 'right' : 'center'; c.fillText(ms(t), x(t), H - 7); }
     const r = drag() ?? sc.range;
@@ -81,7 +81,7 @@ export function Overview() {
 
   return <section class="over">
     <div class="overkey"><span class="sub">Each dot is one {noun(1)}, at its start and its elapsed time. Its color is what it waited for most.</span>
-      <For each={GROUPS}>{(g, i) => <span class="key" classList={{ zero: !mix()[i()] }}><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]} <b class="num">{count(mix()[i()])}</b></span>}</For>
+      <For each={GROUPS}>{(g, i) => <span class="key" classList={{ zero: !mix()[i()] }}><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]} <b class="num" style={{ 'min-width': `${count(data.rec.roots.length).length}ch` }}>{count(mix()[i()])}</b></span>}</For>
       <span class="grow" /><span class="sub">Drag to choose a time range.</span></div>
     <Canvas h={H} draw={draw} label={`${count(rec.roots.length)} ${noun()} over ${ms(end)}`} class="overplot" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(-1); hideTip(); }} />
   </section>;

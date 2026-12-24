@@ -1,10 +1,11 @@
 /** Samples as a flame graph. One tree per set of weights; functions are joined over their lines. */
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { a, data, fileOf, isOwn, ms, pct, S } from './data.ts';
+import { a, data, fileOf, isOwn, ms, S } from './data.ts';
 import { colorOf, inkOn, mix, P } from './look.ts';
 import { at, go } from './state.ts';
 import { hideTip, Seg, tip } from './ui.tsx';
 import type { Id } from '../../src/recording.ts';
+import { createRoot } from 'solid-js';
 
 export type Weight = { /** All CPU. */ all: number; /** On the path of the request that ran it. */ own: number; /** While another request was ready and waited. */ other: number };
 type Win = [number, number][];
@@ -20,7 +21,6 @@ export const delaying = createMemoLater(() => {
   return out;
 });
 function createMemoLater<T>(f: () => T) { let m: (() => T) | undefined; return () => (m ??= createRootMemo(f))(); }
-import { createRoot } from 'solid-js';
 const createRootMemo = <T,>(f: () => T) => createRoot(() => createMemo(f));
 
 /** A sample of a thread that slept is not CPU. */
@@ -82,6 +82,5 @@ export function Flame(p: { ws: Map<Id, Weight>; /** Width: all CPU, or only the 
   </div>;
 }
 const cut = (t: string, w: number) => { const n = Math.floor((w - 9) / 6.7); return n < 3 ? '' : t.length <= n ? t : t.slice(0, n - 1) + '…'; };
-export function FlameKey() { return <div class="reqkey"><span><i class="dot" style={{ background: colorOf('queued') }} />Made another request wait</span><span><i class="dot" style={{ background: colorOf('run') }} />On the path of its own request</span><span><i class="dot" style={{ background: P().wait }} />Delayed nobody</span><span class="sub">Lighter: library code. Double-click to zoom.</span></div>; }
+export function FlameKey() { return <div class="reqkey"><span><i class="dot" style={{ background: colorOf('queued') }} />Made another request wait</span><span><i class="dot" style={{ background: colorOf('run') }} />On the path of its own request</span><span><i class="dot" style={{ background: P().wait }} />Delayed nobody</span><span class="sub">Pale: library code. Double-click to zoom.</span></div>; }
 export const FlameFrames = () => <Seg of={[['own', 'Your code'], ['all', 'All frames']]} on={at('l') === 'all' ? 'all' : 'own'} pick={l => go({ l: l === 'all' ? l : undefined }, 'replace')} />;
-export { pct };

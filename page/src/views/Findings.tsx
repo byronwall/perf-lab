@@ -1,11 +1,12 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
-import { count, data, elapsed, kindsOf, many, ms, noun, ordered, pct, placeOf, S, slowest, sum, type Kind, type Row } from '../data.ts';
+import { count, data, elapsed, many, ms, noun, pct, placeOf, S, slowest, sum, type Kind, type Row } from '../data.ts';
 import { CAUSE_TEXT } from '../../../src/engine/index.ts';
 import type { Cause, Finding } from '../../../src/engine/index.ts';
 import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
-import { CauseBar, Dot, Head, hideTip, Num, openRoot, Place, RootRow, Some, tip } from '../ui.tsx';
+import { CauseBar, Dot, Head, hideTip, Num, openRoot, RootLink, RootRow, Some, tip } from '../ui.tsx';
 import type { Id } from '../../../src/recording.ts';
+import { replay } from '../data.ts';
 
 export const CAUSE_OF: Record<Finding['kind'], Cause> = { 'loop-blocked': 'queued', 'own-code': 'run', 'serial-awaits': 'timer', 'many-waits': 'timer', 'lock-wait': 'lock', 'pool-wait': 'pool', 'other-root': 'shared', 'slow-branch': 'timer', 'threadpool-queue': 'threadpool', 'slow-wait': 'net', gc: 'gc', 'off-path-cpu': 'unknown', workers: 'process', unknown: 'unknown' };
 /** The place in the user's code that a finding is about. */
@@ -32,20 +33,22 @@ export default function Findings() {
 
   /** The kind that loses the most to the first finding, in a sentence. */
   const lead = createMemo(() => {
-    const f = rows().find(r => r.cost > 0)?.f, k = f && S.kinds().find(k => k.name === data.rec.roots[f.exemplar].name); if (!k) return undefined;
+    const f = rows().find(r => r.cost > 0)?.f, total = (k: Kind) => sum(k.totals), ks = S.kinds().filter(k => k.ids.length > k.open && (S.scope().kind === undefined || k.name === S.scope().kind));
+    const k = (f && ks.find(k => k.name === data.rec.roots[f.exemplar].name)) ?? [...ks].sort((x, y) => total(y) - total(x))[0]; if (!k) return undefined;
     const c = (Object.keys(k.totals) as Cause[]).sort((x, y) => k.totals[y]! - k.totals[x]!)[0];
     return { k, c, share: k.totals[c]! / sum(k.totals) };
   });
+  const open_ = createMemo(() => slowest(S.scope().ids.filter(i => data.rec.roots[i].t1 < 0)));
   return <div class="findings">
     <section class="fl">
-      <Show when={lead()} fallback={<p class="lead">Nothing in this selection waited long enough to report.</p>}>{l => <p class="lead"><b>{l().k.name}</b> {l().k.ids.length > 1 ? <>takes <b class="num">{ms(l().k.p50)}</b> at p50 and <b class="num">{ms(l().k.p95)}</b> at p95.</> : <>took <b class="num">{ms(l().k.max)}</b>.</>} <span class="num">{pct(l().share)}</span> of {l().k.ids.length > 1 ? 'its' : 'that'} time went to: {CAUSE_TEXT[l().c]}.</p>}</Show>
+      <Show when={lead()} fallback={<p class="lead">No {noun(1)} {S.scope().ids.length ? 'ended' : 'ran'} in this selection.</p>}>{l => <p class="lead"><b class="leadname">{l().k.name}</b> {l().k.ids.length > 1 ? <>takes <b class="num">{ms(l().k.p50)}</b> at p50, <b class="num">{ms(l().k.p95)}</b> at p95.</> : <>took <b class="num">{ms(l().k.max)}</b>.</>} <span class="num">{pct(l().share)}</span> of it is {CAUSE_TEXT[l().c]}.<Show when={open_().length}> {many(open_().length, noun(1))} did not finish, such as <RootLink i={open_()[0]} />.</Show></p>}</Show>
       <div class="fhead"><span>Finding</span><span class="r">Time lost</span><span class="r">A fix saves</span></div>
       <For each={major()}>{r => <FindingRow r={r} top={top()} />}</For>
       <Show when={minor().length}>
         <Show when={open()}><For each={minor()}>{r => <FindingRow r={r} top={top()} />}</For></Show>
         <button class="btn quiet more" onClick={() => setOpen(!open())}>{open() ? 'Hide the small ones' : `${count(minor().length)} smaller, ${ms(minor().reduce((s, r) => s + r.cost, 0))} in all`}</button>
       </Show>
-      <Show when={!rows().length}><p class="empty">No finding in this selection. Remove a filter to see the {data.findings.length} of the whole recording.</p></Show>
+      <Show when={!rows().length}><p class="empty">{S.scope().all ? 'No finding. No wait and no code is long enough to report.' : `No finding in this selection. The whole recording has ${data.findings.length}.`}</p></Show>
     </section>
     <section class="fr"><Kinds />
       <Head t={`Slowest ${noun()}`} /><Some of={slowest(S.scope().ids)} most={8}>{i => <RootRow i={i} max={elapsed(slowest(S.scope().ids)[0])} more={{ f: undefined }} />}</Some>
@@ -65,18 +68,17 @@ function FindingRow(p: { r: Row | { f: Finding; ids: Id[]; cost: number }; top: 
   return <button class="finding row" classList={{ on: shown() === f() }} aria-pressed={shown() === f()} onClick={() => pickFinding(f())} onDblClick={() => f().exemplar >= 0 && openFinding(f())}>
     <span class="fid num">{f().id}</span><Dot c={CAUSE_OF[f().kind]} />
     <span class="ftext"><span class="ftitle">{f().title}</span><span class="fsub sub"><Show when={f().exemplar >= 0} fallback="No request waits for it"><span>{many(p.r.ids.length, noun(1))}{whole() ? '' : ` of ${count(f().roots.length)}`}</span></Show><Show when={place() >= 0}><span class="mono">{data.rec.frames[place()].name} <span class="num">{data.rec.frames[place()].file.split('/').pop()}:{data.rec.frames[place()].line}</span></span></Show></span></span>
-    <span class="fcost"><span class="num">{p.r.cost >= 1000 ? ms(p.r.cost) : p.r.cost ? '< 1 ms' : '0 ms'}</span><i class="meter"><i style={{ width: `${p.top ? p.r.cost / p.top * 100 : 0}%`, background: colorOf(CAUSE_OF[f().kind]) }} /></i></span>
-    <span class="fsave"><Show when={whole()} fallback={<Partial f={f()} ids={p.r.ids} />}><Show when={f().saving.us > 0} fallback={<span class="sub">{f().kind === 'unknown' ? 'not known' : 'nothing'}</span>}><Num us={f().saving.us} known={known()} why={known() === 'bound' ? f().saving.replayed ? f().limits : 'Not replayed. This is the time in the ledgers.' : f().how} /></Show></Show></span>
+    <span class="fcost"><span class="num">{p.r.cost >= 1000 ? ms(p.r.cost) : p.r.cost ? '< 1 ms' : '–'}</span><i class="meter"><i style={{ width: `${p.top ? p.r.cost / p.top * 100 : 0}%`, background: colorOf(CAUSE_OF[f().kind]) }} /></i></span>
+    <span class="fsave"><Show when={whole()} fallback={<Partial f={f()} ids={p.r.ids} cost={p.r.cost} />}><Show when={f().saving.us > 0} fallback={<span class="sub">{f().kind === 'unknown' ? 'not known' : 'nothing'}</span>}><Num us={f().saving.us} known={known()} why={known() === 'bound' ? f().saving.replayed ? f().limits : 'Not replayed. This is the time in the ledgers.' : f().how} /></Show></Show></span>
   </button>;
 }
 /** The saving for a part of the affected roots needs the replay of each root. */
-function Partial(p: { f: Finding; ids: Id[] }) {
-  const [us, set] = createSignal<number>();
+function Partial(p: { f: Finding; ids: Id[]; cost: number }) {
+  const [us, set] = createSignal<{ us: number; lost: number }>();
   createEffect(() => { const ids = p.ids, f = p.f; set(undefined); if (f.change && f.saving.replayed) saved(f, ids).then(v => { if (p.ids === ids) set(v); }); });
-  return <Show when={p.f.change && p.f.saving.replayed} fallback={<span class="sub">–</span>}><Show when={us() !== undefined} fallback={<span class="sub">…</span>}><Num us={us()!} known={p.f.saving.verdict === 'replay' ? undefined : 'bound'} why={p.f.limits} /></Show></Show>;
+  return <Show when={p.f.change && p.f.saving.replayed} fallback={<Show when={p.cost && p.f.saving.us} fallback={<span class="sub">–</span>}><Num us={p.cost} known="bound" why="Not replayed. This is the time in the ledgers." /></Show>}><Show when={us() !== undefined} fallback={<span class="sub">…</span>}><Show when={us()!.lost < p.ids.length} fallback={<Num us={p.cost} known="bound" why="These cannot be replayed one by one. This is the time in the ledgers." />}><Num us={us()!.us} known={p.f.saving.verdict === 'replay' && !us()!.lost ? undefined : 'bound'} why={p.f.limits} /></Show></Show></Show>;
 }
-import { replay } from '../data.ts';
-const saved = async (f: Finding, ids: Id[]) => { const r = await replay(f.change!, { after: f.exemplar, limits: [f.exemplar], rank: 1 }); return ids.reduce((s, i) => s + (r.verdict[i] === 2 ? 0 : Math.max(0, elapsed(i) - r.now[i])), 0); };
+const saved = async (f: Finding, ids: Id[]) => { const r = await replay(f.change!, { after: f.exemplar, limits: [f.exemplar], rank: 1 }); return { us: ids.reduce((s, i) => s + (r.verdict[i] === 2 ? 0 : Math.max(0, elapsed(i) - r.now[i])), 0), lost: ids.filter(i => r.verdict[i] === 2).length }; };
 
 /* ---------- one row for each kind ---------- */
 export function Kinds() {
@@ -101,4 +103,3 @@ export function Spread(p: { k: Kind; span: [number, number]; w?: number }) {
     <Show when={p.k.ids.length > p.k.open}><line x1={x(p.k.p50)} x2={x(p.k.p50)} y1="2" y2={H} stroke={P().ink} stroke-width="1.5" /><line x1={x(p.k.p95)} x2={x(p.k.p95)} y1="2" y2={H} stroke={P().ink} stroke-width="1.5" stroke-dasharray="2 2" /></Show>
   </svg>;
 }
-export { kindsOf, ordered, Place };

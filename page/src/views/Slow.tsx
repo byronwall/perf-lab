@@ -3,7 +3,7 @@ import { a, cohortOf, count, data, elapsed, many, ms, noun, pct, quantile, S, sl
 import { CAUSE_TEXT, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
-import { Dot, Head, hideTip, RootRow, Some, ticks, tip } from '../ui.tsx';
+import { Dot, Head, hideTip, RootRow, Some, tip } from '../ui.tsx';
 
 /** Kinds with enough roots for a comparison. */
 export const comparable = () => S.kinds().filter(k => (S.scope().kind === undefined || k.name === S.scope().kind) && k.ids.length - k.open - k.failed >= 40);
@@ -18,7 +18,7 @@ export default function Slow() {
   const facts = createMemo(() => (c()?.lift ?? []).filter(l => l.lift >= 1.5 && l.slow >= 0.15 && l.attr !== 'url').slice(0, 6));
   return <div class="slow"><aside class="pick"><div class="hd">Kind</div><For each={S.kinds()}>{q => { const n = () => q.ids.length - q.open - q.failed; return <button class="row pk" classList={{ on: k()?.name === q.name, few: n() < 40 }} aria-pressed={k()?.name === q.name} onClick={() => go({ c: q.name, s: undefined })}><span class="cut">{q.name}</span><span class="num sub">{count(n())}</span></button>; }}</For></aside>
     <Show when={k() && c()} fallback={<p class="empty">No {noun()} here.</p>}><div class="sl">
-      <Show when={c()!.enough} fallback={<><p class="lead"><b>{k()!.name}</b> has {many(c()!.n, `finished ${noun(1)}`)} here. A comparison needs 40.</p><Head t="Its slowest" /><For each={c()!.slowest}>{i => <RootRow i={i} max={elapsed(c()!.slowest[0])} />}</For></>}>
+      <Show when={c()!.enough} fallback={<><p class="lead"><b>{k()!.name}</b> has {many(c()!.n, `finished ${noun(1)}`)} here. A comparison needs 40.</p></>}>
         <p class="lead">The slowest 5% of <b>{k()!.name}</b> take <b class="num">{ms(c()!.slowMean)}</b>. The middle takes <b class="num">{ms(c()!.midMean)}</b>. <Show when={rows()[0]}>Most of the gap is {CAUSE_TEXT[rows()[0].cause as Cause]}: <b class="num">{signed(rows()[0].diff)}</b>.</Show></p>
         <div class="gap-table"><div class="kh"><span>Cause</span><span class="r">Middle</span><span class="r">Slow</span><span class="r">Difference</span><span>Sums to {signed(c()!.gap)}</span><span>Because of</span></div>
           <For each={rows()}>{r => { const cause = r.cause as Cause; return <button class="row gaprow" classList={{ on: at('s') === `c:${r.cause}` }} aria-pressed={at('s') === `c:${r.cause}`} onClick={() => go({ s: `c:${r.cause}` })}>
@@ -51,7 +51,7 @@ function Ecdf(p: { ids: number[]; slow: number[] }) {
   return <><Curves lines={[{ v: v(), color: P().ink, name: 'All' }]} from={Math.min(...p.slow.map(elapsed))} /><div class="sub">p50 {ms(quantile(v(), 0.5))}, p95 {ms(quantile(v(), 0.95))}. The tinted part is the slow 5%.</div></>;
 }
 export function SlowStart() {
-  const c = C; return <Show when={c()} fallback={<p class="sub">No {noun()} here.</p>}><div class="kick">{c()!.enough ? 'The slow 5%' : 'The slowest'}</div><h3>{c()!.enough ? `${many(c()!.slow.length, noun(1))} of ${c()!.name} took ${ms(Math.min(...c()!.slow.map(elapsed)))} or more.` : c()!.name}</h3><p class="sub">Choose a cause to rank them by it.</p><Some of={slowest(c()!.enough ? c()!.slow : c()!.slowest)} most={14}>{i => <RootRow i={i} max={elapsed(slowest(c()!.enough ? c()!.slow : c()!.slowest)[0])} more={{ f: undefined }} />}</Some></Show>;
+  const c = C, kindIds = () => S.kinds().find(k => k.name === c()?.name)?.ids ?? []; return <Show when={c()} fallback={<p class="sub">No {noun()} here.</p>}><div class="kick">{c()!.enough ? 'The slow 5%' : 'All of this kind'}</div><h3>{c()!.enough ? `${many(c()!.slow.length, noun(1))} of ${c()!.name} took ${ms(Math.min(...c()!.slow.map(elapsed)))} or more.` : c()!.name}</h3><Show when={c()!.enough}><p class="sub">Choose a cause to rank them by it.</p></Show><Some of={slowest(c()!.enough ? c()!.slow : kindIds())} most={14}>{i => <RootRow i={i} max={elapsed(slowest(c()!.enough ? c()!.slow : kindIds())[0])} more={{ f: undefined }} />}</Some></Show>;
 }
 export function CauseInfo(p: { c: Cause }) {
   const c = C, row = () => c()?.rows.find(r => r.cause === p.c), of = (i: number) => a.ledger(i).totals[p.c] ?? 0, list = createMemo(() => [...(c()?.slow ?? [])].sort((x, y) => of(y) - of(x)));
@@ -60,4 +60,3 @@ export function CauseInfo(p: { c: Cause }) {
     <Show when={r().culprits.some(q => q.culprit)}><Head t="Because of" /><Some of={r().culprits.filter(q => q.culprit && Math.abs(q.diff) > 1)} most={6}>{q => <div class="line"><span class="cut">{q.culprit}</span><span class="grow" /><span class="num">{signed(q.diff)}</span></div>}</Some></Show>
     <Head t={`The slow ${noun()}, by this cause`} n={list().length} /><Some of={list()} most={12}>{i => <RootRow i={i} max={Math.max(...list().map(elapsed))} value={of(i)} more={{ f: undefined }} />}</Some></>}</Show>;
 }
-export { ticks };
