@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { load } from './load.ts';
 import { visit } from './browser.ts';
 import { record } from './run.ts';
 import { analyze } from './engine/index.ts';
+import { writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compareText } from './compare.ts';
 import { overview, root } from './text.ts';
@@ -20,12 +22,16 @@ const HELP = `perf-lab: says what every request, click or command waited for, an
   perf-lab attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perf-lab explain DIR [--all] [--json]   Prints the findings of a recording again.
+  perf-lab page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
   perf-lab root DIR N                     Prints where the time of request N went, step by step.
   perf-lab compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, the findings that are gone or new.
 `;
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
-const { values: o, positionals: pos } = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b } });
+if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b } }); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exit(2); }
+const { values: o, positionals: pos } = args;
+process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
 
 const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
@@ -34,7 +40,14 @@ function explain(dir: string) {
   const a = analyze(load(dir));
   if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), findings: a.findings() }, null, 1));
   else say(overview(a, o.all ? Infinity : 6));
+  return a;
 }
+/** After a recording: the text, then the page. A page that cannot be written does not hide the text. */
+function report(out: string) {
+  say(''); const a = explain(out); say(`\nRecording: ${out}`);
+  try { const file = writePage(out, a); say(`Page:      ${file}`); if (o.open) openFile(file); } catch (e) { say(`No page: ${(e as Error).message}`); }
+}
+const openFile = (file: string) => spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [file], { stdio: 'ignore', detached: true }).unref();
 
 try {
   if (verb === 'why') {
@@ -42,16 +55,17 @@ try {
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perf-lab why -- node server.js');
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
-    if (!cmd.length) { await page!(); say(''); explain(out); say(`\nRecording: ${out}`); process.exit(); }
+    if (!cmd.length) { await page!(); report(out); process.exit(); }
     const code = await record(cmd, { out, title: o.title, light: o.light, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
-    say(''); explain(out); say(`\nRecording: ${out}`);
+    report(out);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
     await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
-    say(''); explain(out); say(`\nRecording: ${out}`);
+    report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
+  else if (verb === 'page' && pos[0]) { const file = writePage(pos[0]); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
-  else { say(HELP); if (verb && verb !== '--help' && verb !== 'help') process.exitCode = 2; }
+  else { say(HELP); process.exitCode = 2; }
 } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exitCode = 1; }
