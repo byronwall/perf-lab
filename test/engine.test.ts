@@ -174,17 +174,42 @@ test('a home-made lock and pool with no hold records: named from the hand-over b
 });
 
 test('GC inside a run, and a wait whose end is only an interval', () => {
-  const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', 12, 50), e = b.entry(R, 0), h = b.entry(H, 12), q = b.io(R, 'net', 10, -1, e);
-  b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(3), t1: ms(5), detail: 'major' });
-  b.run(e, 0, 10); b.run(h, 12, 50); b.run(q, 50, 60);
-  Object.assign(b.rec.roots[R], { first: e, last: q });
-  const L = ledger(b.done(), R);
-  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.known, s.stall / 1000]), [
+  const make = (hog: number) => {
+    const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);
+    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(3), t1: ms(5), detail: 'major' });
+    b.run(e, 0, 10); b.run(h, hog, 50); b.run(q, 50, 60);
+    Object.assign(b.rec.roots[R], { first: e, last: q });
+    return { L: ledger(b.done(), R), H };
+  };
+  const late = make(30).L;
+  assert.deepEqual(late.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.known, s.stall / 1000]), [
     [0, 3, 'run', 'measured', 0], [3, 5, 'gc', 'measured', 0], [5, 10, 'run', 'measured', 0],
-    // Nothing says when the reply came in. The loop was busy for 38 of the 40 ms, so up to 38 ms may be time in its queue.
-    [10, 50, 'net', 'bound', 38], [50, 60, 'run', 'measured', 0],
+    // Nothing says when the reply came in. The loop was free for the first 20 ms and busy for the last 20: up to 20 ms may be queue.
+    [10, 50, 'net', 'bound', 20], [50, 60, 'run', 'measured', 0],
   ]);
-  assert.equal(L.cpuOnPath, ms(18));
+  assert.equal(late.cpuOnPath, ms(18));
+  // One run held the loop from 2 ms after the call began until its callback ran. The wait says nothing about the network:
+  // the time inside that run is time in the queue behind it, inferred.
+  const { L, H } = make(12);
+  assert.deepEqual(L.segs.slice(3).map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.by.root, s.known]), [[10, 12, 'net', 0, 'inferred'], [12, 50, 'queued', H, 'inferred'], [50, 60, 'run', 0, 'measured']]);
+});
+
+test('I/O that ends inside a long run of another request: the wait is the loop, not the I/O', () => {
+  // Six requests make the same 5 ms database call (4.6 to 5.4 ms) on a free loop. A seventh makes it 1 ms before a hog takes the loop for 80 ms.
+  // The generator knows when each call ended. The recording here does not: as with stock Node, there is only the time of the callback.
+  const call = (d: number): Step[] => [{ cpu: 100 }, { wait: 'db', d, cb }];
+  const r = simulate({ scripts: [...[4600, 5400, 5000, 4800, 5200, 5100].map((d, i) => one(call(d), i * 20_000, 'GET /item')), one(call(5300), 200_000, 'GET /item'), one([{ cpu: 80_000 }], 201_000, 'POST /import')], resources: [], mutexes: [] });
+  const truth = r.rec.nodes.find(n => n.root === 6 && n.io)!.io!.done!;
+  const a = analyze({ ...r.rec, nodes: r.rec.nodes.map(n => n.io ? { ...n, io: { kind: n.io.kind, detail: n.io.detail } } : n) }), L = a.ledger(6), n = L.segs.find(s => s.cause === 'db')!.node;
+  near(r.elapsed[6] / 1000, 81, 0.5, 'the callback ran when the hog was done');
+  near(sum(L.segs, s => s.cause === 'db'), 5.3, 0.4, 'the database part: the typical time of the same call');
+  near(sum(L.segs, s => s.cause === 'queued' && s.by.root === 7 && s.known === 'inferred' && s.est === 2), 75.7, 0.5, 'the rest is the queue behind the hog');
+  near(a.graph.ioEst[n], truth, 400, 'the estimate of the end against the truth, in microseconds');
+  assert.equal(a.graph.ioTypical[n], 5100, 'the median of the six free calls');
+  const f = a.findings().find(f => f.kind === 'loop-blocked')!;
+  assert.deepEqual([f.exemplar, f.roots, f.known], [6, [6], 'inferred']);
+  near(f.saving.worst / 1000, 75.7, 0.5, 'saving with the hog off the loop');
+  near(a.blame().inflicted[7] / 1000, 75.7, 0.5, 'the hog is blamed for it');
 });
 
 test('a root that had not ended: the ledger says what it waited for when the recording stopped', () => {

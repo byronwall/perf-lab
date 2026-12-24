@@ -27,6 +27,8 @@ export type Seg = {
   known: Known | 'none';
   /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
   stall: Us;
+  /** Time in a queue that is an estimate: the I/O had no recorded end. How the end is known: see `Graph.ioHow`. */
+  est?: 1 | 2 | 3;
   /** A network or child process wait that a root of another process answered: that root. `deep()` opens it. */
   inside?: Id;
 };
@@ -56,7 +58,7 @@ const heldCause = (kind: string): Cause => kind === 'lock' ? 'lock' : kind === '
 export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const g = graph(rec), { nodes, runs } = rec, R = rec.roots[rootId];
   const open = R.t1 < 0 || end !== undefined, t1 = end ?? (R.t1 < 0 ? rec.meta.end : R.t1);
-  const rev: Seg[] = [], joins: { t: Us; run: Id }[] = [];
+  const rev: Seg[] = [], joins: { t: Us; run: Id }[] = [], kids = g.kids.get(rootId);
   let n = R.last, t = t1, stop = R.t0, via: Via | undefined;
   const stack: { n: Id; stop: Us; via: Via | undefined }[] = [];
 
@@ -70,7 +72,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   };
   const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
   /** Adds [a, t] on a thread, split by what the thread did. `self` is the run that the node itself did, or -1 for time in the queue. */
-  const onThread = (a: Us, node: Id, th: Id, self: Id) => {
+  const onThread = (a: Us, node: Id, th: Id, self: Id, forced = 0) => {
     const root = nodes[node].root, nd = nodes[node], io = nd.kind === 'timer' || nd.kind === 'io';
     const i0 = runAfter(g, th, a), end = g.trAt[th + 1];
     if (self < 0 && runAfter(g, th, t - 1) - i0 > 64) {
@@ -83,14 +85,15 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       }
       return;
     }
-    const ps = pieces(g, th, a, t);
+    // Time in the queue after an estimate of when the I/O ended is itself an estimate.
+    const ps = pieces(g, th, a, t), how = forced || (self < 0 && nd.kind === 'io' ? g.ioHow[node] : 0), guess = how > 1;
     for (let i = ps.length - 1; i >= 0; i--) {
       const p = ps[i], who = p.id >= 0 ? runs[p.id].node : -1, c = own(who);
       if (p.kind === 0 && self < 0) {
         // The thread did nothing while the node was ready. A timer or I/O callback that came late: the wait lasted longer than asked.
         // A gap under 50 us between two callbacks is the runtime's own cost: it goes to the run beside it.
         const q = ps[i + 1] ?? ps[i - 1], dust = p.t1 - p.t0 < DUST, by = q && q.id >= 0 ? runs[q.id].node : -1;
-        if (io) put(p.t0, waitCause(g, node), node, -1, own(node), 'measured');
+        if (io) put(p.t0, waitCause(g, node), node, -1, own(node), guess ? 'inferred' : 'measured');
         else if (!dust) put(p.t0, 'queued', node, th, c, 'inferred');
         else if (!q || by < 0) put(p.t0, 'run', node, th, own(node), 'inferred');
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
@@ -98,12 +101,18 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       } else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
       else if (p.kind === 3) put(p.t0, 'queued', node, th, c, 'inferred');
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
-      else put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 ? 'measured' : 'inferred');
+      else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }
     }
   };
   const wait = (a: Us, node: Id, th: Id, lo: Us) => {
+    // A root that this root began in another process, which ended in this wait: the answer was there when that root ended.
+    // The time after that is time in the queue of this thread. This also holds for a socket that many requests share.
+    if (lo < t && kids) for (const k of kids) {
+      const K = rec.roots[k];
+      if (K.t1 > Math.max(a, lo) && K.t1 < t && K.t0 >= a - 1000 && nodes[node].io && (nodes[node].io!.kind === 'net' || nodes[node].io!.kind === 'child')) { onThread(K.t1, node, th, -1, 1); lo = t; break; }
+    }
     const stall = lo < t ? pieces(g, th, Math.max(lo, a), t).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0) : 0;
-    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : 'measured', stall);
+    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : g.ioHow[node] > 1 ? 'inferred' : 'measured', stall);
   };
   /** Adds [a, t] as a wait for hold h, split at each change of who had the resource. The culprit is the holder that lets go next. */
   const held = (a: Us, node: Id, h: Id) => {
@@ -184,7 +193,6 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   }
   joins.reverse();
   // A call that another recorded process answered: the root that this root began, which lies in the wait.
-  const kids = g.kids.get(rootId);
   if (kids) for (const s of segs) {
     if (s.via || (s.cause !== 'net' && s.cause !== 'child' && s.cause !== 'io')) continue;
     let best = -1, most = 0;

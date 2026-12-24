@@ -250,8 +250,13 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         }
         ev(`${label(ex)} was ready ${ms(a - roots[ex].t0)} after its start. Its code ran ${ms(b - a)} later.`, { root: ex, t0: a, t1: b });
         ev(`In between, the loop ran ${label(who)}${fn ? `: ${fn.text} ${ms(fn.us)}` : where(s.by.node) ? `: ${where(s.by.node)}` : ''}.`, { root: who, node: s.by.node, t0: a, t1: b, frame: fn?.frame });
+        // The wait was for I/O with no recorded end. Say how the end is known.
+        const io = CAUSE_TEXT[waitCause(g, s.node)];
+        if (s.est === 1) ev(`The ${io} answer was there ${ms(b - a)} before its callback ran: the process that sent it had ended.`, { node: s.node });
+        if (s.est === 2) ev(`The same ${io} call takes ${ms(g.ioTypical[s.node])} when the loop is free, in ${plural(g.ioCount[s.node], 'call')}. Here its callback came ${ms(b - nodes[s.node].init)} after the call.`, { node: s.node });
+        if (s.est === 3) ev(`One run held the loop for the whole ${io} call. The call took between 0 ms and ${ms(b - nodes[s.node].init)}.`, { node: s.node });
         ev(many);
-        f.how = s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
+        f.how = s.est === 1 ? 'The runs on the thread are timed. The end of the answering process is recorded.' : s.est ? 'The runs on the thread are timed. When the I/O ended is an estimate.' : s.known === 'measured' ? 'The recorder timed each run on the thread.' : 'Samples of the thread show it.';
         f.change = [...[...x.set].map(root => ({ speed: { root }, k: Infinity })), ...(x.nodes.get(-1) ?? []).map(code => ({ speed: { code }, k: Infinity }))];
         f.saving.text = `${ms(top.us)} on this root, if that code leaves the loop.`;
         f.next = `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;

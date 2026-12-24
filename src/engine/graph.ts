@@ -41,6 +41,11 @@ export type Graph = {
   spanOf: Map<Id, Id>;
   /** The roots that each root began: `roots[x].parent`. */
   kids: Map<Id, Id[]>;
+  /** For an I/O node with no recorded end, whose callback came while the thread was busy: when its answer was there. NaN: not known.
+   *  `ioHow` says how it is known. 1: the root in another process that answered it ended then (measured). 2: the same call takes
+   *  `ioTypical` when the thread is free (`ioCount` such calls; inferred). 3: one run held the thread from the start of the wait to
+   *  its end, so the wait may be all queue (inferred). */
+  ioEst: Float64Array; ioHow: Uint8Array; ioTypical: Float64Array; ioCount: Int32Array;
 };
 
 const cache = new WeakMap<Recording, Graph>();
@@ -77,9 +82,9 @@ export function graph(rec: Recording): Graph {
   g = {
     rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
-    resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
+    resHolds: [], resEnd: [], handover: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
-  threadPool(g); handovers(g);
+  ioEnds(g); threadPool(g); handovers(g);
   g.holdNode = new Int32Array(g.holds.length).fill(-1);
   for (let i = 0; i < N; i++) if (nodeHold[i] >= 0) g.holdNode[nodeHold[i]] = i;
   const by: number[][] = g.resources.map(() => []);
@@ -187,8 +192,10 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
       lo = k >= g.trAt[run.thread] ? runs[k].t1 : floor;
     } else { hi = t; lo = floor; }
   } else lo = hi = nd.init; // also an entry: its start is when it came in, if the recorder knows
-  hi = Math.min(Math.max(hi, floor), t);
-  return [Math.min(Math.max(lo, floor), hi), hi];
+  hi = Math.min(Math.max(hi, floor), t); lo = Math.min(Math.max(lo, floor), hi);
+  // The estimate of when the answer was there, inside what is known for sure.
+  if (prev < 0 && g.ioEst.length && g.ioEst[n] === g.ioEst[n]) lo = hi = Math.min(Math.max(g.ioEst[n], lo), hi);
+  return [lo, hi];
 }
 
 /** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL. `id` is the run, or -1. */
@@ -236,6 +243,47 @@ export function runOfRoot(g: Graph, root: Id, t: Us): Id {
     for (let j = Math.max(i - 1, g.trAt[th]); j < Math.min(i + 2, g.trAt[th + 1]); j++) if (runs[j].t0 <= t && t <= runs[j].t1 && nodes[runs[j].node].root === root) return j;
   }
   return -1;
+}
+
+/** An I/O callback that came while its thread was busy says little about the I/O: the answer may have been there long before.
+ *  Find when it was there. See `Graph.ioEst`. */
+function ioEnds(g: Graph) {
+  const { nodes, runs, roots } = g.rec, N = nodes.length, est = new Float64Array(N).fill(NaN);
+  const busy = (th: Id, a: Us, b: Us) => pieces(g, th, a, b).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0);
+  type W = { n: Id; r: Id; lo: Us; hi: Us; stall: Us; site: string; cls: string };
+  const waits: W[] = [], clean = new Map<string, number[]>();
+  for (let n = 0; n < N; n++) {
+    const nd = nodes[n], r = firstRun(g, n);
+    if (nd.kind !== 'io' || !nd.io || r < 0 || g.nodeHold[n] >= 0 || (nd.io.done != null && nd.io.done >= 0)) continue;
+    const [lo, hi] = ready(g, n, r), stall = hi > lo ? busy(runs[r].thread, lo, hi) : 0, cls = `${nd.io.kind}|${nd.type}|${nd.io.detail.replace(/\d+/g, '?')}`, sp = spot(g, stackOf(g, n));
+    const w = { n, r, lo, hi, stall, cls, site: sp ? `${cls}|${sp.key}` : '' };
+    waits.push(w);
+    // A wait with a free thread shows how long the call takes.
+    if (stall <= Math.max(50, 0.05 * (hi - nd.init))) for (const k of [w.site, w.cls]) if (k) (clean.get(k) ?? clean.set(k, []).get(k)!).push(hi - nd.init);
+  }
+  for (const l of clean.values()) l.sort((a, b) => a - b);
+  // A call that a recorded root of another process answered: that root's end.
+  const answered = new Map<Id, Us>();
+  for (const [p, kids] of g.kids) for (const k of kids) {
+    const K = roots[k];
+    if (K.t1 < 0) continue;
+    let best = -1;
+    for (let i = g.rnAt[p]; i < g.rnAt[p + 1]; i++) { const n = g.rn[i], nd = nodes[n], r = firstRun(g, n); if (nd.kind === 'io' && (nd.io?.kind === 'net' || nd.io?.kind === 'child') && r >= 0 && nd.init <= K.t0 && runs[r].t0 >= K.t1 && (best < 0 || nd.init > nodes[best].init)) best = n; }
+    if (best >= 0) answered.set(best, K.t1);
+  }
+  for (const w of waits) {
+    const nd = nodes[w.n], d = w.hi - nd.init;
+    if (w.stall <= Math.max(50, 0.05 * d)) continue;
+    const end = answered.get(w.n), same = clean.get(w.site), like = clean.get(w.cls), l = same && same.length >= 3 ? same : like && like.length >= 3 ? like : undefined;
+    if (end !== undefined) { est[w.n] = end; g.ioHow[w.n] = 1; }
+    else if (l) { g.ioTypical[w.n] = l[l.length >> 1]; g.ioCount[w.n] = l.length; est[w.n] = nd.init + l[l.length >> 1]; g.ioHow[w.n] = 2; }
+    else {
+      // The run that held the thread at the end of the wait. If it began before the wait did, or soon after, all of it may be queue.
+      const i = runAfter(g, runs[w.r].thread, w.hi - 1), x = i < g.trAt[runs[w.r].thread + 1] ? runs[i] : undefined;
+      if (x && x.t0 < w.hi && x.t0 <= nd.init + Math.max(1000, 0.1 * d)) { est[w.n] = Math.max(nd.init, x.t0); g.ioHow[w.n] = 3; }
+    }
+  }
+  g.ioEst = est;
 }
 
 /** Thread-pool jobs have no start time in a stock app. Replay a first-come pool of 4 (the libuv default) to find who queued. */
