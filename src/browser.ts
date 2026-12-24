@@ -21,6 +21,9 @@ function chromePath(show?: boolean) {
   return found;
 }
 
+/** The first element that a person could click. A page often has hidden copies. */
+const seen = (selector: string) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.checkVisibility({visibilityProperty:true})&&e.getBoundingClientRect().width>0)`;
+
 export async function visit(v: Visit): Promise<void> {
   mkdirSync(v.out, { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'perf-lab-chrome-')), size = (v.size ?? '1480x900').split('x').map(Number), env = { ...process.env }; delete env.NODE_OPTIONS;
@@ -35,7 +38,7 @@ export async function visit(v: Visit): Promise<void> {
     const { targetInfos } = await send('Target.getTargets'), { sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find((t: any) => t.type === 'page').targetId, flatten: true });
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
-    const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!document.querySelector(${JSON.stringify(selector)})`);) { if (Date.now() > end) throw new Error(`nothing matched ${selector} in 30 s`); await sleep(30); } };
+    const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
 
     const net = new Map<string, Net>(), order: Net[] = []; let busy = 0, quiet = Date.now();
     on.set('Network.requestWillBeSent', p => { const x = { url: p.request.url }; net.set(p.requestId, x); order.push(x); busy++; quiet = Date.now(); });
@@ -60,7 +63,7 @@ export async function visit(v: Visit): Promise<void> {
     if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfLab.take()'); } catch { break; } } }
     for (const c of v.click) {
       await until(c);
-      const [x, y] = await js(`(()=>{const e=document.querySelector(${JSON.stringify(c)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
+      const [x, y] = await js(`(()=>{const e=${seen(c)};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
       const at = { x, y, button: 'left', clickCount: 1 };
       await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved', button: 'none' }); await sleep(60);
       void cdp('Input.dispatchMouseEvent', { ...at, type: 'mousePressed' }); await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseReleased' });

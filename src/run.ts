@@ -40,7 +40,7 @@ export async function record(cmd: string[], o: Options): Promise<number> {
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
-  let over = false;
+  let over = false, failed = false;
   const done = new Promise<number>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (s ? 0 : 1)); }); });
   const stop = () => { if (!over) try { process.kill(alone ? -p.pid! : p.pid!, 'SIGTERM'); } catch {} };
   const ignore = () => { if (alone) stop(); }; // Ctrl-C reaches the program itself. We stay to read what it wrote.
@@ -50,13 +50,14 @@ export async function record(cmd: string[], o: Options): Promise<number> {
       const end = Date.now() + 60_000;
       if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
       if (over) throw new Error('the program ended before the requests could start');
-      const go = o.drive, code = typeof go === 'function' ? (await go(), 0) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
+      // A drive that fails still leaves a recording worth reading, so the server stops as usual.
+      const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perf-lab: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const later = (s: number, signal: NodeJS.Signals, text: string) => setTimeout(() => { console.error(text); try { process.kill(-p.pid!, signal); } catch {} }, s * 1000);
     const timers = alone ? [later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.'), later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.')] : [];
     const code = await done; timers.forEach(clearTimeout);
-    return code;
+    return failed ? 1 : code;
   } finally { process.off('SIGINT', ignore); paced(); }
 }

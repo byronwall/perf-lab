@@ -14,7 +14,7 @@ import { isMainThread, threadId } from 'node:worker_threads';
 const OUT = process.env.PERF_LAB_OUT;
 const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
 const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
-const MOST = 12e6, MOST_STACKS = 150_000, W = 5;
+const MOST = 12e6, MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -51,7 +51,7 @@ function init(id, type, trigger, resource) {
   if (n === PROMISE) promises.add(id);
   put(INIT, id, n, trigger, now());
   // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
-  const s = quiet.has(n) || (n === PROMISE && (LIGHT || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
+  const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
   put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
 const hook = createHook({
@@ -147,8 +147,9 @@ function profile() { session = new Session(); session.connect(); post('Profiler.
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 
-function finish() {
-  if (writing || !on) return; writing = true;
+let stopped = false; // by a signal: a server, or a command that somebody gave up on
+function finish(signal) {
+  if (writing || !on) return; writing = true; stopped ||= typeof signal === 'string';
   const end = now(), last = executionAsyncId();
   attempt('The recording', () => {
     hook.disable();
@@ -167,6 +168,36 @@ function kindOf(type) {
   if (type === 'Immediate') return ['immediate'];
   const io = NET.test(type) ? 'net' : FS.test(type) ? 'fs' : /ADDRINFO|QUERY.*WRAP|CARES/.test(type) ? 'dns' : /^PROCESSWRAP|^PIPE/.test(type) ? 'child' : POOL.test(type) ? 'threadpool' : null;
   return io ? ['io', io] : /WRAP$|REQ$|^WORKER|^MESSAGEPORT|^FSEVENT|^DIRHANDLE/.test(type) ? ['io', 'other'] : ['tick'];
+}
+
+/** Joins the microtasks of one burst. A microtask runs because something in its own burst let it go, and all of that goes back to the
+ *  callback that began the burst. So a stretch of one root with no gap has one cause, and one run says as much about waits as a
+ *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between; the samples still name the functions. */
+const SMALL = +(process.env.PERF_LAB_SMALL ?? 150_000);
+function compact(nodes, runs, roots, spans) {
+  const into = new Int32Array(nodes.length).fill(-1), times = new Uint32Array(nodes.length), keep = new Uint8Array(nodes.length);
+  for (const r of runs) times[r.node]++;
+  const out = []; let last;
+  for (const r of runs.sort((a, b) => a.t0 - b.t0)) {
+    const n = nodes[r.node], p = nodes[n.trigger], near = last && r.t0 - last.t1 <= 20;
+    if (near && times[r.node] === 1 && (n.kind === 'reaction' || n.kind === 'tick') && n.hold === undefined && nodes[last.node].root === n.root && (n.init >= last.t0 || n.init - nodes[last.node].init <= 50) && (p ? p.settled >= last.t0 && nodes[p.settler]?.root === n.root : n.init >= last.t0 && nodes[n.creator]?.root === n.root)) { into[r.node] = last.node; last.t1 = Math.max(last.t1, r.t1); }
+    else out.push(last = r);
+  }
+  const to = n => n < 0 ? -1 : into[n] < 0 ? n : into[n]; // a run is joined to one that stays, so one step is enough
+  runs.length = 0; for (const r of out) { runs.push(r); keep[r.node] = 1; }
+  nodes.forEach((n, i) => { n.creator = to(n.creator); n.settler = to(n.settler); if (into[i] < 0 && ['io', 'timer', 'entry'].includes(n.kind) && !/^FILEHANDLE/.test(n.type)) keep[i] = 1; });
+  const todo = [], need = n => { todo.push(n); while (todo.length) { const i = todo.pop(); if (i >= 0 && !keep[i]) { keep[i] = 1; todo.push(nodes[i].creator, nodes[i].trigger, nodes[i].settler); } } };
+  nodes.forEach((n, i) => { if (keep[i]) for (const k of [n.creator, n.trigger, n.settler]) need(k); });
+  for (const r of roots) if (r) { r.first = to(r.first); r.last = to(r.last); need(r.first); need(r.last); }
+  for (const s of spans) if (s) { s.node = to(s.node); need(s.node); }
+  const at = new Int32Array(nodes.length).fill(-1); let n = 0;
+  for (let i = 0; i < nodes.length; i++) if (keep[i]) { at[i] = n; // a joined step can still be the promise that another one waits for
+    nodes[n++] = nodes[i]; }
+  nodes.length = n; const id = i => i < 0 ? -1 : at[i];
+  for (const x of nodes) { x.creator = id(x.creator); x.trigger = id(x.trigger); x.settler = id(x.settler); }
+  for (const r of runs) r.node = id(r.node);
+  for (const r of roots) if (r) { r.first = id(r.first); r.last = id(r.last); }
+  for (const s of spans) if (s) s.node = id(s.node);
 }
 
 function build(end, last) {
@@ -239,13 +270,15 @@ function build(end, last) {
     }
   }
   if (count >= MOST) gaps.push(`The log was full after ${MOST / 1e6} million events. The end of the recording is missing.`);
-  if (errors.length >= MOST_STACKS) gaps.push(`Only the first ${MOST_STACKS.toLocaleString('en')} steps have a source line.`);
+  if (errors.length >= MOST_AWAITS) gaps.push(`The program made very many async steps. After the first ${MOST_AWAITS.toLocaleString('en')}, an await has no source line.`);
   const lastNode = top()?.node ?? runs.at(-1)?.node ?? boot; close(end);
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
     for (const s of S) s.root = 0; for (const h of H) h.root = 0;
-    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
+    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
   }
+
+  if (nodes.length > SMALL) compact(nodes, runs, R, S);
 
   attempt('CPU samples', () => {
     perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
@@ -266,14 +299,14 @@ if (OUT) {
   attempt('Library names', hooks);
   hook.enable(); on = true;
   process.nextTick(() => {}); // its `before` marks the end of the program's first synchronous part
-  process.on('exit', finish);
+  process.on('exit', () => finish());
   // The runner sends SIGUSR2 to a program that catches SIGTERM and does not end.
   if (ATTACH) gaps.push('The recorder joined a program that already ran. Work that began before that has no known cause.');
   else {
-  if (isMainThread) process.on('SIGUSR2', () => { finish(); process.kill(process.pid, 'SIGKILL'); });
-  if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { if (process.listenerCount(s) > 1) return; finish(); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
+  if (isMainThread) process.on('SIGUSR2', () => { finish('SIGUSR2'); process.kill(process.pid, 'SIGKILL'); });
+  if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { stopped = true; if (process.listenerCount(s) > 1) return; finish(s); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
   }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
   globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
-    note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++, stop: finish };
+    note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++, stop: () => finish() };
 }
