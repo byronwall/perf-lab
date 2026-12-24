@@ -22,7 +22,9 @@ onmessage = async (e: MessageEvent<Uint8Array<ArrayBuffer> | Ask>) => {
   const a = await ready!, q = e.data, r = a.replay(q.changes), n = a.rec.roots.length, whys = [''];
   const out: Answer = { id: q.id, invalid: r.invalid, now: new Float64Array(n), low: new Float64Array(n), verdict: new Uint8Array(n), why: new Uint8Array(n), whys, limits: {} };
   for (let i = 0; i < n; i++) {
-    const o = r.of(i);
+    let o = r.of(i);
+    // The replay lost this request: even with no change it does not give back its time, and now nothing is left of it. That is no saving.
+    if (o.verdict === 'bound' && o.now < o.was * 0.02 && o.why.startsWith('The unchanged replay')) o = { ...o, now: o.was, low: o.was, verdict: 'invalid', why: 'The replay loses this request: also with no change it does not give back its time.' };
     let w = whys.indexOf(o.why); if (w < 0) w = whys.push(o.why) - 1;
     out.now[i] = o.now; out.low[i] = o.low; out.verdict[i] = VERDICTS.indexOf(o.verdict); out.why[i] = w;
   }
