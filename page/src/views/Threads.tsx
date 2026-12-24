@@ -4,6 +4,7 @@ import { colorOf, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
 import { Canvas, hideTip, Head, openRoot, RootRow, Some, ticks, tip } from '../ui.tsx';
 import { Flame, FlameFrames, FlameKey, weigh } from '../flame.tsx';
+import { bareName, runs, whoRan } from '../events.ts';
 import { useWidth } from './Code.tsx';
 import { lane, type Bar } from '../request.ts';
 import type { Id } from '../../../src/recording.ts';
@@ -64,19 +65,24 @@ export default function Threads() {
   let from = -1;
   const move = (e: PointerEvent) => {
     const [px, py] = pos(e); if (from >= 0) { if (drag() || Math.abs(px - from) > 4) { hideTip(); setDrag([Math.min(T(from), T(px)), Math.max(T(from), T(px))]); } return; }
-    const h = hit(px, py); if (!h) return hideTip();
+    const h = hit(px, py); if (h?.b) { const x0 = Math.max(L, x(h.b.t0)), next = { x: x0, y: TOP + h.k * (LANE + QUEUE + GAP), w: Math.max(3, Math.min(w - R, x(h.b.t1)) - x0) }; if (over()?.x !== next.x || over()?.y !== next.y) setOver(next); } else if (over()) setOver(undefined);
+    el.style.cursor = h?.b && h.b.root >= 0 ? 'pointer' : 'crosshair';
+    if (!h) return hideTip();
     if (h.b) { const b = h.b; tip(e, () => <><b>{b.root < 0 ? `Code of no ${noun(1)}` : `${data.rec.roots[b.root].name} #${b.root}`} <span class="right">{ms(b.us)}</span></b><div class="sub">at {ms(b.t0)}{b.root >= 0 ? `. The whole ${noun(1)} took ${ms(elapsed(b.root))}. Double-click opens it.` : ''}</div></>, 300); }
     else if (h.low) { const q = loopQueue(list[h.k]), t = T(px); let lo = 0, hi = q.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (q.t[m] <= t) lo = m + 1; else hi = m; } tip(e, () => <><b>{many(lo ? q.n[lo - 1] : 0, noun(1))} waited</b><div class="sub">at {ms(t)}: ready, but the thread ran something else.</div></>, 240); } else hideTip();
   };
+  /** The outline of the bar under the pointer. */
+  const [over, setOver] = createSignal<{ x: number; y: number; w: number }>();
   const up = () => { const d = drag(); from = -1; setDrag(undefined); if (d) go({ q: range(d[0], d[1]), s: undefined }); };
   const wheel = (e: WheelEvent) => { const side = Math.abs(e.deltaX) > Math.abs(e.deltaY); if (!side && !e.ctrlKey && !e.metaKey) return; e.preventDefault(); hideTip(); const [t0, t1] = win(), s = t1 - t0; let p: number, q: number; if (side) { const d = e.deltaX / (w - L - R) * s; p = t0 + d; q = t1 + d; } else { const c = T(pos(e)[0]), k = Math.exp(e.deltaY * 0.004); p = c - (c - t0) * k; q = c + (t1 - c) * k; } const len = Math.min(end, Math.max(200, q - p)); p = Math.max(0, Math.min(end - len, p)); go({ z: range(p, p + len) }, 'replace'); };
   const flameWin = () => chosen() ?? win(), ws = createMemo(() => weigh(flameWin()));
+  const long = createMemo(() => { const [t0, t1] = flameWin(); return runs().filter(e => e.t1 > t0 && e.t0 < t1); });
   const legend = createMemo(() => [...hues()]);
   return <div class="threads" ref={W.ref}>
-    <div class="reqkey top"><For each={legend()}>{(k, i) => <span><i class="dot" style={{ background: P().kinds[i()] }} />{k}</span>}</For><Show when={S.kinds().some(k => !hues().includes(k.name))}><span><i class="dot" style={{ background: P().other }} />Other kinds</span></Show><span><i class="dot" style={{ background: P().busy }} />No {noun(1)}</span><span><i class="dot" style={{ background: colorOf('gc') }} />Garbage collection</span><span><i class="dot" style={{ background: P().blocked }} />Ready, but could not run</span>
-      <span class="grow" /><button class="btn" disabled={!chosen()} onClick={() => go({ z: at('q'), q: undefined })}>Zoom to selection</button><button class="btn" disabled={!at('z') && !at('q')} onClick={() => go({ z: undefined, q: undefined })}>Fit</button></div>
-    <Canvas h={H} draw={draw} label="What each thread ran" class="lanes" ref={c => { el = c; c.addEventListener('wheel', wheel, { passive: false }); }} onPointerDown={e => { if (e.button || pos(e)[0] < L) return; from = pos(e)[0]; el.setPointerCapture(e.pointerId); }} onPointerMove={move} onPointerUp={up} onPointerLeave={hideTip} onDblClick={e => { const h = hit(...pos(e) as [number, number]); if (h?.b && h.b.root >= 0) openRoot(h.b.root); }} />
-    <div class="pad"><Head t="What ran" sub={`${ms(flameWin()[0])} to ${ms(flameWin()[1])}${chosen() ? ', the selection' : ', all that is shown'}. Drag on the lanes to choose a range; Ctrl or ⌘ and wheel zooms.`}><span class="grow" /><FlameFrames /></Head><Flame ws={ws()} mode="all" width={Math.max(300, W.w() - 24)} /><FlameKey /></div>
+    <div class="reqkey top"><div class="keys"><For each={legend()}>{(k, i) => <span><i class="dot" style={{ background: P().kinds[i()] }} />{k}</span>}</For><Show when={S.kinds().some(k => !hues().includes(k.name))}><span><i class="dot" style={{ background: P().other }} />Other kinds</span></Show><span><i class="dot" style={{ background: P().busy }} />No {noun(1)}</span><span><i class="dot" style={{ background: colorOf('gc') }} />Garbage collection</span><span><i class="dot" style={{ background: P().blocked }} />Ready, but could not run</span></div><button class="btn" disabled={!chosen()} onClick={() => go({ z: at('q'), q: undefined })}>Zoom to selection</button><button class="btn" disabled={!at('z') && !at('q')} onClick={() => go({ z: undefined, q: undefined })}>Fit</button></div>
+    <div class="lanebox"><Canvas h={H} draw={draw} label="What each thread ran" class="lanes" ref={c => { el = c; c.addEventListener('wheel', wheel, { passive: false }); }} onPointerDown={e => { if (e.button || pos(e)[0] < L) return; from = pos(e)[0]; el.setPointerCapture(e.pointerId); }} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { hideTip(); setOver(undefined); }} onDblClick={e => { const h = hit(...pos(e) as [number, number]); if (h?.b && h.b.root >= 0) openRoot(h.b.root); }} /><Show when={!drag() && over()}>{o => <i class="outline" style={{ left: `${o().x - 1}px`, top: `${o().y}px`, width: `${o().w + 2}px`, height: `${LANE}px` }} />}</Show></div>
+    <div class="pad"><Head t="What ran" sub={`${ms(flameWin()[0])} to ${ms(flameWin()[1])}${chosen() ? ', the selection' : ', all that is shown'}. Drag on the lanes to choose a range; Ctrl or ⌘ and wheel zooms.`}><span class="grow" /><FlameFrames /></Head><Flame ws={ws()} mode="all" width={Math.max(300, W.w() - 24)} /><FlameKey />
+      <Show when={long().length}><div class="longest"><Head t="The runs that made the longest queues here" n={long().length} sub="the time that others waited, added up" /><Some of={long()} most={6} word="runs">{e => <button class="row lrun" onClick={() => go({ v: 'who', s: `b:${e.i}`, p: undefined })}><span class="cut"><span class="mono">{bareName(e)}</span> <span class="sub">{whoRan(e)}</span></span><span class="num r sub">at {ms(e.t0)}</span><span class="num r">{ms(e.t1 - e.t0)}</span><span class="gainbar"><i style={{ width: `${e.waited / long()[0].waited * 100}%`, background: colorOf('queued') }} /></span><span class="num r strong">{ms(e.waited)}</span></button>}</Some></div></Show></div>
   </div>;
 }
 
@@ -85,8 +91,10 @@ export function RangeInfo() {
   const win = createMemo(() => pair('q') ?? pair('z') ?? S.scope().range ?? [0, data.rec.meta.end] as [number, number]);
   const facts = createMemo(() => usedThreads().map(th => { const [t0, t1] = win(), by = new Map<string, number>(); let us = 0; for (const b of lane(th, t0, t1, 0)) { us += b.us; const k = b.root < 0 ? `Code of no ${noun(1)}` : data.rec.roots[b.root].name; by.set(k, (by.get(k) ?? 0) + b.us); } const q = loopQueue(th); let wait = 0, top = 0; for (let i = 0; i < q.t.length; i++) { const x = Math.max(t0, q.t[i]), y = Math.min(t1, q.t[i + 1] ?? q.t[i]); if (y > x) { wait += (y - x) * q.n[i]; top = Math.max(top, q.n[i]); } } return { th, us, share: us / (t1 - t0 || 1), by: [...by].sort((x, y) => y[1] - x[1]), wait, top }; }));
   const inside = createMemo(() => slowest(S.scope().ids.filter(i => { const r = data.rec.roots[i]; return r.t0 <= win()[1] && (r.t1 < 0 ? data.rec.meta.end : r.t1) >= win()[0]; }))), worst = () => facts().reduce((x, y) => y.wait > x.wait ? y : x, facts()[0]);
+  /** Only those that waited for that thread, in that time. */
+  const waited = createMemo(() => { const [t0, t1] = win(), th = worst()?.th; let n = 0; for (const L of a.ledgers()) if (L.t1 > t0 && L.t0 < t1 && L.segs.some(s => s.thread === th && (s.cause === 'queued' || s.cause === 'self') && s.t1 > t0 && s.t0 < t1)) n++; return n; });
   return <><div class="kick">{pair('q') ? 'Selected range' : 'On screen'}, {ms(win()[0])} to {ms(win()[1])}</div>
-    <h3><Show when={worst()?.wait} fallback={`No ${noun(1)} had to wait for a thread.`}>{many(inside().length, noun(1))} waited {ms(worst()!.wait)} in all for thread {threadName(worst()!.th)}.</Show></h3>
+    <h3><Show when={worst()?.wait} fallback={`No ${noun(1)} had to wait for a thread.`}>{many(waited(), noun(1))} waited {ms(worst()!.wait)} in all for thread {threadName(worst()!.th)}.</Show></h3>
     <For each={facts()}>{f => <><Head t={`Thread ${threadName(f.th)}`} sub={`${pct(f.share)} busy, up to ${count(f.top)} waiting`} /><Some of={f.by} most={5}>{([k, us]) => <div class="line"><i class="dot" style={{ background: hues().includes(k) ? P().kinds[hues().indexOf(k)] : k.startsWith('Code of') ? P().busy : P().other }} /><span class="cut">{k}</span><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></>}</For>
     <Head t={`Slowest ${noun()} here`} n={inside().length} /><Some of={inside()} most={8}>{i => <RootRow i={i} max={elapsed(inside()[0])} more={{ f: undefined, q: undefined }} />}</Some></>;
 }

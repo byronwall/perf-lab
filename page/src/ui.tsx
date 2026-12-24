@@ -92,7 +92,7 @@ export function RootLink(p: { i: Id; short?: boolean; more?: Parameters<typeof g
 /** A row of the list "requests": name, a bar on a shared scale, the time. */
 export function RootRow(p: { i: Id; max: number; value?: number; label?: string; more?: Parameters<typeof go>[0] }) {
   return <button class="row rootrow" {...card(() => <RootCard i={p.i} />)} onClick={() => openRoot(p.i, p.more)}>
-    <span class="name">{p.label ?? data.rec.roots[p.i].name} <span class="sub num">#{p.i}</span></span>
+    <span class="name"><span class="cut">{p.label ?? data.rec.roots[p.i].name}</span><span class="sub num">#{p.i}</span></span>
     <CauseBar totals={a.ledger(p.i).totals} of={p.max} h={10} /><span class="num">{ms(p.value ?? elapsed(p.i))}</span>
   </button>;
 }
