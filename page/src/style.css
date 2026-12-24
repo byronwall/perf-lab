@@ -41,7 +41,7 @@ svg { display: block; } canvas { display: block; width: 100%; }
 .app { height: 100%; display: grid; grid-template-rows: 40px auto 36px minmax(0, 1fr); min-width: 1080px; }
 .top { display: flex; align-items: center; gap: 10px; padding: 0 12px; white-space: nowrap; overflow: hidden; } .title { font-size: 15px; } .top > .mono { max-width: 36ch; }
 .over { border-block: 1px solid var(--line); background: var(--page); } .overkey { display: flex; align-items: center; gap: 16px; height: 26px; padding: 4px 14px 0 12px; font-size: 12px; white-space: nowrap; overflow: hidden; }
-.key { color: var(--muted); } .key b { color: var(--ink); display: inline-block; } .key.zero { opacity: .45; } .overplot { cursor: crosshair; touch-action: none; }
+.key { color: var(--muted); } .key b { color: var(--ink); display: inline-block; } .key.zero { opacity: .45; } .stack { position: relative; } .stack > .overplot { position: absolute; inset: 0; } .overplot { cursor: crosshair; touch-action: none; }
 .tabs { display: flex; gap: 2px; padding: 0 8px; border-bottom: 1px solid var(--line); }
 .body { display: grid; grid-template-columns: minmax(0, 1fr) 392px; min-height: 0; } .main { min-width: 0; overflow: auto; scrollbar-gutter: stable; }
 .rail { border-left: 1px solid var(--line); background: var(--page); overflow-y: auto; overflow-x: hidden; scrollbar-gutter: stable; padding: 12px 6px 32px 16px; }

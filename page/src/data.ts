@@ -1,6 +1,6 @@
 /** The recording, its analysis and what is in scope. Everything here comes from the engine; this file only filters and adds up. */
 import { createMemo, createRoot, createSignal } from 'solid-js';
-import { analyze, cohort, findings as findAll, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type CohortItem, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
+import { analyze, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Frame, Id } from '../../src/recording.ts';
 import type { PageData } from './shape.ts';
 import type { Answer, Ask } from './worker.ts';
@@ -16,17 +16,24 @@ let worker: Worker | undefined;
 export function start(d: PageData, bytes: Uint8Array<ArrayBuffer>) {
   data = d; for (const f of d.findings) { f.title = tidy(f.title); f.how = tidy(f.how); f.limits = tidy(f.limits); f.next = tidy(f.next); f.saving.text = tidy(f.saving.text); for (const e of f.evidence) e.text = tidy(e.text); }
   a = analyze(d.rec);
-  main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(topGroup(L.totals)));
+  main = Uint8Array.from(a.ledgers(), L => GROUPS.indexOf(mainGroup(L.totals)));
   S = makeScope();
+  // After the first picture: the worker reads the recording too, and would slow it down.
+  requestAnimationFrame(() => setTimeout(() => startWorker(bytes)));
+}
+function startWorker(bytes: Uint8Array<ArrayBuffer>) {
   try {
     worker = new ReplayWorker();
     worker.onmessage = (e: MessageEvent<Answer>) => { const w = waiting; waiting = undefined; w?.done(e.data); next(); };
     worker.onerror = e => { console.error(e.message); worker = undefined; setStuck(true); };
-    worker.postMessage(bytes);
+    worker.postMessage(bytes, [bytes.buffer]); next();
   } catch (e) { console.error(e); setStuck(true); }
 }
 /** True when the browser does not let the page start a worker: replays then stay empty, and the page says so. */
 export const [stuck, setStuck] = createSignal(false);
+
+/** Made at first use and kept. */
+export function once<T>(f: () => T) { let v: T | undefined; return () => v ??= f(); }
 
 /* ---------- words ---------- */
 const NOUN = { http: 'request', command: 'command', interaction: 'interaction', job: 'job' } as const;
@@ -49,6 +56,16 @@ export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) &&
 /** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
 export const fileOf = (f: Frame) => f.file.split('/').pop() ?? '';
+/** What to call a function. One with no name is called by what it is given to. */
+export const fnName = (f: Id): string => data.names[f] ?? data.rec.frames[f]?.name ?? '';
+export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return !x ? '' : x.file && x.line > 0 ? `${fnName(f)} (${fileOf(x)}:${x.line})` : fnName(f); };
+let places: Map<string, string> | undefined;
+/** The engine's words with each "(anonymous) (file:line)" named. */
+export function named(t: string): string {
+  if (!t.includes('(anonymous)')) return t;
+  if (!places) { places = new Map(); for (const i in data.names) { const x = data.rec.frames[i]; places.set(`${fileOf(x)}:${x.line}`, data.names[i]); } }
+  return t.replace(/\(anonymous\)((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, (all, to: string, at: string) => places!.has(at) ? `${places!.get(at)}${to} (${at})` : all);
+}
 export const linesAt = (f: Frame, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
   if (!s) return undefined;
@@ -64,13 +81,18 @@ export function topGroup(t: Totals): Group {
   for (const c in t) g[GROUP_OF[c as Cause]] += t[c as Cause]!;
   return GROUPS.reduce((x, y) => g[y] > g[x] ? y : x);
 }
+/** The color of a request: a queue or a holder first when it took over a quarter of the time. Else the largest group. */
+export function mainGroup(t: Totals): Group {
+  let blocked = 0, held = 0, all = 0; for (const c in t) { const us = t[c as Cause]!, g = GROUP_OF[c as Cause]; all += us; if (g === 'blocked') blocked += us; else if (g === 'held') held += us; }
+  return Math.max(blocked, held) > all * 0.25 ? blocked >= held ? 'blocked' : 'held' : topGroup(t);
+}
 /** Causes in the fixed order of the groups, largest first in a group. */
 export const ordered = (t: Totals): Cause[] => CAUSES.filter(c => t[c]).sort((x, y) => GROUPS.indexOf(GROUP_OF[x]) - GROUPS.indexOf(GROUP_OF[y]) || t[y]! - t[x]!);
 export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[c as Cause] = (into[c as Cause] ?? 0) + t[c as Cause]!; return into; };
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
-export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : t; };
+export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : named(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
-export const tidy = (t: string) => t.replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
+export const tidy = (t: string) => named(t).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d)/g, noun(1));
 /** The root that a segment blames, or -1. */
 export const blamed = (s: Seg): Id => s.via ? s.via.root : s.cause === 'queued' || s.cause === 'self' || s.by.resource >= 0 ? s.by.root : -1;
 
@@ -97,11 +119,8 @@ export function kindsOf(ids: Id[]): Kind[] {
 }
 
 export type Row = { f: Finding; /** Affected roots in scope. */ ids: Id[]; /** Time in the ledgers of those roots. */ cost: number; per: Map<Id, number> };
-/** What each finding costs. The engine keeps only the saving once it has a replay, so ask it again without one. */
-const costs = (ids: Id[]): Map<string, { us: number; roots: Id[] }> => {
-  const list = findAll(a.graph, ids.map(i => a.ledger(i)), () => { throw new Error('no replay here'); }, { replays: 0 });
-  return new Map(list.map(f => [f.key, { us: f.saving.us * (f.kind === 'own-code' || f.kind === 'slow-wait' ? 2 : 1), roots: f.roots }]));
-};
+/** What a finding costs the requests in scope. */
+const costOf = (f: Finding & { cost?: { root: Id; us: number }[] }, has: Uint8Array) => { if (!f.cost) return f.saving.us * f.roots.reduce((n, i) => n + has[i], 0) / (f.roots.length || 1); let s = 0; for (const c of f.cost) if (has[c.root]) s += c.us; return s; };
 
 const makeScope = () => createRoot(() => {
   const kind = createMemo(() => at('k')), range = createMemo(() => pair('t'), undefined, { equals: (x, y) => String(x) === String(y) });
@@ -109,11 +128,10 @@ const makeScope = () => createRoot(() => {
   const inRange = createMemo(() => pick(range()));
   /** Kinds in the time range. The kind filter does not remove rows from its own table. */
   const kinds = createMemo(() => kindsOf(inRange().ids));
-  const cost = createMemo(() => costs(scope().ids));
   const rows = createMemo(() => data.findings.flatMap((f): { f: Finding; ids: Id[]; cost: number }[] => {
     if (!f.roots.length) return scope().all ? [{ f, ids: [], cost: 0 }] : [];
     const ids = f.roots.filter(i => scope().has[i]);
-    return ids.length ? [{ f, ids, cost: cost().get(f.key)?.us ?? 0 }] : [];
+    return ids.length ? [{ f, ids, cost: costOf(f, scope().has) }] : [];
   }).sort((x, y) => scope().all ? 0 : y.cost - x.cost)); // all: the engine's order, by saving
   const finding = createMemo(() => { const id = at('f'); return id === undefined ? undefined : data.findings.find(f => f.id === id); });
   const root = createMemo(() => { const r = num('r'); if (r !== undefined && data.rec.roots[r]) return r; const f = finding(); return f && f.exemplar >= 0 ? f.exemplar : slowest(scope().ids)[0] ?? slowest(data.rec.roots.map((_, i) => i))[0] ?? -1; });
@@ -131,15 +149,8 @@ export let S: ReturnType<typeof makeScope>;
 /** Slowest first. The command of a server lasts as long as the recording, so commands come after requests. */
 export const slowest = (ids: Id[]) => { const { roots } = data.rec, last = (i: Id) => +(roots[i].kind === 'command' && noun(1) !== 'command'); return [...ids].sort((x, y) => last(x) - last(y) || elapsed(y) - elapsed(x)); };
 
-/** The engine's comparison, for the roots in scope. A call that another recorded process answered is named by that request. */
-export function cohortOf(name: string, ids: Id[]): Cohort {
-  return cohort(name, ids.flatMap((i): CohortItem[] => {
-    const r = data.rec.roots[i]; if (r.name !== name || r.t1 < 0 || r.failed) return [];
-    const L = a.ledger(i), parts: Record<string, Record<string, number>> = {};
-    for (const s of L.segs) { const p = parts[s.cause] ??= {}, k = s.inside !== undefined ? data.rec.roots[s.inside].name : culprit(s); p[k] = (p[k] ?? 0) + s.t1 - s.t0; }
-    return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals as Record<string, number>, parts, attrs: r.attrs }];
-  }));
-}
+/** The engine's comparison, for the roots in scope. */
+export const cohortOf = (name: string, ids: Id[]): Cohort => a.cohort(name, ids);
 
 /* ---------- replays, one at a time in the worker ---------- */
 type Job = { ask: Ask; done: (x: Answer) => void; rank: number };

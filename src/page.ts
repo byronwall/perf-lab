@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { analyze, site, type Analysis } from './engine/index.ts';
 import { load } from './load.ts';
 import type { PageData, Source } from '../page/src/shape.ts';
+import { LISTS, pack } from '../page/src/pack.ts';
 
 const TEMPLATE = resolve(import.meta.dirname, '../page/dist/index.html'), AROUND = 6, CAP = 400_000;
 
@@ -34,13 +35,40 @@ function sources(a: Analysis): Record<string, Source[]> {
   return out;
 }
 
+/** What to call a function with no name: what it is given to, or the name it is kept under. A frame is on a line inside the function or
+ *  on the line where it starts, so this looks up from there to the line that opens it. With neither: the text of the line. */
+function nameless(text: string[], line: number): string {
+  const inset = (t: string) => t.length - t.trimStart().length, opens = /(?:=>|\bfunction\b[^{]*\)|\blambda\b[^:]*:)/;
+  let deep = Infinity;
+  for (let n = line - 1; n >= Math.max(0, line - 400); n--) {
+    const t = text[n] ?? ''; if (!t.trim() || (n < line - 1 && inset(t) >= deep)) continue;
+    deep = Math.min(deep, inset(t));
+    if (!opens.test(t) || (n < line - 1 && !/[{(\[,]\s*(?:\/\/.*)?$/.test(t))) continue;
+    const head = t.slice(0, t.search(/(?:async\s*)?(?:function\b|lambda\b|\([^()]*\)(?:\s*:\s*[\w<>[\] |]+)?\s*=>|[\w$]+\s*=>)(?!.*(?:=>|\bfunction\b|\blambda\b))/)).trimEnd();
+    const given = /([\w$.]+)(?:<[^<>]*>)?\((['"`][^'"`]{1,30}['"`])?[^()]*$/.exec(head), kept = /([\w$.]+)\s*(?::[^=]+)?[=:]\s*$/.exec(head);
+    if (kept) return kept[1]; if (given) return `callback of ${given[1]}${given[2] ? `(${given[2]})` : ''}`;
+    break;
+  }
+  const own = (text[line - 1] ?? '').trim(); return own.length > 44 ? `${own.slice(0, 43)}…` : own;
+}
+function names({ rec }: Analysis): Record<number, string> {
+  const files = new Map<string, string[]>(), out: Record<number, string> = {};
+  rec.frames.forEach((f, i) => {
+    if (f.kind !== 'own' || !/^\(?anonymous\)?$|^$|^<.*>$/.test(f.name) || !isAbsolute(f.file) || f.line < 1) return;
+    let t = files.get(f.file); if (!t) { t = []; try { if (statSync(f.file).mtimeMs <= Date.parse(rec.meta.date) + 1000) t = readFileSync(f.file, 'utf8').split('\n'); } catch {} files.set(f.file, t); }
+    const name = nameless(t, f.line); if (name) out[i] = name;
+  });
+  return out;
+}
+
 /** Files of the user's code that changed after the recording began: their lines are not the lines that ran. */
 const changed = ({ rec }: Analysis) => [...new Set(rec.frames.filter(f => f.kind === 'own' && isAbsolute(f.file)).map(f => f.file))].filter(f => { try { return statSync(f).mtimeMs > Date.parse(rec.meta.date) + 1000; } catch { return false; } });
 
 /** Writes `page.html` into the folder of a recording and returns its path. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir))): string {
   if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
-  const data: PageData = { rec: a.rec, findings: a.findings(), sources: sources(a), dir: resolve(dir), changed: changed(a) };
+  const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
+  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a) } satisfies Record<keyof PageData, unknown>;
   // JSON has no Infinity. A change with k = Infinity removes the thing.
   const json = JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v), out = join(dir, 'page.html');
   writeFileSync(out, readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => gzipSync(json).toString('base64')));

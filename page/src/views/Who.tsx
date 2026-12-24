@@ -1,10 +1,10 @@
 import { createMemo, createRoot, For, Show } from 'solid-js';
-import { a, count, threadName, data, many, ms, noun, quantile, S, sum } from '../data.ts';
+import { a, count, threadName, data, many, ms, noun, once, quantile, S, sum } from '../data.ts';
 import { CAUSE_TEXT, type BlameRow, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, inkOn, mix, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Canvas, Dot, Head, hideTip, Place, RootLink, Some, tip } from '../ui.tsx';
-import { drawSteps, loopQueue, once, queue, usedThreads, type Steps } from './Threads.tsx';
+import { drawSteps, loopQueue, queue, usedThreads, type Steps } from './Threads.tsx';
 import type { Id } from '../../../src/recording.ts';
 import { placeOf } from '../data.ts';
 import { Code as Lines } from '../ui.tsx';

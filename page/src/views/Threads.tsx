@@ -1,5 +1,5 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { a, count, data, many, ms, noun, pct, S, slowest, elapsed, threadName } from '../data.ts';
+import { a, count, data, many, ms, noun, once, pct, S, slowest, elapsed, threadName } from '../data.ts';
 import { colorOf, inkOn, P } from '../look.ts';
 import { at, go, pair, range } from '../state.ts';
 import { Canvas, hideTip, Head, openRoot, RootRow, Some, ticks, tip } from '../ui.tsx';
@@ -11,14 +11,13 @@ import type { Id } from '../../../src/recording.ts';
 export const usedThreads = () => data.rec.threads.map((_, i) => i).filter(i => a.graph.trAt[i] < a.graph.trAt[i + 1]);
 /** Colors for kinds: the kinds that ran the most get a hue. */
 const hues = once(() => { const us = new Map<string, number>(); for (const r of data.rec.runs) { const i = data.rec.nodes[r.node].root; if (i >= 0) us.set(data.rec.roots[i].name, (us.get(data.rec.roots[i].name) ?? 0) + r.t1 - r.t0); } return [...us].sort((x, y) => y[1] - x[1]).slice(0, 5).map(x => x[0]); });
-export function once<T>(f: () => T) { let v: T | undefined; return () => v ??= f(); }
 export const kindColor = (root: Id) => { const p = P(); if (root < 0) return p.wait; const k = hues().indexOf(data.rec.roots[root].name); return k < 0 ? p.other : p.kinds[k]; };
 
 /** How many roots were ready and could not run, over time: steps of [time, count] for each thread, or for one resource. */
 export type Steps = { t: Float64Array; n: Int32Array; max: number };
-export function queue(is: (s: ReturnType<typeof a.ledger>['segs'][number]) => boolean): Steps {
+export function queue(is: (s: ReturnType<typeof a.ledger>['segs'][number]) => boolean, ids?: Iterable<Id>): Steps {
   const ev: [number, number][] = [];
-  for (const L of a.ledgers()) { let t0 = -1, t1 = -1; for (const s of L.segs) { if (!is(s)) continue; if (t1 >= 0 && s.t0 - t1 <= 20) t1 = s.t1; else { if (t1 > t0) ev.push([t0, 1], [t1, -1]); t0 = s.t0; t1 = s.t1; } } if (t1 > t0) ev.push([t0, 1], [t1, -1]); }
+  for (const L of ids ? Array.from(ids, i => a.ledger(i)) : a.ledgers()) { let t0 = -1, t1 = -1; for (const s of L.segs) { if (!is(s)) continue; if (t1 >= 0 && s.t0 - t1 <= 20) t1 = s.t1; else { if (t1 > t0) ev.push([t0, 1], [t1, -1]); t0 = s.t0; t1 = s.t1; } } if (t1 > t0) ev.push([t0, 1], [t1, -1]); }
   ev.sort((x, y) => x[0] - y[0] || x[1] - y[1]);
   const t = new Float64Array(ev.length), n = new Int32Array(ev.length); let c = 0, max = 0;
   ev.forEach((e, i) => { t[i] = e[0]; n[i] = c += e[1]; max = Math.max(max, c); });
