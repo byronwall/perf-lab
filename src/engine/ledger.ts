@@ -1,0 +1,172 @@
+/** The ledger of one root: segments that tile its elapsed time, each with one cause and one culprit.
+ *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
+ *  So the segments are also the critical path. */
+import type { Recording, Id, Us, Known } from '../recording.ts';
+import { graph, ready, pieces, holders, runBefore, firstRun, type Graph, type Cause } from './graph.ts';
+
+export type Culprit = {
+  /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
+  node: Id;
+  /** The node's stack; for a hold, the stack that asked for it. */ stack: Id;
+  /** An index into `graph(rec).resources`. */ resource: Id;
+};
+export type Seg = {
+  t0: Us; t1: Us;
+  cause: Cause;
+  /** In a wait for another root (lock, pool, shared, request): what that root did at this time. */
+  doing?: Cause;
+  /** The node that ran or waited. */
+  node: Id;
+  /** The thread, for code that ran and for time in a queue. Else -1. */
+  thread: Id;
+  /** The root whose work this is. */
+  root: Id;
+  by: Culprit;
+  /** In a wait for another root: the root that handed over at the end of the wait, and the stack of the node that did so. */
+  via?: { root: Id; stack: Id };
+  known: Known | 'none';
+  /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
+  stall: Us;
+};
+/** Work of the root that the path did not wait for. */
+export type Off = { node: Id; cause: Cause; t0: Us; /** When it was done. -1: never. */ t1: Us; /** How much later it could be done at no cost. -1: nothing waited for it. */ slack: Us };
+export type Ledger = {
+  root: Id; t0: Us; t1: Us;
+  /** The root had not ended, or `end` was given: the last segment is what it waited for at that time, inferred. */
+  open: boolean;
+  segs: Seg[];
+  totals: Partial<Record<Cause, Us>>;
+  /** Nodes on the critical path, first to last. */
+  path: Id[];
+  /** Where the path waited for a promise that a run settled: the time, and the run that then went on. */
+  joins: { t: Us; run: Id }[];
+  /** CPU time of the root, and the part of it on the path. */
+  cpu: Us; cpuOnPath: Us;
+  off: Off[];
+};
+
+type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
+const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;
+export const waitCause = (g: Graph, n: Id): Cause => { const nd = g.rec.nodes[n]; return nd.kind === 'timer' ? 'timer' : nd.io ? ioCause(nd.io.kind) : 'unknown'; };
+const heldCause = (kind: string): Cause => kind === 'lock' ? 'lock' : kind === 'pool' ? 'pool' : 'threadpool';
+
+export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
+  const g = graph(rec), { nodes, runs } = rec, R = rec.roots[rootId];
+  const open = R.t1 < 0 || end !== undefined, t1 = end ?? (R.t1 < 0 ? rec.meta.end : R.t1);
+  const rev: Seg[] = [], joins: { t: Us; run: Id }[] = [];
+  let n = R.last, t = t1, stop = R.t0, via: Via | undefined;
+  const stack: { n: Id; stop: Us; via: Via | undefined }[] = [];
+
+  /** Adds [a, t] and moves t back to a. */
+  const put = (a: Us, cause: Cause, node: Id, thread: Id, by: Culprit, known: Known | 'none', stall = 0) => {
+    if (a >= t) return;
+    const root = node >= 0 ? nodes[node].root : -1;
+    const s: Seg = { t0: a, t1: t, cause, node, thread, root, by, known, stall };
+    if (via) { s.doing = cause; s.cause = via.cause; s.via = { root: via.root, stack: via.stack }; if (by.resource < 0) by.resource = via.resource; if (known === 'measured' && via.resource >= 0) s.known = 'inferred'; }
+    rev.push(s); t = a;
+  };
+  const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
+  /** Adds [a, t] on a thread, split by what the thread did. `self` is the run that the node itself did, or -1 for time in the queue. */
+  const onThread = (a: Us, node: Id, th: Id, self: Id) => {
+    const ps = pieces(g, th, a, t), root = nodes[node].root;
+    for (let i = ps.length - 1; i >= 0; i--) {
+      const p = ps[i], who = p.id >= 0 ? runs[p.id].node : -1, c = own(who);
+      if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
+      else if (p.kind === 3) put(p.t0, 'queued', node, th, c, 'inferred');
+      else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
+      else put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 ? 'measured' : 'inferred');
+    }
+  };
+  const wait = (a: Us, node: Id, th: Id, lo: Us) => {
+    const stall = lo < t ? pieces(g, th, Math.max(lo, a), t).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0) : 0;
+    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : 'measured', stall);
+  };
+  /** Adds [a, t] as a wait for hold h, split at each change of who had the resource. The culprit is the holder that lets go next. */
+  const held = (a: Us, node: Id, h: Id) => {
+    const hd = g.holds[h], res = g.resources[hd.resource], list = holders(g, hd.resource, a, t, h), cuts = new Set<Us>([a]);
+    for (const i of list) for (const x of [g.holds[i].grant, g.holds[i].release]) if (x > a && x < t) cuts.add(x);
+    for (const x of [...cuts].sort((p, q) => q - p)) {
+      let best = -1;
+      for (const i of list) { const o = g.holds[i]; if (o.grant <= x && (o.release < 0 || o.release >= t) && (best < 0 || (o.release < 0 ? Infinity : o.release) < (g.holds[best].release < 0 ? Infinity : g.holds[best].release))) best = i; }
+      const o = best >= 0 ? g.holds[best] : undefined;
+      put(x, heldCause(res.kind), node, -1, { root: o ? o.root : -1, node: best >= 0 ? g.holdNode[best] : -1, stack: o ? o.stack : -1, resource: hd.resource }, hd.inferred ? 'inferred' : 'measured');
+    }
+  };
+  const none = (a: Us, node: Id) => put(a, 'unknown', node, -1, own(node), 'none');
+
+  if (open || n < 0) {
+    // What did the root wait for at t1? The run of the root that held t1; else the newest timer, I/O or hold that was not done yet.
+    let last = -1, w = -1;
+    for (let i = g.rnAt[rootId]; i < g.rnAt[rootId + 1]; i++) {
+      const m = g.rn[i], r = runBefore(g, m, t1), nd = nodes[m];
+      if (r >= 0 && (last < 0 || runs[r].t0 > runs[last].t0)) last = r;
+      if (r < 0 && nd.init < t1 && (nd.kind === 'timer' || nd.kind === 'io' || g.nodeHold[m] >= 0) && (w < 0 || nd.init >= nodes[w].init)) w = m;
+    }
+    if (last >= 0 && runs[last].t1 >= t1) n = runs[last].node;
+    else if (w >= 0 && (last < 0 || nodes[w].init >= runs[last].t0)) {
+      const a = Math.max(nodes[w].init, stop), h = g.nodeHold[w];
+      if (h >= 0 && !nodes[w].io) held(a, w, h); else put(a, waitCause(g, w), w, -1, own(w), 'inferred');
+      n = nodes[w].creator;
+    } else if (last >= 0) { none(Math.max(runs[last].t1, stop), runs[last].node); n = runs[last].node; }
+  }
+
+  for (;;) {
+    if (t <= stop) { const f = stack.pop(); if (!f) break; ({ n, stop, via } = f); continue; }
+    const r = n < 0 ? -1 : runBefore(g, n, t);
+    if (r < 0) { none(stop, n); continue; }
+    const run = runs[r], nd = nodes[n];
+    if (run.t1 < t) { none(Math.max(run.t1, stop), n); if (t <= stop) continue; }
+    onThread(Math.max(run.t0, stop), n, run.thread, r);
+    if (t <= stop) continue;
+    const [lo, hi] = ready(g, n, r);
+    onThread(Math.max(hi, stop), n, run.thread, -1);
+    if (t <= stop) continue;
+    if (nd.kind === 'entry') { none(stop, n); continue; }
+    const h = g.nodeHold[n], floor = Math.max(nd.init, stop);
+    if (h >= 0) {
+      const hd = g.holds[h], a = Math.max(Math.min(hd.request, nd.init), stop);
+      if (nd.io) wait(Math.min(Math.max(hd.grant < 0 ? a : hd.grant, a), t), n, run.thread, lo);
+      held(a, n, h);
+    } else if (nd.kind === 'timer' || nd.kind === 'io') wait(floor, n, run.thread, lo);
+    else if (nd.kind === 'reaction' && t > floor) {
+      // The promise settled after the wait began. Its cause is the run that settled it, back to when the wait began.
+      const p = nd.trigger, s = p < 0 ? -1 : nodes[p].settler;
+      if (p < 0 || s < 0) none(floor, n);
+      else {
+        let v = via;
+        const from = nodes[s].root, res = g.handover.get(p) ?? -1;
+        if (!v && from >= 0 && from !== rootId && from !== nd.root)
+          v = { cause: g.waiters[p] > 1 ? 'shared' : res >= 0 ? heldCause(g.resources[res].kind) : 'request', root: from, stack: nodes[s].stack, resource: g.waiters[p] > 1 ? -1 : res };
+        joins.push({ t, run: r });
+        stack.push({ n: nd.creator, stop, via });
+        n = s; stop = floor; via = v;
+        continue;
+      }
+    }
+    none(floor, n);
+    n = nd.creator;
+  }
+
+  const segs = rev.reverse(), totals: Partial<Record<Cause, Us>> = {}, path: Id[] = [], on = new Set<Id>();
+  let cpuOnPath = 0, cpu = 0;
+  for (const s of segs) {
+    totals[s.cause] = (totals[s.cause] ?? 0) + s.t1 - s.t0;
+    if (s.cause === 'run' && s.root === rootId) cpuOnPath += s.t1 - s.t0;
+    if (s.node >= 0 && !on.has(s.node)) { on.add(s.node); path.push(s.node); }
+  }
+  joins.reverse();
+  const off: Off[] = [];
+  for (let i = g.rnAt[rootId]; i < g.rnAt[rootId + 1]; i++) {
+    const m = g.rn[i], nd = nodes[m];
+    for (let j = g.nrAt[m]; j < g.nrAt[m + 1]; j++) { const x = runs[g.nr[j]]; cpu += Math.max(0, Math.min(x.t1, t1) - Math.max(x.t0, R.t0)); }
+    if ((nd.kind !== 'timer' && nd.kind !== 'io') || on.has(m) || nd.init < R.t0 || nd.init > t1) continue;
+    const r = firstRun(g, m);
+    if (r < 0) { off.push({ node: m, cause: waitCause(g, m), t0: nd.init, t1: -1, slack: -1 }); continue; }
+    // Its result was handed on by the end of its run. The first join of the path after that is the first place that can need it.
+    const done = ready(g, m, r)[1], e = runs[r].t1;
+    let lo = 0, hi = joins.length;
+    while (lo < hi) { const k = (lo + hi) >> 1; if (joins[k].t < e) lo = k + 1; else hi = k; }
+    off.push({ node: m, cause: waitCause(g, m), t0: nd.init, t1: done, slack: lo < joins.length ? joins[lo].t - done : e <= t1 ? t1 - done : -1 });
+  }
+  return { root: rootId, t0: R.t0, t1, open, segs, totals, path, joins, cpu, cpuOnPath, off };
+}

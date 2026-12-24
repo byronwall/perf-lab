@@ -1,0 +1,250 @@
+/** Indexes over a recording, built once. Every other engine file reads the recording through these. */
+import type { Recording, Id, Us, Hold, Resource } from '../recording.ts';
+
+/** What a root waits for at one instant. `self` is time queued behind the root's own other code; `queued` is behind anything else.
+ *  `lock`, `pool`, `shared` and `request` are waits for another root's work. `io` is I/O of kind `other`. */
+export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'unknown';
+export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'unknown'];
+
+/** A recorded resource, or one the graph proves: a home-made lock or pool, or the libuv thread pool. */
+export type Res = Resource & { inferred: boolean; /** For a home-made lock or pool: the frame that waits. */ site: Id };
+export type Hd = Hold & { inferred?: boolean };
+
+export type Graph = {
+  rec: Recording;
+  /** Runs of node n by t0: `nr[nrAt[n] .. nrAt[n + 1])`. */
+  nrAt: Int32Array; nr: Int32Array;
+  /** Runs and pauses of thread t: `[trAt[t], trAt[t + 1])`. */
+  trAt: Int32Array; tpAt: Int32Array;
+  /** Nodes of root r: `rn[rnAt[r] .. rnAt[r + 1])`. */
+  rnAt: Int32Array; rn: Int32Array;
+  /** How many reactions wait for each promise. */
+  waiters: Int32Array;
+  /** Recorded resources and holds, then the inferred ones. */
+  resources: Res[]; holds: Hd[];
+  /** The hold a node waited for, and the node that waited for a hold. */
+  nodeHold: Int32Array; holdNode: Int32Array;
+  /** Holds of a resource that were granted, by grant, and the latest release up to each. */
+  resHolds: Int32Array[]; resEnd: Float64Array[];
+  /** A promise that another root settled as one grant of a home-made lock or pool. */
+  handover: Map<Id, Id>;
+  turns: boolean[];
+};
+
+const cache = new WeakMap<Recording, Graph>();
+const INF = Infinity;
+
+function csr(n: number, count: number, key: (i: number) => number): [Int32Array, Int32Array] {
+  const at = new Int32Array(n + 1);
+  for (let i = 0; i < count; i++) { const k = key(i); if (k >= 0) at[k + 1]++; }
+  for (let i = 0; i < n; i++) at[i + 1] += at[i];
+  const out = new Int32Array(at[n]), fill = at.slice(0, n);
+  for (let i = 0; i < count; i++) { const k = key(i); if (k >= 0) out[fill[k]++] = i; }
+  return [at, out];
+}
+
+export function graph(rec: Recording): Graph {
+  let g = cache.get(rec);
+  if (g) return g;
+  const { nodes, runs, threads, pauses } = rec, N = nodes.length, T = threads.length;
+  const [nrAt, nr] = csr(N, runs.length, i => runs[i].node);
+  if (T > 1) for (let n = 0; n < N; n++) if (nrAt[n + 1] - nrAt[n] > 1) nr.subarray(nrAt[n], nrAt[n + 1]).sort((a, b) => runs[a].t0 - runs[b].t0);
+  const starts = (list: { thread: Id }[]) => { const at = new Int32Array(T + 1); for (const x of list) at[x.thread + 1]++; for (let i = 0; i < T; i++) at[i + 1] += at[i]; return at; };
+  const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
+  const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1);
+  for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) waiters[nd.trigger]++; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
+  const trAt = starts(runs);
+  g = {
+    rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, holdNode: new Int32Array(0),
+    resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
+    resHolds: [], resEnd: [], handover: new Map(), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
+  };
+  threadPool(g); handovers(g);
+  g.holdNode = new Int32Array(g.holds.length).fill(-1);
+  for (let i = 0; i < N; i++) if (nodeHold[i] >= 0) g.holdNode[nodeHold[i]] = i;
+  const by: number[][] = g.resources.map(() => []);
+  g.holds.forEach((h, i) => { if (h.grant >= 0) by[h.resource].push(i); });
+  for (const list of by) {
+    list.sort((a, b) => g!.holds[a].grant - g!.holds[b].grant);
+    let m = -INF;
+    g.resHolds.push(Int32Array.from(list));
+    g.resEnd.push(Float64Array.from(list, i => m = Math.max(m, g!.holds[i].release < 0 ? INF : g!.holds[i].release)));
+  }
+  cache.set(rec, g);
+  return g;
+}
+
+/** The innermost frame of the user's own code, else the innermost frame. */
+export function site(rec: Recording, stack: Id): Id {
+  const s = stack >= 0 ? rec.stacks[stack] : undefined;
+  if (!s?.length) return -1;
+  for (let i = s.length - 1; i >= 0; i--) if (rec.frames[s[i]].kind === 'own') return s[i];
+  return s[s.length - 1];
+}
+export function frameText(rec: Recording, f: Id): string {
+  const fr = rec.frames[f];
+  return !fr ? '' : fr.file ? `${fr.name} (${fr.file.split('/').pop()}:${fr.line})` : fr.name;
+}
+
+/** The last run of node n that starts before t. */
+export function runBefore(g: Graph, n: Id, t: Us): Id {
+  const { nr, nrAt } = g, runs = g.rec.runs;
+  let lo = nrAt[n], hi = nrAt[n + 1];
+  const first = lo;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (runs[nr[m]].t0 < t) lo = m + 1; else hi = m; }
+  return lo > first ? nr[lo - 1] : -1;
+}
+/** The run of node n in which the instant t lies. An instant on a run's last edge belongs to that run. */
+export function runHolding(g: Graph, n: Id, t: Us): Id {
+  if (n < 0) return -1;
+  const runs = g.rec.runs, r = runBefore(g, n, t);
+  if (r >= 0 && runs[r].t1 >= t) return r;
+  const next = runBefore(g, n, t + 1);
+  return next >= 0 && runs[next].t0 === t ? next : -1;
+}
+export const firstRun = (g: Graph, n: Id): Id => g.nrAt[n] < g.nrAt[n + 1] ? g.nr[g.nrAt[n]] : -1;
+
+/** First run of the thread that ends after t (runs of a thread do not overlap, so they are sorted by end too). */
+function runAfter(g: Graph, th: Id, t: Us): number {
+  const runs = g.rec.runs;
+  let lo = g.trAt[th], hi = g.trAt[th + 1];
+  while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].t1 <= t) lo = m + 1; else hi = m; }
+  return lo;
+}
+function turnAt(g: Graph, th: Id, turn: number): number {
+  const runs = g.rec.runs;
+  let lo = g.trAt[th], hi = g.trAt[th + 1];
+  while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].turn < turn) lo = m + 1; else hi = m; }
+  return lo;
+}
+
+/** When run r of node n could first have run: between lo and hi. Both lie between the node's start and the run's start. */
+export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
+  const { nodes, runs } = g.rec, nd = nodes[n], run = runs[r], t = run.t0;
+  const at = g.nrAt[n], prev = g.nr[at] === r ? -1 : runBefore(g, n, t), floor = Math.max(nd.init, prev >= 0 ? runs[prev].t1 : -INF);
+  let lo: number, hi: number;
+  const h = g.nodeHold[n];
+  if (h >= 0 && !nd.io && g.holds[h].grant >= 0) lo = hi = g.holds[h].grant;
+  else if (nd.kind === 'reaction') { const s = nd.trigger >= 0 ? nodes[nd.trigger].settled : -1; lo = hi = s > nd.init ? s : nd.init; }
+  else if (nd.kind === 'timer') {
+    hi = nd.init + nd.delay; lo = hi;
+    const c = runHolding(g, nd.creator, nd.init);
+    if (c >= 0 && g.turns[runs[c].thread]) lo = runs[turnAt(g, runs[c].thread, runs[c].turn)].t0 + nd.delay;
+  } else if (nd.kind === 'io') {
+    if (nd.io?.done != null && nd.io.done >= 0 && prev < 0) lo = hi = nd.io.done;
+    else if (g.turns[run.thread]) {
+      hi = runs[turnAt(g, run.thread, run.turn)].t0;
+      const k = turnAt(g, run.thread, run.turn - 1) - 1;
+      lo = k >= g.trAt[run.thread] ? runs[k].t1 : floor;
+    } else { hi = t; lo = floor; }
+  } else if (nd.kind === 'entry') lo = hi = t;
+  else lo = hi = nd.init;
+  hi = Math.min(Math.max(hi, floor), t);
+  return [Math.min(Math.max(lo, floor), hi), hi];
+}
+
+/** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL. `id` is the run, or -1. */
+export function pieces(g: Graph, th: Id, a: Us, b: Us): { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3; id: Id }[] {
+  const { runs, pauses } = g.rec, out: { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3; id: Id }[] = [];
+  if (b <= a) return out;
+  let p = g.tpAt[th];
+  const pEnd = g.tpAt[th + 1];
+  if (pEnd - p > 8) { let lo = p, hi = pEnd; while (lo < hi) { const m = (lo + hi) >> 1; if (pauses[m].t1 <= a) lo = m + 1; else hi = m; } p = lo; }
+  const add = (x: Us, y: Us, id: Id) => {
+    while (x < y) {
+      while (p < pEnd && pauses[p].t1 <= x) p++;
+      const ps = p < pEnd ? pauses[p] : undefined;
+      if (!ps || ps.t0 >= y) { out.push({ t0: x, t1: y, kind: id >= 0 ? 1 : 0, id }); return; }
+      if (ps.t0 > x) out.push({ t0: x, t1: ps.t0, kind: id >= 0 ? 1 : 0, id });
+      const e = Math.min(ps.t1, y);
+      out.push({ t0: Math.max(ps.t0, x), t1: e, kind: ps.kind === 'gc' ? 2 : 3, id });
+      x = e;
+    }
+  };
+  let c = a;
+  for (let i = runAfter(g, th, a); i < g.trAt[th + 1] && runs[i].t0 < b; i++) {
+    const x = Math.max(runs[i].t0, a), y = Math.min(runs[i].t1, b);
+    if (x > c) add(c, x, -1);
+    add(x, y, i); c = Math.max(c, y);
+  }
+  if (c < b) add(c, b, -1);
+  return out;
+}
+
+/** Holds of a resource, other than `except`, that had it at some time in (a, b). */
+export function holders(g: Graph, res: Id, a: Us, b: Us, except: Id): Id[] {
+  const list = g.resHolds[res], end = g.resEnd[res], out: Id[] = [];
+  let lo = 0, hi = list.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (g.holds[list[m]].grant < b) lo = m + 1; else hi = m; }
+  for (let i = lo - 1; i >= 0 && end[i] > a; i--) { const h = g.holds[list[i]]; if (list[i] !== except && (h.release < 0 || h.release > a)) out.push(list[i]); }
+  return out;
+}
+
+/** The run of any thread, done for `root`, in which the instant t lies. */
+export function runOfRoot(g: Graph, root: Id, t: Us): Id {
+  const { runs, nodes } = g.rec;
+  for (let th = 0; th < g.trAt.length - 1; th++) {
+    const i = runAfter(g, th, t - 1);
+    for (let j = Math.max(i - 1, g.trAt[th]); j < Math.min(i + 2, g.trAt[th + 1]); j++) if (runs[j].t0 <= t && t <= runs[j].t1 && nodes[runs[j].node].root === root) return j;
+  }
+  return -1;
+}
+
+/** Thread-pool jobs have no start time in a stock app. Replay a first-come pool of 4 (the libuv default) to find who queued. */
+function threadPool(g: Graph) {
+  const { nodes, runs, threads } = g.rec, jobs = new Map<number, { n: Id; done: Us }[]>();
+  for (let n = 0; n < nodes.length; n++) {
+    const nd = nodes[n];
+    if (nd.io?.kind !== 'threadpool' || g.nodeHold[n] >= 0) continue;
+    const r = firstRun(g, n);
+    if (r < 0) continue;
+    const pid = threads[runs[r].thread].pid;
+    if (!jobs.has(pid)) jobs.set(pid, []);
+    jobs.get(pid)!.push({ n, done: ready(g, n, r)[1] });
+  }
+  for (const list of jobs.values()) {
+    list.sort((a, b) => nodes[a.n].init - nodes[b.n].init);
+    const free = [-INF, -INF, -INF, -INF], start: Us[] = [];
+    let queued = false;
+    for (const j of list) {
+      let k = 0;
+      for (let i = 1; i < 4; i++) if (free[i] < free[k]) k = i;
+      const s = Math.min(Math.max(nodes[j.n].init, free[k]), j.done);
+      free[k] = j.done; start.push(s); queued ||= s > nodes[j.n].init;
+    }
+    if (!queued) continue;
+    const res = g.resources.push({ name: 'thread pool', kind: 'threads', capacity: 4, inferred: true, site: -1 }) - 1;
+    list.forEach((j, i) => { g.nodeHold[j.n] = g.holds.push({ resource: res, root: nodes[j.n].root, request: nodes[j.n].init, grant: start[i], release: j.done, stack: nodes[j.n].stack, inferred: true }) - 1; });
+  }
+}
+
+/** A home-made lock or pool: a root makes a promise, and a run of another root settles it. Group these by the frame that waits for the
+ *  promise. Two or more grants with one holder at a time prove a lock; holders that overlap prove a pool. One grant proves neither. */
+function handovers(g: Graph) {
+  const { nodes } = g.rec, groups = new Map<Id, { p: Id; from: Id; to: Id; begin: Us; at: Us }[]>();
+  for (let n = 0; n < nodes.length; n++) {
+    const nd = nodes[n], p = nd.trigger;
+    if (p < 0 || nd.root < 0) continue;
+    const pn = nodes[p], s = pn.settler;
+    if (s < 0 || pn.settled <= nd.init || pn.root !== nd.root || g.waiters[p] > 1) continue;
+    const from = nodes[s].root, key = site(g.rec, nd.stack >= 0 ? nd.stack : pn.stack);
+    if (from < 0 || from === nd.root || key < 0) continue;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push({ p, from, to: nd.root, begin: nd.init, at: pn.settled });
+  }
+  for (const [key, list] of groups) {
+    if (list.length < 2) continue;
+    const got = new Map<Id, Us>(), edges: [Us, number][] = [];
+    list.sort((a, b) => a.at - b.at);
+    for (const h of list) {
+      // The giver had the thing from its own grant, or at least since the one it gives to began to wait.
+      edges.push([got.get(h.from) ?? h.begin, 1], [h.at, -1]);
+      got.set(h.to, h.at);
+    }
+    edges.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    let now = 0, max = 0;
+    for (const e of edges) max = Math.max(max, now += e[1]);
+    const res = g.resources.push({ name: g.rec.frames[key].name, kind: max > 1 ? 'pool' : 'lock', capacity: max, inferred: true, site: key }) - 1;
+    for (const h of list) g.handover.set(h.p, res);
+  }
+}
