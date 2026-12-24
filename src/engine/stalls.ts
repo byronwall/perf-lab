@@ -63,34 +63,42 @@ export function ranIn(g: Graph, th: Id, root: Id, a: Us, b: Us): { run: Id; chai
   for (; lo < list.length; lo++) { const r = runs[list[lo]]; if (r.thread !== th || r.t0 >= b) break; out.push({ run: list[lo], chain: ix.first[list[lo]], t0: Math.max(r.t0, a), t1: Math.min(r.t1, b) }); }
   return out;
 }
-/** What a thread did in the windows (they must not overlap), by samples and by the pauses of the runtime. A sample says what ran at
- *  its instant, so it counts where that instant lies in a window and outside a collection, for the time it covers there. So no time
- *  counts twice, and the parts add up to the windows at most. `name`: the most specific function that, with what it calls, is at
- *  least half of the windows; undefined when none is. */
-export function mix(g: Graph, th: Id, wins: readonly (readonly [Us, Us])[]): { total: Us; fns: Fn[]; gc: Us; none: Us; name?: Fn; parts: { text: string; us: Us; frame?: Id }[] } {
-  const rec = g.rec, { samples, pauses } = rec, sum = new Map<Id, Fn>(), incl = new Map<Id, Us>();
-  let total = 0, gc = 0, lib = 0, seen = 0;
+/** What a thread did in the windows (they must not overlap), by samples and by the pauses of the runtime.
+ *  - A collection that the runtime reports is its own part, exactly.
+ *  - A sample stands for its whole interval. If its instant lies in a window, it is a vote for the windows: over many small
+ *    windows the votes give each function its share with no bias, where a cut of each sample to its window would lose most of it.
+ *  - The time that samples cover is divided by the votes (by overlap, if no instant lies in a window). Time that no sample covers,
+ *    or where the thread was off the CPU, is "no sample". So the parts add up to the windows at most.
+ *  `votes`: how many samples the shares rest on. `name`: the most specific function that, with what it calls, is at least half of
+ *  the sampled time; undefined when none is. */
+export function mix(g: Graph, th: Id, wins: readonly (readonly [Us, Us])[]): { total: Us; fns: Fn[]; gc: Us; none: Us; votes: number; name?: Fn; parts: { text: string; us: Us; frame?: Id }[] } {
+  const rec = g.rec, { samples, pauses } = rec;
+  // Weights by vote (v) and by overlap (o), for each function, for the runtime, the collector's own frames and time off the CPU.
+  type W = { v: number; o: number };
+  const own = new Map<Id, W & { f: Fn }>(), incl = new Map<Id, W>(), lib: W = { v: 0, o: 0 }, col: W = { v: 0, o: 0 }, off: W = { v: 0, o: 0 }, all: W = { v: 0, o: 0 };
+  let total = 0, gc = 0, covered = 0, votes = 0;
   let at = index.get(g);
   if (!at) { at = new Int32Array(rec.threads.length + 1); for (const s of samples) at[s.thread + 1]++; for (let i = 0; i < rec.threads.length; i++) at[i + 1] += at[i]; index.set(g, at); }
   const part = (t0: Us, t1: Us) => {
     let lo = at![th], hi = at![th + 1];
     while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= t0) lo = m + 1; else hi = m; }
-    for (let from = t0; lo < at![th + 1] && samples[lo].t <= t1; lo++) {
-      // Not before the sample before it: two samples do not cover the same time.
-      const sm = samples[lo], us = sm.t - Math.max(sm.t - sm.us, from);
-      from = Math.max(from, sm.t);
-      if (us <= 0 || offCpu(rec, sm.stack)) continue;
+    for (let from = t0; lo < at![th + 1] && samples[lo].t - samples[lo].us < t1; lo++) {
+      const sm = samples[lo], o = Math.min(sm.t, t1) - Math.max(sm.t - sm.us, from), v = sm.t <= t1 ? sm.us : 0;
+      from = Math.max(from, Math.min(sm.t, t1));
+      if (o <= 0 && !v) continue;
+      covered += Math.max(0, o); if (v) votes++;
+      const add = (w: W) => { w.v += v; w.o += Math.max(0, o); };
+      add(all);
+      if (offCpu(rec, sm.stack)) { add(off); continue; }
       const f = spot(g, sm.stack), st = rec.stacks[sm.stack] ?? [], had = new Set<Id>();
-      if (!f && st.length && /garbage collect/i.test(rec.frames[st[st.length - 1]].name)) { gc += us; continue; }
-      seen += us;
-      if (f) { const x = sum.get(f.frame); if (x) x.us += us; else sum.set(f.frame, { ...f, us }); } else lib += us;
-      for (const fr of st) { const c = g.fn[fr]; if (rec.frames[fr].kind === 'own' && !had.has(c)) { had.add(c); incl.set(c, (incl.get(c) ?? 0) + us); } }
+      if (!f && st.length && /garbage collect/i.test(rec.frames[st[st.length - 1]].name)) { add(col); continue; }
+      if (f) { let x = own.get(f.frame); if (!x) own.set(f.frame, x = { v: 0, o: 0, f: { ...f, us: 0 } }); add(x); } else add(lib);
+      for (const fr of st) { const c = g.fn[fr]; if (rec.frames[fr].kind === 'own' && !had.has(c)) { had.add(c); let x = incl.get(c); if (!x) incl.set(c, x = { v: 0, o: 0 }); add(x); } }
     }
   };
   if (th >= 0) for (const [a, b] of wins) {
     if (b <= a) continue;
     total += b - a;
-    // The collections in the window are its own part. The samples speak for the rest.
     let x = a, p = g.tpAt[th];
     const end = g.tpAt[th + 1];
     if (end - p > 8) { let lo = p, hi = end; while (lo < hi) { const m = (lo + hi) >> 1; if (pauses[m].t1 <= a) lo = m + 1; else hi = m; } p = lo; }
@@ -102,13 +110,23 @@ export function mix(g: Graph, th: Id, wins: readonly (readonly [Us, Us])[]): { t
     }
     if (samples.length && x < b) part(x, b);
   }
-  const fns = [...sum.values()].sort((a, b) => b.us - a.us), none = Math.max(0, total - seen - gc);
+  // The covered time, divided by the votes; by overlap when no sample's instant is in a window.
+  const byVote = all.v > 0, k = byVote ? covered / all.v : 1, us = (w: W) => (byVote ? w.v : w.o) * k;
+  gc += us(col);
+  const fns = [...own.values()].map(x => ({ ...x.f, us: us(x) })).filter(f => f.us > 0).sort((a, b) => b.us - a.us), none = Math.max(0, total - gc - us(lib) - fns.reduce((v, f) => v + f.us, 0));
   let name: Fn | undefined;
   // A function with a name before one with none (a callback written in place): its caller says more. On a tie, the deeper one.
   const anon = (f: Id) => +/^\(?anonymous\)?$|^$|<.*>/.test(rec.frames[f].name);
-  for (const [frame, us] of incl) if (us >= 0.5 * total && (!name || anon(frame) < anon(name.frame) || (anon(frame) === anon(name.frame) && us <= name.us))) name = { frame, text: frameText(rec, frame), us };
-  const parts = [...fns.slice(0, 5).map(f => ({ text: f.text, us: f.us, frame: f.frame })), { text: 'garbage collection', us: gc }, { text: 'runtime and libraries', us: lib }, { text: 'no sample', us: samples.length ? none : 0 }].filter(x => x.us > 0).sort((a, b) => b.us - a.us);
-  return { total, fns, gc, none, name, parts };
+  // Half of the time that samples speak for. Where a callback with no name is all that is half, the function with the most time
+  // of its own says more, if it has a name and a third of the sampled time of the user's code.
+  // No name when samples speak for half of the time or less: the rest can be anything.
+  const seen = total - none - gc > 0.5 * (total - gc) ? total - none - gc : 0, ownSum = fns.reduce((v, f) => v + f.us, 0);
+  for (const [frame, w] of incl) { const u = us(w); if (seen > 0 && u >= 0.5 * seen && (!name || anon(frame) < anon(name.frame) || (anon(frame) === anon(name.frame) && u <= name.us))) name = { frame, text: frameText(rec, frame), us: u }; }
+  if (seen > 0 && (!name || anon(name.frame)) && fns.length && !anon(fns[0].frame) && fns[0].us >= ownSum / 3 && ownSum >= 0.25 * seen) name = fns[0];
+  const R = Math.round, parts = [...fns.slice(0, 5).map(f => ({ text: f.text, us: R(f.us), frame: f.frame })), { text: 'garbage collection', us: R(gc) }, { text: 'runtime and libraries', us: R(us(lib)) }, { text: 'no sample', us: samples.length ? R(none) : 0 }].filter(x => x.us > 0).sort((a, b) => b.us - a.us);
+  // Whole numbers: the sum stays at most the windows.
+  for (let over = parts.reduce((v, p) => v + p.us, 0) - total, i = 0; over > 0 && i < parts.length; i++) { const d = Math.min(over, parts[i].us); parts[i].us -= d; over -= d; }
+  return { total, fns, gc, none, votes, name, parts: parts.filter(x => x.us > 0) };
 }
 
 export function stalls(g: Graph, ledgers: Ledger[]): Stall[] {

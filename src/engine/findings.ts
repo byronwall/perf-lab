@@ -354,7 +354,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         // The functions that samples show over all the waits, not in the one example.
         // A function is named as the thing to move only if it, with what it calls, is at least half of that code. Else the parts say what it was.
         const mx = mix(g, s.thread, wins.filter(w => w[0] === s.thread).map(w => [w[1], w[2]])), fn = mx.name, gcTop = mx.parts[0]?.text === 'garbage collection';
-        const shown = mx.parts.length ? `Of the ${ms(mx.total)} that this code ran: ${mx.parts.slice(0, 4).map(y => `${y.text} ${ms(y.us)}`).join(', ')}.` : '';
+        const shown = mx.parts.length ? `Of the ${ms(mx.total)} that this code ran: ${mx.parts.slice(0, 4).map(y => `${y.text} ${ms(y.us)}`).join(', ')}.${rec.samples.length && mx.votes < 30 ? ` This rests on ${plural(mx.votes, 'sample')}.` : ''}` : '';
         const others = [...(x.who.get(ex) ?? [])].sort((p, q) => q[1] - p[1]), crowd = others.length >= 3 && others[0][1] < 0.5 * top.us;
         const sync = syncIn(s.thread, wins);
         const itself = () => { if (sync) ev(`${mid(sync.name)} blocks the loop itself: ${ms(sync.us)} of ${wins.length > 1 ? 'these waits' : 'this wait'}${sync.n > 1 ? `, in ${plural(sync.n, 'call')}` : ''}. A synchronous call does not give the loop back before it ends.`, { node: sync.node, t0: sync.t0, t1: sync.t1 }); };
