@@ -14,7 +14,7 @@ import { isMainThread, threadId } from 'node:worker_threads';
 const OUT = process.env.PERF_LAB_OUT;
 const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
 const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
-const MOST = +(process.env.PERF_LAB_MOST ?? 12e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
+const MOST = +(process.env.PERF_LAB_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -52,7 +52,7 @@ function init(id, type, trigger, resource) {
   put(INIT, id, n, trigger, now());
   // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
-  put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
+  if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
 const hook = createHook({
   init,
