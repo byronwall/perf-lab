@@ -1,6 +1,6 @@
 /** Bars of time on one axis, one row for each request or run. Findings, Who and Slow all draw with it. */
 import { createMemo, For, Show, type JSX } from 'solid-js';
-import { CAUSE_TEXT, type Cause, type Deep, type Finding, type Seg } from '../../src/engine/index.ts';
+import { arrival, CAUSE_TEXT, type Cause, type Deep, type Finding, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
 import { a, count, data, elapsed, ms, noun, pct, threadName } from './data.ts';
 import { blocks, lane, mixed as isMix, model, share, whole } from './request.ts';
@@ -96,6 +96,16 @@ export function Proof(p: { f: Finding; width: number }) {
     const t0 = r.t0, end = t0 + (elapsed(ex) || 1), L = whole(ex), least = (end - t0) / 260, name = (i: Id) => ({ label: data.rec.roots[i].name, sub: `#${i}`, root: i });
     const bar = (i: Id, strong = false): PRow => ({ ...name(i), strong, value: ms(elapsed(i)), bars: blocks(whole(i), least).filter(b => b.t1 > t0 && b.t0 < end).map(b => ({ t0: b.t0, t1: b.t1, color: colorOf(b.cause), est: b.est * 2 > b.t1 - b.t0, text: isMix(b) ? `mixed, ${pct(share(b))} ${CAUSE_TEXT[b.cause]}` : CAUSE_TEXT[b.cause], tip: () => <><b>{CAUSE_TEXT[b.cause]} <span class="right">{ms(b.t1 - b.t0)}</span></b></> })) });
     const zero = t0, win: [number, number] = [t0, end];
+    const call = f.kind === 'arrival' && r.parent !== undefined && r.parent >= 0 ? a.ledger(r.parent).segs.find(s => s.inside === ex) : undefined;
+    if (call) {
+      // The wait is before the request began: from the caller's send, over what the server's thread ran.
+      const from = call.t0, to = Math.max(end, call.t1), th = L.segs.find(s => s.thread >= 0)?.thread ?? 0, dust = (to - from) / 260, own = bar(ex, true), wait: { t0: number; t1: number; us: number }[] = [];
+      for (const w of arrival(a.graph, ex, from)) { const l = wait[wait.length - 1]; if (l && w.t0 - l.t1 < dust * 3) { l.t1 = w.t1; l.us += w.t1 - w.t0; } else wait.push({ t0: w.t0, t1: w.t1, us: w.t1 - w.t0 }); }
+      return { win: [from, to], zero: from, left: 190, band: [from, r.t0], what: 'from the call to its end; the server began it where the tint ends', rows: [
+        { ...name(r.parent!), value: ms(call.t1 - from), bars: [{ t0: from, t1: call.t1, color: P().wait, text: `waits for ${r.name}` }] },
+        { label: `Thread ${threadName(th)}`, strong: true, bars: lane(th, from, to, dust).filter(b => b.us > dust * 0.4).map(b => ({ t0: b.t0, t1: b.t1, color: b.root === ex ? P().busy : P().ink, text: b.root < 0 ? `no ${noun(1)}` : data.rec.roots[b.root].name, tip: () => <><b>{b.root < 0 ? `Code of no ${noun(1)}` : `${data.rec.roots[b.root].name} #${b.root}`} <span class="right">{ms(b.us)}</span></b></> })) },
+        { ...own, value: ms(to - from), bars: [...wait.map(w => ({ t0: w.t0, t1: w.t1, color: colorOf('queued'), text: 'not read yet', tip: () => <><b>Queue before the server read it <span class="right">{ms(w.us)}</span></b></> })), ...own.bars] }] };
+    }
     if (f.kind === 'loop-blocked' || f.kind === 'gc') {
       // Many short pieces: the whole request, over what its thread ran.
       const th = L.segs.find(s => s.t1 > f.at[0] && s.thread >= 0)?.thread ?? 0, near = f.cost.filter(c => c.root !== ex && data.rec.roots[c.root].t0 < end && data.rec.roots[c.root].t0 + elapsed(c.root) > t0).slice(0, KEEP - 2).map(c => c.root);
@@ -103,7 +113,7 @@ export function Proof(p: { f: Finding; width: number }) {
       return { win, zero, left: 190, rows: [ran, bar(ex, true), ...near.map(i => bar(i))], what: near.length ? 'the thread, the example, and others that lost time then' : 'the thread, and the example' };
     }
     const all = model(ex).rows.slice(1).filter(x => x.t1 > x.t0), big = [...all].sort((x, y) => y.onUs - x.onUs || y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, KEEP - 1), rows = all.filter(x => big.includes(x));
-    return { win, zero, left: 190, band: f.kind === 'serial-awaits' || f.kind === 'own-code' ? undefined : f.at[1] > f.at[0] ? f.at : undefined, what: 'the example, and its steps on the path', rows: [bar(ex, true), ...rows.map((x): PRow => ({ label: x.label || x.sub, sub: undefined, root: ex, value: x.onUs > 0 ? ms(x.onUs) : '', bars: [...x.open.slice(0, 60).map(o => ({ t0: o[0], t1: o[1], color: P().wait })), ...x.path.filter(o => o.t1 - o.t0 > least * 0.3).map(o => ({ t0: o.t0, t1: o.t1, color: colorOf(o.cause), est: o.est, text: CAUSE_TEXT[o.cause], tip: () => <><b>{CAUSE_TEXT[o.cause]} <span class="right">{ms(o.t1 - o.t0)}</span></b></> }))] }))] };
+    return { win, zero, left: 190, band: f.kind === 'arrival' || f.kind === 'serial-awaits' || f.kind === 'own-code' ? undefined : f.at[1] > f.at[0] ? f.at : undefined, what: 'the example, and its steps on the path', rows: [bar(ex, true), ...rows.map((x): PRow => ({ label: x.label || x.sub, sub: undefined, root: ex, value: x.onUs > 0 ? ms(x.onUs) : '', bars: [...x.open.slice(0, 60).map(o => ({ t0: o[0], t1: o[1], color: P().wait })), ...x.path.filter(o => o.t1 - o.t0 > least * 0.3).map(o => ({ t0: o.t0, t1: o.t1, color: colorOf(o.cause), est: o.est, text: CAUSE_TEXT[o.cause], tip: () => <><b>{CAUSE_TEXT[o.cause]} <span class="right">{ms(o.t1 - o.t0)}</span></b></> }))] }))] };
   });
   return <div class="proof"><Head t={`What ${p.f.id} looks like`} sub={m()?.what ?? ''} /><Show when={m()} fallback={<div class="noproof sub">No {noun(1)} waited for it, so there is no example.</div>}>{m => <Picture win={m().win} zero={m().zero} width={p.width} left={m().left} rows={m().rows} keep={KEEP} band={m().band} label={`An example of ${p.f.title}`} />}</Show></div>;
 }

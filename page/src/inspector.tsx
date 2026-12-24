@@ -50,8 +50,10 @@ const Nothing = () => <Show when={!S.scope().all} fallback={<><h3>No finding.</h
 /* ---------- a finding ---------- */
 export function FindingInfo(p: { f: Finding }) {
   const f = () => p.f, place = createMemo(() => placeIn(f())), ex = () => f().exemplar;
+  /** Whose time a fix is shown on. A wait before the server read the request is the caller's. */
+  const pays = () => { const up = ex() >= 0 && f().kind === 'arrival' ? data.rec.roots[ex()].parent ?? -1 : -1; return up >= 0 ? up : ex(); };
   const [r, setR] = createSignal<Answer>(), sure = () => f().saving.replayed && f().saving.verdict === 'replay', with_ = () => data.pairs.flatMap(q => { const o = q.a === f().id ? q.b : q.b === f().id ? q.a : '', x = data.findings.find(x => x.id === o); return x?.saving.replayed && f().saving.replayed && q.alone[0] > 0 && q.alone[1] > 0 ? [{ id: o, both: q.both, sum: q.alone[0] + q.alone[1] }] : []; });
-  createEffect(() => { const g = f(); setR(undefined); if (g.change && ex() >= 0) replay(g.change, { after: ex(), limits: [ex()], rank: 2 }).then(x => { if (f() === g) setR(x); }); });
+  createEffect(() => { const g = f(); setR(undefined); if (g.change && pays() >= 0) replay(g.change, { after: pays(), limits: [pays()], rank: 2 }).then(x => { if (f() === g) setR(x); }); });
   const prompt = () => [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f()), '', ...(place() >= 0 ? [`Code: ${data.rec.frames[place()].file}:${data.rec.frames[place()].line}`, ''] : []),
     'To see where the time of the example went:', `  node src/cli.ts root ${data.dir} ${ex()}`, 'After the change, record again and compare the finding:', `  node src/cli.ts explain ${data.dir}`].join('\n');
   return <>
@@ -63,9 +65,9 @@ export function FindingInfo(p: { f: Finding }) {
       <Show when={f().limits}><dt>Limit</dt><dd>{f().limits}</dd></Show>
     </dl>
     <Show when={ex() >= 0 && f().change}>
-      <Head t="If it is fixed" sub={<RootLink i={ex()} more={{ f: f().id }} />} />
-      <div class="ba"><span>Now</span><CauseBar totals={a.ledger(ex()).totals} of={elapsed(ex())} h={16} /><span class="num">{ms(elapsed(ex()))}</span>
-        <span>Then</span><Show when={r()?.after} fallback={<span class="sub wait">{stuck() ? 'This browser does not run the replay.' : !r() ? 'Replaying…' : r()!.invalid ?? r()!.whys[r()!.why[ex()]]}</span>}>{z => <CauseBar totals={scale(z().totals, r()!.now[ex()])} of={elapsed(ex())} h={16} />}</Show><span class="num">{r()?.after ? ms(r()!.now[ex()]) : ''}</span></div>
+      <Head t="If it is fixed" sub={<RootLink i={pays()} more={{ f: f().id }} />} />
+      <div class="ba"><span>Now</span><CauseBar totals={a.ledger(pays()).totals} of={elapsed(pays())} h={16} /><span class="num">{ms(elapsed(pays()))}</span>
+        <span>Then</span><Show when={r()?.after} fallback={<span class="sub wait">{stuck() ? 'This browser does not run the replay.' : !r() ? 'Replaying…' : r()!.invalid ?? r()!.whys[r()!.why[pays()]]}</span>}>{z => <CauseBar totals={scale(z().totals, r()!.now[pays()])} of={elapsed(pays())} h={16} />}</Show><span class="num">{r()?.after ? ms(r()!.now[pays()]) : ''}</span></div>
     </Show>
     <div class="acts"><Show when={ex() >= 0}><button class="btn primary" onClick={() => openFinding(f())}>Open the example</button></Show><Show when={f().change}><button class="btn" onClick={() => go({ v: 'whatif', w: `${f().id}:${first(f())}`, s: undefined })}>Try in What if</button></Show><Copy label="Copy for an agent" text={prompt} /></div>
     <Head t="Evidence" />
