@@ -86,10 +86,13 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     hRun: new Int32Array(H).fill(-1), hSvc: new Float64Array(H), hSkip: new Uint8Array(H), reqIn: new Map(), relIn: new Map(),
     r0: new Int32Array(roots.length).fill(-1), r0Off: new Float64Array(roots.length), r0Lead: new Float64Array(roots.length).fill(NaN), r1: new Int32Array(roots.length).fill(-1), r1Off: new Float64Array(roots.length), r1Tail: new Float64Array(roots.length), losers: new Map(),
   };
+  // When the stretch of work with no idle gap that holds each run began. A run was not ready before that: an idle thread would have run it.
+  const busyFrom = new Float64Array(M);
+  for (let r = 0; r < M; r++) busyFrom[r] = r > 0 && runs[r - 1].thread === runs[r].thread && runs[r].t0 - runs[r - 1].t1 < 50 ? busyFrom[r - 1] : runs[r].t0;
   for (let n = 0; n < nodes.length; n++) {
     const nd = nodes[n], h = g.nodeHold[n];
     for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) {
-      const r = g.nr[j], run = runs[r], hi = ready(g, n, r)[1];
+      const r = g.nr[j], run = runs[r], known = ready(g, n, r)[1], hi = Math.max(known, busyFrom[r]), late = hi - known;
       P.dur[r] = run.t1 - run.t0;
       P.lat[r] = Math.max(0, run.t0 - Math.max(hi, r > g.trAt[run.thread] ? runs[r - 1].t1 : -Infinity));
       P.cls[r] = nd.kind === 'tick' ? 0 : nd.kind === 'reaction' ? 1 : 2;
@@ -100,7 +103,7 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
       const c = runHolding(g, nd.creator, nd.init), p = nd.kind === 'reaction' && nd.trigger >= 0 ? nodes[nd.trigger] : undefined;
       const q = p && p.settled >= 0 && p.settled <= run.t0 ? runHolding(g, p.settler, p.settled) : -1;
       if (q >= 0 && q !== r) {
-        P.pred[r] = q; P.off[r] = p!.settled - runs[q].t0;
+        P.pred[r] = q; P.off[r] = p!.settled - runs[q].t0; if (late > 0) P.wait[r] = hi - p!.settled;
         if (c >= 0 && c !== r) { P.pred2[r] = c; P.off2[r] = nd.init - runs[c].t0; }
         if (p!.settled > nd.init && nd.root >= 0 && nodes[p!.settler].root >= 0 && nodes[p!.settler].root !== nd.root) P.cross.push(r);
       } else if (c >= 0 && c !== r) { P.pred[r] = c; P.off[r] = nd.init - runs[c].t0; P.wait[r] = Math.max(0, hi - nd.init); }
@@ -137,7 +140,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
     if (L.joins.length) for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) {
       const r = on.has(g.rn[k]) ? -1 : firstRun(g, g.rn[k]);
-      if (r < 0 || runs[r].t0 < L.t0) continue;
+      // A run that comes from outside keeps its time in every replay. If a join needed it, no change could save a thing.
+      if (r < 0 || runs[r].t0 < L.t0 || (P.pred[r] < 0 && P.runHold[r] < 0)) continue;
       let lo = 0, hi = L.joins.length;
       while (lo < hi) { const m = (lo + hi) >> 1; if (L.joins[m].t < runs[r].t1) lo = m + 1; else hi = m; }
       const j = L.joins[lo];
@@ -223,7 +227,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
       default: { // a thread is free
         if (busy[id] > now) break;
         if (!queue[id].a.length) { idle[id] = 1; break; }
-        const r = queue[id].pop(), f = F(r), s = now + P.lat[r] * WF(r), t1 = s + P.dur[r] * f;
+        const r = queue[id].pop(), f = F(r), s = now + P.lat[r], t1 = s + P.dur[r] * f;
         start[r] = s; end[r] = t1; busy[id] = t1; push(t1, 3, id);
         for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true); }
         for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true);
@@ -290,9 +294,11 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     let r = 0;
     for (const s of rec.samples) {
       if (!has[s.stack]) continue;
-      if (r >= g.trAt[s.thread + 1] || r < g.trAt[s.thread] || runs[r].t0 >= s.t) r = g.trAt[s.thread];
-      while (r < g.trAt[s.thread + 1] && runs[r].t1 < s.t) r++;
-      if (r < g.trAt[s.thread + 1] && runs[r].t0 < s.t) out[r] += s.us;
+      // A sample stands for the time since the sample before it. Every run in that time gets its part.
+      const a = s.t - s.us, end = g.trAt[s.thread + 1];
+      if (r >= end || r < g.trAt[s.thread] || runs[r].t0 >= a) { let lo = g.trAt[s.thread], hi = end; while (lo < hi) { const k = (lo + hi) >> 1; if (runs[k].t1 <= a) lo = k + 1; else hi = k; } r = lo; }
+      while (r < end && runs[r].t1 <= a) r++;
+      for (let k = r; k < end && runs[k].t0 < s.t; k++) out[k] += Math.min(runs[k].t1, s.t) - Math.max(runs[k].t0, a);
     }
     for (let i = 0; i < out.length; i++) out[i] = runs[i].t1 > runs[i].t0 ? Math.min(1, out[i] / (runs[i].t1 - runs[i].t0)) : 0;
     shares.set(fn, out);

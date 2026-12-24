@@ -92,6 +92,8 @@ export function frameText(rec: Recording, f: Id): string {
   const fr = rec.frames[f];
   return !fr ? '' : fr.file ? `${fr.name} (${fr.file.split('/').pop()}:${fr.line})` : fr.name;
 }
+/** A frame by name and file, with no line number. */
+export const frameKey = (rec: Recording, f: Id): string => { const fr = rec.frames[f]; return !fr ? '' : fr.file ? `${fr.name} ${fr.file.split('/').pop()}` : fr.name; };
 /** A stack with a frame of the user's code for a node: its own, else that of the reaction that waits for it. -1: none. */
 export function stackOf(g: Graph, n: Id): Id {
   for (let i = 0; n >= 0 && i < 6; i++, n = g.waiter[n]) if (site(g.rec, g.rec.nodes[n].stack) >= 0) return g.rec.nodes[n].stack;
@@ -99,7 +101,7 @@ export function stackOf(g: Graph, n: Id): Id {
 }
 /** Where in the user's code a stack is. A helper that several functions call hides the caller, so then the caller is named and the
  *  helper added: `loadUser → sleep (server.mjs:42)`. `frame` is the named frame. The CLI, the findings and the page all use this. */
-export function spot(g: Graph, stack: Id): { frame: Id; text: string } | undefined {
+export function spot(g: Graph, stack: Id): { frame: Id; text: string; /** The same with no line number: it stays the same when the code moves. */ key: string } | undefined {
   const rec = g.rec, s = stack >= 0 ? rec.stacks[stack] : undefined;
   if (!s) return undefined;
   let i = s.length - 1;
@@ -107,9 +109,9 @@ export function spot(g: Graph, stack: Id): { frame: Id; text: string } | undefin
   if (i < 0) return undefined;
   let j = i - 1;
   while (j >= 0 && (rec.frames[s[j]].kind !== 'own' || s[j] === s[i])) j--;
-  if (j < 0 || (g.callers.get(s[i])?.size ?? 0) < 2) return { frame: s[i], text: frameText(rec, s[i]) };
+  if (j < 0 || (g.callers.get(s[i])?.size ?? 0) < 2) return { frame: s[i], text: frameText(rec, s[i]), key: frameKey(rec, s[i]) };
   const c = rec.frames[s[j]];
-  return { frame: s[j], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})` };
+  return { frame: s[j], text: `${c.name} → ${rec.frames[s[i]].name} (${c.file.split('/').pop()}:${c.line})`, key: `${c.name} > ${frameKey(rec, s[i])}` };
 }
 /** Where in the user's code a node was made, in words. '' when no frame of the user's code is known. */
 export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n))?.text ?? '';

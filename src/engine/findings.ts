@@ -1,15 +1,15 @@
 /** Ranked findings over the whole recording. Each one says what happened, how it is known, what a fix would save and what then
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
-import { frameText, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
+import { frameText, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, type Ledger, type Seg } from './ledger.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 
-export type Kind = 'loop-blocked' | 'own-code' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'unknown';
+export type Kind = 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'unknown';
 /** One line of proof. The ids say what to select on the page. */
 export type Evidence = { text: string; root?: Id; node?: Id; t0?: Us; t1?: Us; resource?: Id; frame?: Id };
 export type Finding = {
-  /** F1, F2, ... by rank. `key` stays the same between recordings of one app. */
+  /** F1, F2, ... by rank. `key` is made of names only (root, resource, function and file), so it is the same in another recording of the app. */
   id: string; key: string; kind: Kind;
   title: string;
   evidence: Evidence[];
@@ -48,7 +48,7 @@ export function ms(us: number): string {
 const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 'threadpool']);
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
-type Group = { kind: Kind; key: string; per: Map<Id, { us: number; seg: Seg }>; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]> };
+type Group = { kind: Kind; key: string; per: Map<Id, { us: number; seg: Seg }>; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: as many as a few seconds allow. */ replays?: number } = {}): Finding[] {
   const rec = g.rec, { roots, nodes, runs, samples } = rec, groups = new Map<string, Group>();
@@ -57,7 +57,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   const hit = (kind: Kind, key: string, root: Id, seg: Seg, us = seg.t1 - seg.t0): Group => {
     const k = `${kind}|${key}`;
     let x = groups.get(k);
-    if (!x) groups.set(k, x = { kind, key: k, per: new Map(), total: 0, set: new Set(), nodes: new Map(), doing: new Map(), num: new Map() });
+    if (!x) groups.set(k, x = { kind, key: k, per: new Map(), total: 0, set: new Set(), nodes: new Map(), doing: new Map(), num: new Map(), who: new Map() });
     const p = x.per.get(root);
     if (!p) x.per.set(root, { us, seg }); else { p.us += us; if (seg.t1 - seg.t0 > p.seg.t1 - p.seg.t0) p.seg = seg; }
     x.total += us;
@@ -77,7 +77,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     while (b < segs.length - 1 && ok(segs[b + 1])) b++;
     return [segs[a].t0, segs[b].t1];
   };
-  const frameOf = (n: Id) => spot(g, stackOf(g, n))?.frame ?? -1;
+  const fkey = (n: Id) => spot(g, stackOf(g, n))?.key ?? '';
+  const rkey = (r: Id) => `${g.resources[r].kind} ${g.resources[r].name}`;
   const topFn = (th: Id, t0: Us, t1: Us): { frame: Id; text: string; us: number } | undefined => {
     if (th < 0) return undefined;
     let lo = tsAt[th], hi = tsAt[th + 1];
@@ -91,6 +92,44 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     for (const x of sum.values()) if (!best || x.us > best.us) best = x;
     return best;
   };
+  /** Own code on the path of one root, by the user's function that samples show. Each entry is a function with all that it calls.
+   *  From the top of the stacks, go down while one function has most of the time. Where the time splits, each part is an entry.
+   *  A helper that several functions call gives way to its caller. */
+  const byFunction = (L: Ledger): { frame: Id; deep: Id; us: number }[] => {
+    if (!samples.length) return [];
+    const frame = [-1], parent = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>();
+    for (const s of L.segs) {
+      if (s.cause !== 'run' || s.via || s.thread < 0) continue;
+      let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
+      while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= s.t0) lo = m + 1; else hi = m; }
+      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < s.t1; lo++) {
+        if (offCpu(rec, samples[lo].stack)) continue;
+        const us = Math.min(samples[lo].t, s.t1) - Math.max(samples[lo].t - samples[lo].us, s.t0);
+        let v = 0;
+        incl[0] += us;
+        const st = rec.stacks[samples[lo].stack];
+        for (let k = 0; k < st.length; k++) if (rec.frames[st[k]].kind === 'own' && st.indexOf(st[k]) === k) all.set(st[k], (all.get(st[k]) ?? 0) + us);
+        for (const f of st) {
+          if (rec.frames[f].kind !== 'own' || frame[v] === f) continue;
+          const k = `${v}|${f}`;
+          let c = at.get(k);
+          if (c === undefined) { c = frame.push(f) - 1; parent.push(v); incl.push(0); kids.push([]); kids[v].push(c); at.set(k, c); }
+          incl[c] += us; v = c;
+        }
+      }
+    }
+    const T = incl[0], out: { frame: Id; deep: Id; us: number }[] = [], scale = T > 0 ? L.cpuOnPath / T : 0;
+    const walk = (v: number, head: number) => {
+      const dom = kids[v].find(c => incl[c] >= 0.8 * incl[v]), sig = kids[v].filter(c => incl[c] >= 0.05 * T);
+      if (dom !== undefined) return walk(dom, head);
+      if (sig.length >= 2 && sig.reduce((a, c) => a + incl[c], 0) >= 0.6 * incl[v]) { for (const c of sig) walk(c, c); return; }
+      let h = head >= 0 ? head : v;
+      while (head < 0 && parent[h] > 0 && (g.callers.get(frame[h])?.size ?? 0) >= 2) h = parent[h];
+      if (h > 0 && !out.some(o => o.frame === frame[h])) out.push({ frame: frame[h], deep: frame[v], us: all.get(frame[h])! * scale }); // all of the function, from any caller
+    };
+    if (T > 0) walk(0, -1);
+    return out.sort((a, b) => b.us - a.us);
+  };
   const where = (n: Id) => placeOf(g, n);
   const what = (n: Id) => (g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nodes[n].io?.detail || where(n) || nodes[n].type;
 
@@ -98,37 +137,51 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const i = L.root, E = L.t1 - L.t0, name = roots[i].name;
     if (L.open || E <= 0) continue;
     let longest: Seg | undefined;
-    const waits: Seg[] = [], taken = new Set<Id>();
+    const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Set<Id>; seg: Seg }>();
     for (const s of L.segs) {
       if (s.via) {
-        const x = hit(s.cause === 'lock' ? 'lock-wait' : s.cause === 'pool' ? 'pool-wait' : 'other-root', s.by.resource >= 0 ? `r${s.by.resource}` : `${s.cause}|${roots[s.via.root].name}`, i, s);
+        const x = hit(s.cause === 'lock' ? 'lock-wait' : s.cause === 'pool' ? 'pool-wait' : 'other-root', s.by.resource >= 0 ? rkey(s.by.resource) : `${s.cause}|${roots[s.via.root].name}`, i, s);
         x.set.add(s.via.root); x.doing.set(s.doing!, (x.doing.get(s.doing!) ?? 0) + s.t1 - s.t0);
       } else if (s.cause === 'queued') {
         if (s.by.node < 0 || s.by.root === i) continue;
-        const x = hit('loop-blocked', s.by.root >= 0 ? roots[s.by.root].name : `|${frameOf(s.by.node)}`, i, s);
+        const x = hit('loop-blocked', s.by.root >= 0 ? roots[s.by.root].name : `|${fkey(s.by.node)}`, i, s), w = x.who.get(i) ?? x.who.set(i, new Map()).get(i)!;
+        w.set(s.by.root, (w.get(s.by.root) ?? 0) + s.t1 - s.t0);
         if (s.by.root >= 0) x.set.add(s.by.root); else x.nodes.set(-1, [...new Set([...(x.nodes.get(-1) ?? []), s.by.node])]);
-      } else if (s.cause === 'lock' || s.cause === 'pool') { if (s.by.root >= 0) hit(`${s.cause}-wait`, `r${s.by.resource}`, i, s).set.add(s.by.root); else hit(`${s.cause}-wait`, `r${s.by.resource}`, i, s); }
-      else if (s.cause === 'threadpool' && s.by.resource >= 0) hit('threadpool-queue', `r${s.by.resource}`, i, s);
+      } else if (s.cause === 'lock' || s.cause === 'pool') { if (s.by.root >= 0) hit(`${s.cause}-wait`, rkey(s.by.resource), i, s).set.add(s.by.root); else hit(`${s.cause}-wait`, rkey(s.by.resource), i, s); }
+      else if (s.cause === 'threadpool' && s.by.resource >= 0) hit('threadpool-queue', rkey(s.by.resource), i, s);
       else if (s.cause === 'gc') hit('gc', '', i, s);
       else if (s.cause === 'unknown') hit('unknown', name, i, s);
       else if (s.cause === 'run' && s.root === i) { if (!longest || s.t1 - s.t0 > longest.t1 - longest.t0) longest = s; }
-      else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) waits.push(s);
+      else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) {
+        waits.push(s);
+        const k = `${s.cause}|${fkey(s.node)}`, m = loops.get(k) ?? loops.set(k, { us: 0, nodes: new Set(), seg: s }).get(k)!;
+        m.us += s.t1 - s.t0 - s.stall; m.nodes.add(s.node); // not the part that may be time in the queue of a busy loop if (s.t1 - s.t0 > m.seg.t1 - m.seg.t0) m.seg = s;
+      }
+    }
+    // The same wait from one place, many times: a yield in a loop, or one call for each item.
+    for (const [k, m] of loops) if (m.nodes.size >= 8 && m.us >= Math.max(5000, 0.05 * E)) {
+      const x = hit('many-waits', `${name}|${k}`, i, m.seg, m.us);
+      x.nodes.set(i, [...m.nodes]); for (const n of m.nodes) taken.add(n);
     }
     const ownUs = L.cpuOnPath + (L.totals.self ?? 0);
-    if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) hit('own-code', name, i, longest, ownUs);
+    if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) {
+      const fns = byFunction(L).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
+      for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, f.us); x.num.set(i, [f.frame, f.deep, ownUs]); }
+      if (!fns.length) hit('own-code', name, i, longest, ownUs);
+    }
 
     // Waits that ran one after the other: each began when the one before was done.
     let chain: Seg[] = [], best: Seg[] = [], bestUs = 0;
     const close = () => { const d = chain.map(s => s.t1 - s.t0), us = d.reduce((a, b) => a + b, 0) - Math.max(0, ...d); if (chain.length > 1 && us > bestUs) { best = chain; bestUs = us; } };
     for (const s of waits) {
       const a = chain[chain.length - 1];
-      if (s.t1 - s.t0 < 1000) continue;
+      if (s.t1 - s.t0 < 1000 || taken.has(s.node)) continue;
       if (a && s.node !== a.node && nodes[s.node].init >= a.t1 && s.t0 - a.t1 <= Math.max(500, 0.2 * Math.min(s.t1 - s.t0, a.t1 - a.t0))) chain.push(s);
       else { close(); chain = [s]; }
     }
     close();
     if (bestUs >= Math.max(1000, 0.05 * E)) {
-      const x = hit('serial-awaits', `${name}|${best.map(s => frameOf(s.node)).join()}`, i, best.reduce((a, b) => b.t1 - b.t0 > a.t1 - a.t0 ? b : a), bestUs);
+      const x = hit('serial-awaits', `${name}|${best.map(s => fkey(s.node)).join()}`, i, best.reduce((a, b) => b.t1 - b.t0 > a.t1 - a.t0 ? b : a), bestUs);
       x.nodes.set(i, best.map(s => s.node)); x.num.set(i, best.map(s => s.t1 - s.t0));
       for (const s of best) taken.add(s.node);
     }
@@ -138,15 +191,15 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       if (run < 0 || d < 1000 || !L.off.length) continue;
       const sibs = L.off.filter(o => o.slack >= 0 && o.t1 >= 0 && nodes[o.node].creator === nd.creator && runHolding(g, nd.creator, nodes[o.node].init) === run);
       const next = Math.max(0, ...sibs.map(o => o.t1 - o.t0));
-      if (!sibs.length || d < 2 * next || d - next < Math.max(1000, 0.05 * E) || taken.has(s.node)) continue;
-      const x = hit('slow-branch', `${name}|${frameOf(s.node)}`, i, s, d - next);
+      if (!sibs.length || taken.has(s.node) || d < 2 * next || d - next < Math.max(1000, 0.05 * E) || taken.has(s.node)) continue;
+      const x = hit('slow-branch', `${name}|${fkey(s.node)}`, i, s, d - next);
       x.nodes.set(i, [s.node]); x.num.set(i, [d, next, sibs.length]); taken.add(s.node);
     }
     for (const s of waits) if (s.cause !== 'timer' && !taken.has(s.node) && s.t1 - s.t0 >= Math.max(2000, 0.5 * E)) {
       // One call can be several nodes, such as a child process and its pipes: all I/O that the same run began.
       const nd = nodes[s.node], run = runHolding(g, nd.creator, nd.init), mates = [s.node];
       for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) { const m = g.rn[k]; if (m !== s.node && nodes[m].io && nodes[m].creator === nd.creator && firstRun(g, m) >= 0 && runHolding(g, nd.creator, nodes[m].init) === run) mates.push(m); }
-      hit('slow-wait', `${name}|${s.cause}|${frameOf(s.node)}`, i, s).nodes.set(i, mates);
+      hit('slow-wait', `${name}|${s.cause}|${(nodes[s.node].io?.detail ?? '').replace(/\d+|'[^']*'|"[^"]*"/g, '?')}|${fkey(s.node)}`, i, s).nodes.set(i, mates);
     }
   }
 
@@ -168,7 +221,20 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         // The whole wait in the queue, also when GC or other runs cut it into pieces.
         const [a, b] = f.at = stretch(ex, s, y => y.node === s.node && !y.via && (y.cause === 'queued' || y.cause === 'self' || y.cause === 'gc'));
         const fn = topFn(s.thread, a, b), who = s.by.root;
-        f.title = `${who < 0 ? 'Code of no request' : roots[who].name === name ? `Another ${name}` : 'Another request'} blocked the loop for ${ms(top.us)} of ${name} (${ms(E)}).`;
+        const others = [...(x.who.get(ex) ?? [])].sort((p, q) => q[1] - p[1]), crowd = others.length >= 3 && others[0][1] < 0.5 * top.us;
+        f.title = crowd ? `The loop was busy with ${others.length} other requests for ${ms(top.us)} of ${name} (${ms(E)}).`
+          : `${who < 0 ? 'Code of no request' : roots[who].name === name ? `Another ${name}` : 'Another request'} blocked the loop for ${ms(top.us)} of ${name} (${ms(E)}).`;
+        if (crowd) {
+          ev(`${label(ex)} waited in the queue of the loop ${ms(top.us)} in all. The longest wait is ${ms(b - a)}.`, { root: ex, t0: a, t1: b });
+          ev(`No one request is most of it. The largest is ${label(others[0][0])}: ${ms(others[0][1])}.`, { root: others[0][0] });
+          ev(fn ? `In the longest wait, samples put ${ms(fn.us)} in ${fn.text}.` : '', { frame: fn?.frame });
+          ev(many);
+          f.how = 'The recorder timed each run on the thread.';
+          f.change = [...x.set].map(root => ({ speed: { root }, k: Infinity }));
+          f.saving.text = `${ms(top.us)} on this root, with the loop to itself.`;
+          f.next = fn ? `Make ${rec.frames[fn.frame].name} shorter or move it off the loop. Many requests run it.` : 'Find the code that all of them run. Make it shorter, or move it off the loop.';
+          break;
+        }
         ev(`${label(ex)} was ready ${ms(a - roots[ex].t0)} after its start. Its code ran ${ms(b - a)} later.`, { root: ex, t0: a, t1: b });
         ev(`In between, the loop ran ${label(who)}${fn ? `: ${fn.text} ${ms(fn.us)}` : where(s.by.node) ? `: ${where(s.by.node)}` : ''}.`, { root: who, node: s.by.node, t0: a, t1: b, frame: fn?.frame });
         ev(many);
@@ -178,7 +244,35 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.next = `Move ${fn ? rec.frames[fn.frame].name : 'that code'} off the loop: a worker thread, or smaller pieces.`;
         break;
       }
+      case 'many-waits': {
+        const ns = x.nodes.get(ex)!, timer = s.cause === 'timer', asked = timer ? ns.map(m => nodes[m].delay).sort((p, q) => p - q)[ns.length >> 1] : 0, mean = top.us / ns.length;
+        f.title = `${name} awaits ${timer ? `a ${ms(asked)} timer` : `one ${CAUSE_TEXT[s.cause]} call`} ${ns.length.toLocaleString('en-US')} times: ${ms(top.us)} of ${ms(E)}.`;
+        ev(`The waits come from ${where(s.node) || what(s.node)}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1 });
+        ev(timer && mean > 1.2 * asked ? `Each asks for ${ms(asked)} and takes ${ms(mean)} on average. The thread was idle: each wake-up came late.` : `Each takes ${ms(mean)} on average. The longest takes ${ms(s.t1 - s.t0)}.`);
+        ev(n > 1 ? `${plural(n, 'root')} waited ${ms(x.total)} in all.` : '');
+        f.known = 'measured'; f.how = 'The recorder timed each wait.';
+        f.change = rootIds.flatMap(r => x.nodes.get(r)!.map(node => ({ speed: { node }, k: Infinity })));
+        f.saving.text = `${ms(top.us)} on this root, with those waits removed.`;
+        f.limits = `The rest of the path: ${ms(E - top.us)}.`;
+        f.next = timer && asked <= 1000 ? 'Yield with setImmediate or a MessageChannel, or yield less often.' : timer ? 'Wait once for the whole loop, or wait less often.' : 'Do one call for all the items, or start the calls together.';
+        break;
+      }
       case 'own-code': {
+        const split = x.num.get(ex);
+        if (split) {
+          const [fr, deep, ownUs] = split, fname = rec.frames[fr].name;
+          f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
+          ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
+          ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
+          ev(n > 1 ? `${plural(n, 'root')} spend ${ms(x.total)} there in all.` : '');
+          f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
+          f.change = [{ speed: { fn: fr }, k: 2 }];
+          f.saving.us = x.total / 2; f.saving.worst = top.us / 2;
+          f.saving.text = `${ms(top.us / 2)} on this root, if ${fname} is 2 times faster.`;
+          f.limits = `The rest of the path: ${ms(E - top.us)}.`;
+          f.next = `Profile ${fname}. CPU is the path here.`;
+          break;
+        }
         // One stretch of code, also when GC or a new callback cuts it into pieces.
         const [a, b] = f.at = stretch(ex, s, y => !y.via && (y.cause === 'run' || y.cause === 'self' || y.cause === 'gc'));
         const fn = topFn(s.thread, a, b);
@@ -292,14 +386,17 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   // A replay costs about one pass over all runs. Give it to the findings with the most to save.
   const rank = (a: Finding, b: Finding) => +a.minor - +b.minor || b.saving.us - a.saving.us || (a.kind === 'off-path-cpu' ? -1 : 0);
   out.sort(rank);
-  let left = opts.replays ?? Math.max(2, Math.min(12, Math.floor(3e6 / (runs.length + 1))));
+  let left = opts.replays ?? 12;
+  const t0 = Date.now();
   for (const f of out) {
-    if (!f.change || f.minor || left-- <= 0) continue;
+    if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 800)) continue;
     const r = replay(f.change), o = r.of(f.exemplar);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     let us = 0;
     for (const i of f.roots) { const x = r.of(i); if (x.verdict !== 'invalid') us += Math.max(0, x.saves); }
-    f.saving = { us, worst: o.saves, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(o.saves)}`) };
+    // A bound: the time lies between two replays. "Up to" names the better one.
+    const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
+    f.saving = { us: Math.max(us, 0), worst: best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(best)}`) };
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now > 0) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }
@@ -333,7 +430,7 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   if (best < 0 || !n) return undefined;
   const us = total.get(best)!, name = rec.frames[best].name;
   return {
-    id: '', key: `off-path-cpu|${name}`, kind: 'off-path-cpu', roots: [], exemplar: -1, at: [0, 0],
+    id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', roots: [], exemplar: -1, at: [0, 0],
     title: `Do not optimize ${name}. It is ${Math.round(100 * us / all)}% of CPU and on no critical path.`,
     evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'root')}.` }],
     known: 'measured', how: samples.length ? 'Samples are joined to the runs of each ledger.' : 'Runs are joined to each ledger.', minor: false,
