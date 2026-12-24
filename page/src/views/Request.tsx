@@ -180,7 +180,7 @@ function Canvas(p: { i: Id }) {
           <Show when={drag()}>{d => <rect x={d()[0]} width={d()[1] - d()[0]} y={0} height={H()} fill={P().accent} fill-opacity=".14" stroke={P().accent} stroke-opacity=".5" />}</Show>
         </g>
       </svg>
-      <div class="reqkey"><For each={GROUPS.filter(g => used().has(g))}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><i class="dot pale" />Open, not on the path</span><span class="sub">Drag to zoom. Arrow keys step through the blocks.</span></div>
+      <div class="reqkey"><For each={GROUPS.filter(g => used().has(g) || g === 'blocked' && (L().totals.queued ?? 0) > 0)}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><i class="dot pale" />Open, not on the path</span><span class="sub">Drag to zoom. Arrow keys step through the blocks.</span></div>
       <Story L={L()} pick={pick} on={isOn} rowOf={b => model().rowOf(b.seg)} who={who} />
     </div>
   </div>;
