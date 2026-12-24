@@ -468,7 +468,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   let left = opts.replays ?? 12;
   const t0 = Date.now();
   for (const f of out) {
-    if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 800)) continue;
+    if (!f.change || f.minor || left-- <= 0 || (opts.replays === undefined && Date.now() - t0 > 2000)) continue;
     const r = replay(f.change), o = r.of(f.exemplar);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
@@ -477,8 +477,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     // A bound: the time lies between two replays. "Up to" names the better one.
     const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
     const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
-    f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : ''}${ms(best)}`) };
-    f.weight = tenth.has(f) ? 5 * f.saving.us : f.saving.us;
+    // The unchanged replay of this request is a little off: the saving is good to about that much.
+    const about = o.verdict === 'replay' && o.off > 0.01 * o.was;
+    f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
+    f.weight = Math.max(0, (tenth.has(f) ? 5 * f.saving.us : f.saving.us) - (about ? o.off : 0));
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(f.exemplar); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
   }

@@ -27,6 +27,8 @@ export type Outcome = {
   /** Why the verdict is not `replay`. */
   why: string;
   known: Known;
+  /** How far the unchanged replay of this root is from its recorded time. A saving is good to about this much. */
+  off: Us;
 };
 /** What takes up the time that the change did not save. */
 export type Limit = { cause: Cause; root: Id; resource: Id; node: Id; was: Us; now: Us };
@@ -228,7 +230,8 @@ function plan(g: Graph, ledgerOf: (r: Id) => Ledger): Plan {
   roots.forEach((R, i) => {
     if (R.t1 < 0 || R.last < 0) return;
     const L = ledgerOf(i), on = new Set(L.path);
-    for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
+    // A timer that never ran and was due before the root ended was cancelled: it is no contender.
+    for (const o of L.off) if (o.t1 < 0 ? nodes[o.node].kind === 'timer' && nodes[o.node].init + nodes[o.node].delay > L.t1 : o.t1 > L.t1) { const l = P.losers.get(i), x: [Id, Id] = [o.node, firstRun(g, o.node)]; if (l) l.push(x); else P.losers.set(i, [x]); }
     // Each run of the root that is off the path and ended before a join of the path: the join may need it.
     if (L.joins.length) for (let k = g.rnAt[i]; k < g.rnAt[i + 1]; k++) {
       const r = on.has(g.rn[k]) ? -1 : firstRun(g, g.rn[k]);
@@ -381,12 +384,12 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
 const EPS = 1e-6;
 
 /** Makes `replay(changes)` for one recording. The plan and the unchanged replay are made once, at the first call. */
-export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** Roots whose unchanged replay is within 1% of the recording. */ gate(root: Id): boolean; base(root: Id): number; starts(): Float64Array } {
+export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledger(rec, r)): { replay(changes: Change[]): Replay; /** How far the unchanged replay of a root is from its recorded time: in microseconds (more than 0: the replay is longer), and as a share of that time. NaN: no replay. */ gate(root: Id): { off: Us; share: number }; base(root: Id): number; starts(): Float64Array } {
   const g = graph(rec), { nodes, runs, roots } = rec;
   let P: Plan | undefined, base: Sim | undefined;
   const none = (): Mods => ({ f: null, wf: null, cap: g.resources.map(r => r.capacity), hf: g.resources.map(() => 1) });
   const init = () => { P ??= plan(g, ledgerOf); base ??= simulate(P, none(), true); return P; };
-  const gate = (i: Id) => { init(); const was = roots[i].t1 - roots[i].t0; return roots[i].t1 >= 0 && Math.abs(base!.el[i] - was) <= 0.01 * was; };
+  const gate = (i: Id) => { init(); const was = roots[i].t1 - roots[i].t0, off = roots[i].t1 < 0 || Number.isNaN(base!.el[i]) ? NaN : base!.el[i] - was; return { off, share: Math.abs(off) / was }; };
   let shares: Map<Id, Float64Array> | undefined;
   /** For each run, the share of its time that samples put in function fn. */
   const share = (fn: Id): Float64Array => {
@@ -458,7 +461,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     for (const r of P.cross) { const q = P.pred[r], c = P.pred2[r], n = nodes[runs[r].node]; if (c >= 0 && A.start[q] + P.off[r] * F(q) <= A.start[c] + P.off2[r] * F(c)) flipped.set(n.root, (flipped.get(n.root) ?? 0) + nodes[n.trigger].settled - n.init); }
     const of = (i: Id): Outcome => {
       const was = roots[i].t1 < 0 ? rec.meta.end - roots[i].t0 : roots[i].t1 - roots[i].t0;
-      const out = (verdict: Verdict, why: string, now = was, low = now): Outcome => ({ root: i, was, now, low, saves: was - now, verdict, why, known: verdict === 'bound' ? 'bound' : inferred ? 'inferred' : 'measured' });
+      const out = (verdict: Verdict, why: string, now = was, low = now): Outcome => ({ root: i, was, now, low, saves: was - now, verdict, why, known: verdict === 'bound' ? 'bound' : inferred ? 'inferred' : 'measured', off: Math.abs(gate(i).off) || 0 });
       if (invalid) return out('invalid', invalid);
       if (roots[i].t1 < 0) return out('invalid', 'This request did not end in the recording.');
       if (Number.isNaN(base!.el[i])) return out('invalid', 'No recorded run holds the start and the end of this request.');
@@ -484,7 +487,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);
       if (roomy) return out('bound', 'The lock or pool is inferred from who waited for whom. The time lies between no change and no wait for it at all.', now, low);
       if (P.stock.has(i)) return out('bound', 'This request uses a home-made lock or pool. A replay cannot see who takes it with no wait.', now, low);
-      if (!gate(i)) return out('bound', 'The unchanged replay does not give back the recorded time of this request.', now, low);
+      // An error of the unchanged replay that is small against the saving leaves the saving as it is, to about that error.
+      const err = gate(i);
+      if (err.share > 0.01 && Math.abs(err.off) > 0.2 * Math.abs(was - now)) return out('bound', `The unchanged replay of this request is ${Math.round(100 * err.share)}% off its recorded time.`, now, low);
       if (low < now - EPS) return out('bound', 'Work that no path waited for now ends at another time. A join may need it.', now, low);
       if (pooled.has(i)) return out('bound', 'A lock or pool between these steps may make them wait in turn.', now, low);
       if (capacity) return out('bound', 'More work at one time can make each piece of work slower.', now, low);

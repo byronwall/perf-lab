@@ -101,18 +101,23 @@ export function analyze(rec: Recording) {
   };
   const fnd = (): Finding[] => fs ??= findings(g, ledgers(), R.replay);
   /** Fixes that do not add up. For each two of the first 6 findings with a change to replay: the saving of each alone and of both,
-   *  over all requests, when the two alone differ from both by over 10%. Less than the sum: they hide the same wait, or the second
-   *  waits behind the first. More: each alone only moves the wait to the other. Stops after about 5 s of replays. */
+   *  over the requests of the two, when the two alone differ from both by over 10%. Less than the sum: they hide the same wait, or the second
+   *  waits behind the first. More: each alone only moves the wait to the other. Stops after about 4 s of replays. */
   let prs: Pair[] | undefined;
   const pairs = (): Pair[] => {
     if (prs) return prs;
     const top = fnd().filter(f => f.change && !f.minor).slice(0, 6), t0 = Date.now(), out: Pair[] = [];
-    // A finding whose own replay is not valid on its example has no number to add.
-    const alone = top.map(f => { if (Date.now() - t0 > 2000) return NaN; const r = R.replay(f.change!); return r.of(f.exemplar).verdict === 'invalid' ? NaN : Math.max(0, r.saves); });
+    // Each saving is over the requests of the two findings, the same set for all three replays. A request that gets slower counts as 0.
+    // A finding whose replay is not valid on its example has no number to add.
+    const reps = top.map(f => { if (Date.now() - t0 > 2000) return undefined; const r = R.replay(f.change!); return r.of(f.exemplar).verdict === 'invalid' ? undefined : r; });
+    const over = (r: Replay, ids: Set<Id>) => { let us = 0; for (const i of ids) { const o = r.of(i); if (o.verdict !== 'invalid') us += Math.max(0, o.saves); } return us; };
     for (let i = 0; i < top.length; i++) for (let j = i + 1; j < top.length; j++) {
-      if (Number.isNaN(alone[i]) || Number.isNaN(alone[j]) || Date.now() - t0 > 5000) continue;
-      const both = Math.max(0, R.replay([...top[i].change!, ...top[j].change!]).saves), sum = alone[i] + alone[j];
-      if (Math.abs(both - sum) > 0.1 * Math.max(both, sum) && Math.abs(both - sum) >= 1000) out.push({ a: top[i].id, b: top[j].id, alone: [alone[i], alone[j]], both });
+      const A = reps[i], B = reps[j];
+      if (!A || !B || Date.now() - t0 > 4000) continue;
+      const ids = new Set([...top[i].roots, ...top[j].roots]), AB = R.replay([...top[i].change!, ...top[j].change!]);
+      if (AB.of(top[i].exemplar).verdict === 'invalid' || AB.of(top[j].exemplar).verdict === 'invalid') continue;
+      const alone: [Us, Us] = [over(A, ids), over(B, ids)], both = over(AB, ids), sum = alone[0] + alone[1];
+      if (Math.abs(both - sum) > 0.1 * Math.max(both, sum) && Math.abs(both - sum) >= 1000) out.push({ a: top[i].id, b: top[j].id, alone, both });
     }
     return prs = out.sort((x, y) => Math.abs(y.both - y.alone[0] - y.alone[1]) - Math.abs(x.both - x.alone[0] - x.alone[1]));
   };
@@ -144,7 +149,7 @@ export function analyze(rec: Recording) {
     findings: (opts?: { replays?: number }): Finding[] => opts ? findings(g, ledgers(), R.replay, opts) : fs ??= findings(g, ledgers(), R.replay),
     replay: (changes: Change[]): Replay => R.replay(changes),
     replayer: R,
-    /** True when the unchanged replay gives back the recorded time of the root within 1%. */
+    /** How far the unchanged replay of a root is from its recorded time: `off` in microseconds, `share` of that time. */
     gate: R.gate,
   };
 }
