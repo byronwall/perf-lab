@@ -35,7 +35,19 @@ async function record(cmd: string[]): Promise<Analysis> {
 const near = (ms: number, expected: number, what: string, late = 40) => assert.ok(ms > expected - 3 && ms < expected + late, `${what}: ${ms.toFixed(1)} ms, expected about ${expected}`);
 
 function check(a: Analysis, truth: any) {
+  // What must hold on any recording. No view changes what another reads: the stalls are the same when the findings are read first.
+  // The parts of a stall are at most its time. A finding's number, by how it is known, adds up to that number, and no text has a
+  // negative time. (tmp/check-all.ts checks this and more on every recording in tmp/.)
+  const st = a.stalls(), other = analyze(a.rec);
+  other.findings({ replays: 0 });
+  assert.deepEqual(other.stalls(), st);
+  for (const x of st) assert.ok(x.parts.reduce((v, p) => v + p.us, 0) <= x.t1 - x.t0 + 1, `stall parts ${JSON.stringify(x)}`);
   const { roots } = a.rec, fs = a.findings();
+  for (const f of fs) {
+    const c = f.certain, cost = f.cost.reduce((v, y) => v + y.us, 0);
+    assert.ok(c.measured >= 0 && c.inferred >= 0 && c.bound >= 0 && (!f.cost.length || Math.abs(c.measured + c.inferred + c.bound - cost) <= 1), `certainty of ${f.title}`);
+    for (const t of [f.title, f.how, f.limits, f.next, f.saving.text, ...f.evidence.map(e => e.text)]) assert.ok(!/(^|[\s(])-\d|NaN|undefined/.test(t), t);
+  }
   const of = (route: string) => roots.map((r, i) => ({ ...r, i, wall: (r.t1 - r.t0) / 1000 })).filter(r => r.name === `GET /${route}`).sort((x, y) => x.t1 - y.t1);
   const part = (i: number, ...causes: Cause[]) => causes.reduce((s, c) => s + (a.ledger(i).totals[c] ?? 0), 0) / 1000;
   const finding = (kind: Finding['kind'], route: string) => { const f = fs.find(f => f.kind === kind && roots[f.exemplar]?.name === `GET /${route}`); assert.ok(f, `no ${kind} finding for /${route}`); return f; };
