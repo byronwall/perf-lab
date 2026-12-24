@@ -75,16 +75,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const onThread = (a: Us, node: Id, th: Id, self: Id, forced = 0) => {
     const root = nodes[node].root, nd = nodes[node], io = nd.kind === 'timer' || nd.kind === 'io';
     const i0 = runAfter(g, th, a), end = g.trAt[th + 1];
-    if (self < 0 && runAfter(g, th, t - 1) - i0 > 64) {
-      // A queue behind hundreds of runs. One segment for each would make the ledger of a loaded server too large to hold.
-      // So the wait is cut into 16 parts of equal length, and each part names the run at its middle.
-      const step = (t - a) / 16;
-      for (let k = 15; k >= 0; k--) {
-        const x = Math.round(a + k * step), r = Math.min(runAfter(g, th, x + step / 2), end - 1), who = runs[r].node, c = own(who);
-        put(x, root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, 'inferred');
-      }
-      return;
-    }
+    const mark = rev.length, top = t;
     // Time in the queue after an estimate of when the I/O ended is itself an estimate.
     const ps = pieces(g, th, a, t), how = forced || (self < 0 && nd.kind === 'io' ? g.ioHow[node] : 0), guess = how > 1;
     for (let i = ps.length - 1; i >= 0; i--) {
@@ -105,6 +96,21 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
       else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }
     }
+    // A queue behind hundreds of runs. One segment for each would make the ledger of a loaded server too large to hold. So the time is
+    // cut into 16 windows. In each, every culprit root gets one segment with the sum of what its runs took there, and names its
+    // longest run. The sums are exact; only the place of a segment inside its window is not.
+    if (rev.length - mark <= 64) return;
+    const all = rev.splice(mark), step = (top - a) / 16, out: Seg[] = [];
+    let at = top;
+    for (let i = 0; i < all.length;) {
+      const w = Math.min(15, Math.floor((top - all[i].t1) / step)), m = new Map<string, { s: Seg; us: Us; long: Us }>();
+      for (; i < all.length && Math.min(15, Math.floor((top - all[i].t1) / step)) === w; i++) {
+        const x = all[i], d = x.t1 - x.t0, k = `${x.cause}|${x.doing}|${x.by.root}|${x.known}|${x.thread}|${x.est}|${x.by.root < 0 && x.cause !== 'unknown' ? x.by.node : ''}`, v = m.get(k);
+        if (!v) m.set(k, { s: x, us: d, long: d }); else { v.us += d; if (d > v.long) { v.long = d; v.s = x; } }
+      }
+      for (const v of m.values()) { out.push({ ...v.s, t1: at, t0: at - v.us }); at -= v.us; }
+    }
+    rev.push(...out);
   };
   /** For a reaction whose promise another root settled: how it waits for that root. */
   const foreign = (node: Id): Via | undefined => {

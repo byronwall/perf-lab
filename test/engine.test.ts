@@ -249,6 +249,21 @@ test('I/O that ends inside a long run of another request: the wait is the loop, 
   assert.equal(f2.next, 'Use the asynchronous form of readFileSync, or move the call to a worker thread.');
 });
 
+test('a queue behind more than 64 runs: each run gets the time it took, and idle time is not a queue', () => {
+  // A reads a file at 2. The answer is there at 3, but its callback runs at 500. In between, a socket of H runs 100 times for 1 ms,
+  // each 4.9 ms after the one before (5-6, 9.9-10.9, ...). So A was behind H for 100 ms. In the other 398 ms the loop was idle.
+  const b = builder(), A = b.root('A', 1, 501), H = b.root('H', 4, 496);
+  const a1 = b.entry(A, 1), F = b.io(A, 'fs', 2, 3, a1), S = b.io(H, 'net', 4, -1, -1);
+  b.run(a1, 1, 2);
+  for (let k = 0; k < 100; k++) b.run(S, 5 + 4.9 * k, 6 + 4.9 * k);
+  b.run(F, 500, 501);
+  Object.assign(b.rec.roots[A], { first: a1, last: F }); Object.assign(b.rec.roots[H], { first: S, last: S });
+  const L = analyze(b.done()).ledger(A);
+  assert.equal(sum(L.segs, s => s.cause === 'queued' && s.by.root === H), 100);
+  assert.equal(sum(L.segs, s => s.cause === 'fs'), 398);
+  assert.ok(L.segs.length <= 70, `${L.segs.length} segments`);
+});
+
 test('a root that had not ended: the ledger says what it waited for when the recording stopped', () => {
   const b = builder(), R = b.root('GET /slow', 0, -1), e = b.entry(R, 0), p = b.promise(R, 2, e), t = b.timer(R, 2, 500, e);
   b.reaction(R, 2, e, p); b.run(e, 0, 2);
