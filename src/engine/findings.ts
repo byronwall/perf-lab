@@ -55,7 +55,7 @@ export const RUNTIME = /^[A-Z0-9_]+$|^Timeout$|^Immediate$/;
 const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 'threadpool']);
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
-type Group = { kind: Kind; key: string; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
+type Group = { kind: Kind; key: string; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg; /** The part of `us` that is not measured. */ soft: number }>; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: as many as a few seconds allow. */ replays?: number } = {}): Finding[] {
   const rec = g.rec, { roots, nodes, runs, samples } = rec, groups = new Map<string, Group>();
@@ -66,7 +66,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     let x = groups.get(k);
     if (!x) groups.set(k, x = { kind, key: k, per: new Map(), total: 0, set: new Set(), wins: new Map(), ans: new Map(), codes: new Set(), nodes: new Map(), doing: new Map(), num: new Map(), who: new Map() });
     const p = x.per.get(root);
-    if (!p) x.per.set(root, { us, seg }); else { p.us += us; if (seg.t1 - seg.t0 > p.seg.t1 - p.seg.t0) p.seg = seg; }
+    const soft = seg.known === 'measured' ? 0 : us;
+    if (!p) x.per.set(root, { us, seg, soft }); else { p.us += us; p.soft += soft; if (seg.t1 - seg.t0 > p.seg.t1 - p.seg.t0) p.seg = seg; }
     x.total += us;
     return x;
   };
@@ -492,6 +493,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     f.weight = tenth.has(f) ? x.total / 2 : f.saving.us;
     const up = roots[ex].parent ?? -1;
     if (up >= 0 && x.kind !== 'unknown' && byRoot.get(up)?.segs.some(y => y.inside === ex)) ev(`${label(up)} waited for this request.`, { root: up });
+    // The number is a sum. It is measured only if all of it is.
+    const soft = x.per.get(ex)!.soft;
+    if (f.known === 'measured' && soft > 0.01 * top.us) { f.known = 'inferred'; f.how += ` ${ms(soft)} of the ${ms(top.us)} is inferred, not measured.`; }
     out.push(f);
   }
   const off = offPath(g, ledgers);
