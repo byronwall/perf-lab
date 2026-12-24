@@ -143,8 +143,15 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     } else if (last >= 0) { none(Math.max(runs[last].t1, stop), runs[last].node); n = runs[last].node; }
   }
 
+  // A broken recording can link nodes in a ring (a node that is its own creator). The walk must end on any input: the same node
+  // twice at one instant ends that branch as unknown, and so does a walk of more steps than the recording has nodes and runs.
+  const seen = new Set<Id>();
+  let at = t, left = 4 * (nodes.length + runs.length) + 1000;
   for (;;) {
     if (t <= stop) { const f = stack.pop(); if (!f) break; ({ n, stop, via } = f); continue; }
+    if (t !== at) { at = t; seen.clear(); }
+    if (seen.has(n) || left-- <= 0) { if (left <= 0) { stop = R.t0; stack.length = 0; } none(stop, n); continue; }
+    seen.add(n);
     // The run in which t lies; else the last run before t, and the gap between them has no known cause.
     let r = runHolding(g, n, t);
     if (r < 0 && n >= 0) r = runBefore(g, n, t);

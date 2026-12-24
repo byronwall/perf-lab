@@ -286,3 +286,29 @@ test('a call over a shared socket that another recorded process answered: a chan
   // K sleeps 10 from 54. With no sleep its timer is due at 54, but K's first run holds the thread to 54.2: K ends 9.8 sooner, and so does A.
   near(a.replay([{ speed: { node: kt }, k: Infinity }]).of(A).now, ms(56.2), 1, 'A with no sleep in K');
 });
+
+test('broken links: the engine ends on any recording, and each ledger still tiles its root', () => {
+  // Generated worlds with links set at random: a node that is its own creator, rings of creators and settlers, roots that end in any
+  // node, times that go back. Nothing of the answer is checked but that there is one.
+  for (let seed = 1; seed <= 60; seed++) {
+    const rec = simulate(world(seed, seed % 2 === 0)).rec, rnd = rng(seed * 7919), N = rec.nodes.length, pick = () => rnd.int(0, N - 1), root = () => rnd.int(0, rec.roots.length - 1);
+    for (let k = 0; k < 2 + N / 5; k++) {
+      const nd = rec.nodes[pick()], x = rnd.int(0, 7);
+      if (x === 0) nd.creator = rec.nodes.indexOf(nd);
+      else if (x === 1) nd.creator = pick();
+      else if (x === 2) nd.trigger = pick();
+      else if (x === 3) { nd.settler = pick(); nd.settled = nd.init + rnd.int(0, 5000); }
+      else if (x === 4) nd.init = rnd.int(0, rec.meta.end);
+      else if (x === 5) { const R = rec.roots[root()]; R.last = pick(); R.first = pick(); }
+      else if (x === 6) nd.root = root();
+      else rec.roots[root()].parent = root();
+    }
+    const a = analyze(rec);
+    rec.roots.forEach((R, i) => {
+      const L = a.ledger(i);
+      assert.equal(L.segs.reduce((s, x) => s + x.t1 - x.t0, 0), L.t1 - L.t0, `seed ${seed} root ${i}`);
+      assert.ok(L.segs.every((s, k) => s.t1 > s.t0 && (k === 0 || s.t0 === L.segs[k - 1].t1)), `seed ${seed} root ${i}`);
+    });
+    a.blame(); a.stalls(); a.deep(0); a.cohort(rec.roots[0].name); a.findings({ replays: 2 }); a.replay([{ speed: { root: 0 }, k: 2 }]).of(0);
+  }
+});
