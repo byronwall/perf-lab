@@ -88,7 +88,7 @@ export function MemoryList(p: { of: Ev[]; open: (e: Ev) => void; keep: string })
   return <div class="memlist">
     <Show when={m.hasHeap} fallback={<div class="verdict"><h1>{m.hasRam ? `Up to ${size(ram.v)} of RAM` : 'No memory was read'}</h1><p class="sub">This program tells its RAM, not its heap. {gc.n ? `${many(gc.n, 'collection')} took ${ms(gc.us)}.` : ''}</p></div>}>
       <div class="verdict"><h1>It made {size(made)}</h1><p class="sub">Collections freed {size(m.freed(t0, t1))}{gc.n ? ` and stopped it for ${ms(gc.us)}, ${pct(gc.us / (t1 - t0 || 1))} of the time` : ''}.</p></div></Show>
-    <Show when={big.length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="the function is likely" />
+    <Show when={big.length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="function is likely" />
       <Some of={big} most={4} keep={`${p.keep}|big`}>{g => <Bar name={bigName(g.b)} note={`${g.n > 1 ? `×${g.n} ` : ''}${g.b.root >= 0 ? data.rec.roots[g.b.root].name : `no ${noun(1)}`}`} why={g.n > 1 ? `${g.n} times. The largest is ${size(g.b.bytes)}, and a click shows it.` : undefined} bytes={g.bytes} top={big[0].bytes} pick={() => go({ s: `g:${g.b.i}` })} />}</Some></Show>
     <Show when={most().length}><Title t={m.hasHeap ? 'Made most' : 'Raised RAM most'} tag="measured" why={m.hasHeap ? 'The heap is read between the steps of the program. What it grew by counts for the event that ran.' : 'How far RAM rose above where it stood when the event began. Events that ran together share a rise.'} />
       <Some of={most()} most={5} keep={`${p.keep}|m`}>{e => <Bar name={e.name} note={`#${e.root}`} bytes={of(e)} top={top()} card={() => <RootCard i={e.root} />} pick={() => p.open(e)} />}</Some></Show>
@@ -118,13 +118,13 @@ function Moment(p: { t: number; open: (e: Ev) => void }) {
   return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />at {ms(p.t)}</span><div class="save"><div><strong class="num">{size(now)}</strong></div><span class="sub">{heap ? 'on the heap in all' : 'of RAM in all, with the recorder'}</span></div></div>
     <Show when={known && now > 0} fallback={<p class="sub">No full collection had run yet, so what stays is not known.</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
       <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(now - stays)}</dd></dl></Show>
-    <Show when={big.length}><Title t="In the second before" tag="measured" why={WHY_BIG} sub="the function is likely" /><Some of={big} most={4}>{b => <Bar name={bigName(b)} note={eventName(b.root)} plus bytes={b.bytes} top={big[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>
+    <Show when={big.length}><Title t="In the second before" tag="measured" why={WHY_BIG} sub="function is likely" /><Some of={big} most={4}>{b => <Bar name={bigName(b)} note={eventName(b.root)} plus bytes={b.bytes} top={big[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>
     <Show when={open.length} fallback={<p class="sub">No {noun(1)} was open.</p>}><Head t="Open at that moment" n={open.length} sub={heap ? 'and all that each made' : 'and how far RAM rose in each'} /><Some of={open} most={5}>{e => <button class="row two" {...card(() => <RootCard i={e.root} />)} onClick={() => p.open(e)}><span class="cut">{e.name} <span class="sub num">#{e.root}</span></span><span class="num">{size(of(e))}</span></button>}</Some></Show></>;
 }
 /** In an event: its large allocations. */
 export function EventBigs(p: { i: Id }) {
   const l = () => bigsIn(-Infinity, Infinity, p.i).sort((x, y) => y.bytes - x.bytes), t0 = () => data.rec.roots[p.i].t0;
-  return <Show when={l().length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="the function is likely" /><Some of={l()} most={3}>{b => <Bar name={bigName(b)} note={`at ${ms(Math.max(0, b.t0 - t0()))}`} plus bytes={b.bytes} top={l()[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>;
+  return <Show when={l().length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="function is likely" /><Some of={l()} most={3}>{b => <Bar name={bigName(b)} note={`at ${ms(Math.max(0, b.t0 - t0()))}`} plus bytes={b.bytes} top={l()[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>;
 }
 
 /* ---------- lanes ---------- */
