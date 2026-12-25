@@ -52,7 +52,7 @@ With facts, the page can say "the slow 5% are the cache misses".
 
 - Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
 - A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
-- Memory: Node and Chrome give the heap, the collections and what allocates. Python gives only the RAM of the process. The heap leaves out what the recorder keeps, but RAM includes it. What an event allocated is an estimate: the heap is read between steps, at most once a millisecond. A recording from before memory was added must be made again.
+- Memory: Node and Chrome give the heap, the collections and what allocates. Python gives only the RAM of the process. In Node, the heap and the buffers leave out what the recorder keeps, but RAM includes it. What an event allocated is an estimate: the heap is read between steps, at most once a millisecond. A recording from before memory was added must be made again.
 - Not seen: who holds Python's GIL, time in the kernel before a server reads a request (unless the caller is recorded too), other languages, and services on other machines.
 
 ## How it is built

@@ -27,10 +27,11 @@ const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is no
 // ---- the log ----
 const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
+let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
 function put(op, a, b, c, t) {
   if (writing || full) return;
-  if (at === CHUNK) { log.push(cur = new Float64Array(CHUNK)); at = 0; }
+  if (at === CHUNK) { log.push(cur = new Float64Array(CHUNK)); at = 0; buffers += cur.byteLength; }
   cur[at] = op; cur[at + 1] = a; cur[at + 2] = b; cur[at + 3] = c; cur[at + 4] = t;
   at += W; if (++count === MOST) full = now();
 }
@@ -47,12 +48,16 @@ function stack(below, deep = 16) {
 // ---- async steps ----
 const types = new Map(), typeNames = [], delays = new Map(), loop = performance.nodeTiming.uvMetricsInfo ? performance.nodeTiming : null;
 const typeId = t => { let n = types.get(t); if (n === undefined) { types.set(t, n = typeNames.length); typeNames.push(t); } return n; };
-const PROMISE = typeId('PROMISE'), quiet = new Set(['TickObject', 'Microtask'].map(typeId)), promises = new Set();
+const PROMISE = typeId('PROMISE'), quiet = new Set(['TickObject', 'Microtask'].map(typeId));
+// Which ids are promises: one bit each, in pages of a million, so that this takes nothing from the heap of the program.
+const pages = [];
+function promise(id) { let p = pages[id >>> 20]; if (!p) { p = pages[id >>> 20] = new Uint8Array(1 << 17); buffers += p.byteLength; } p[id >>> 3 & 0x1ffff] |= 1 << (id & 7); }
+const isPromise = id => { const p = pages[id >>> 20]; return p !== undefined && (p[id >>> 3 & 0x1ffff] >> (id & 7) & 1) === 1; };
 let made = null; const settled = new Set(), ends = new Map(); // the promises made during a timed call, those that settled before it returned, and the span that ends when one settles
 function init(id, type, trigger, resource) {
   if (writing) return;
   const n = typeId(type);
-  if (n === PROMISE) { promises.add(id); if (made) made.set(resource, id); }
+  if (n === PROMISE) { promise(id); if (made) made.set(resource, id); }
   put(INIT, id, n, trigger, now());
   // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
@@ -60,10 +65,10 @@ function init(id, type, trigger, resource) {
 }
 const hook = createHook({
   init,
-  before(id) { if (writing) return; memory(now()); put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  before(id) { if (writing) return; memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
   after(id) { if (writing) return; const t = now(); put(AFTER, id, 0, 0, t); memory(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
-  destroy(id) { promises.delete(id); ends.delete(id); },
+  destroy(id) { ends.delete(id); },
 });
 
 // ---- roots, spans, holds: used by the hooks below and by the SDK ----
@@ -165,18 +170,27 @@ function profile() { certificates(); session = new Session(); session.connect();
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
-function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external, t); }
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); }
 function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true }); }
 
-/** Each stack keeps its functions and their objects alive until its text is made. Two collections tell how much that is, so that it can be
- *  taken off the heap of the program. */
-let held = 0, gcStats = [];
+/** Our own objects are in the heap of the program: the spans with their names, and the stacks, which keep their functions and the objects of
+ *  those alive until their text is made. Both move to buffers, which are not in the heap, and a collection after each step tells how much
+ *  it was, so that it can be taken off. */
+let heldSpans = 0, heldStacks = 0, gcStats = [];
+const pack = x => Buffer.from(JSON.stringify(x)); // a function of its own: here the text would stay alive during the next collection
 function measure() {
-  gcStats = collector.stop().statistics; const n = errors.length, all = new Map(); if (!n) return;
+  gcStats = collector.stop().statistics; const n = errors.length, lists = [spans, roots, holds]; if (!n) return;
   if (process.memoryUsage().heapUsed > 1e9) throw new Error('the heap is over 1 GB. Its numbers include the recorder');
-  setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc'); gc(); const h = process.memoryUsage().heapUsed; // the inspector's own command collects later, not now
-  for (let i = 0; i < n; i++) { const t = String(errors[i].stack); let e = all.get(t); if (!e) all.set(t, e = { stack: t }); errors[i] = e; }
-  gc(); setFlagsFromString('--no-expose-gc'); held = Math.max(0, h - process.memoryUsage().heapUsed);
+  setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc'), used = () => { gc(); return process.memoryUsage().heapUsed; }; // the inspector's own command collects later, not now
+  const h0 = used(), saved = lists.map(pack);
+  for (const l of lists) l.length = 0; ends.clear();
+  try {
+    const h1 = used(), ids = new Map(), which = new Uint32Array(n);
+    for (let i = 0; i < n; i++) { const t = String(errors[i].stack); let k = ids.get(t); if (k === undefined) ids.set(t, k = ids.size); which[i] = k; }
+    const texts = pack([...ids.keys()]); ids.clear(); errors.length = 0;
+    heldSpans = Math.max(0, h0 - h1); heldStacks = Math.max(0, h1 - used());
+    const made = JSON.parse(texts).map(stack => ({ stack })); for (const k of which) errors.push(made[k]);
+  } finally { setFlagsFromString('--no-expose-gc'); lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); } // the program can have a function of its own that makes the text, and it can fail
 }
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
@@ -238,7 +252,7 @@ function compact(nodes, runs, roots, spans) {
 }
 
 function build(end, last) {
-  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], readings = [], takenAt = [], allocs = []; let taken = 0; // how many stacks there were at each reading
+  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
@@ -301,7 +315,7 @@ function build(end, last) {
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
       case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
       case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
-      case SPAN: S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
+      case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
         // Node makes the handles of a child just before it starts it.
         if (spans[a].attrs.io === 'child') for (let k = nodes.length - 1; k >= 0 && nodes[k].creator === S[a].node; k--) if (nodes[k].io?.kind === 'child' && !nodes[k].io.detail) nodes[k].io.detail = spans[a].name;
         break;
@@ -309,7 +323,7 @@ function build(end, last) {
       case ASK: H[a] = { resource: holds[a].resource, root: top()?.root ?? -1, request: us(t), grant: -1, release: -1, stack: parsed(holds[a].stack) }; break;
       case GRANT: H[a].grant = us(t); break;
       case RELEASE: H[a].release = us(t); break;
-      case MEMORY: takenAt.push(taken); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
+      case MEMORY: ownAt.push(heldStacks * taken / (errors.length || 1) + heldSpans * begun / (spans.length || 1)); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
     }
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
@@ -335,7 +349,7 @@ function build(end, last) {
   });
   const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
   // V8 counts bytes at each collection but gives no time, and Node gives the time but no bytes. Both have every collection, in order.
-  const ours = i => i < 0 ? 0 : Math.round(held * takenAt[i] / (errors.length || 1)); let near = -1;
+  const ours = i => i < 0 ? 0 : Math.round(ownAt[i]); let near = -1;
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that `w` passes on
