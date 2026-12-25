@@ -5,6 +5,13 @@ import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
+import { allocators, size } from '../memory.ts';
+
+/** Who to look at when the collector runs too much: the function that makes the most objects. */
+function allocateLess(rec: Graph['rec']) {
+  const { list, sum } = allocators(rec), x = list[0];
+  return x ? `Allocate less in ${frameText(rec, x.f)}. It made ${size(x.bytes)} of new objects, ${Math.round(x.bytes / sum * 100)}% of all.` : 'Take a heap profile. Allocate less on this path.';
+}
 
 export type Kind = 'arrival' | 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
 /** One line of proof. The ids say what to select on the page. */
@@ -512,7 +519,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.known = 'measured'; f.how = 'The runtime reports each pause.';
         f.saving.text = `Up to ${ms(top.us)} on this request, with no pauses.`;
         f.limits = 'Some pauses stay while the code allocates.';
-        f.next = 'Take a heap profile. Allocate less on this path.';
+        f.next = allocateLess(rec);
         break;
       }
       default: {

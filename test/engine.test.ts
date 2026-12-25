@@ -240,7 +240,7 @@ test('a stall is one run, also when garbage collection cuts it, and has the name
   const world = (all: boolean, inGc = false) => {
     const b = builder(), A = b.root('A', 0, 61), H = b.root('H', 10, 60), a1 = b.entry(A, 0), F = b.io(A, 'fs', 1, 12, a1), h1 = b.entry(H, 10), big = b.frame('big');
     b.run(a1, 0, 1); b.run(h1, 10, 60); b.run(F, 60, 61);
-    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(30), t1: ms(40), detail: '' });
+    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(30), t1: ms(40), detail: '', before: -1, after: -1 });
     for (let t = 11; t <= (all ? 60 : 30); t++) if (t <= 30 || t > 40 || inGc) b.rec.samples.push({ thread: 0, t: ms(t), us: 1000, stack: big });
     Object.assign(b.rec.roots[A], { first: a1, last: F }); Object.assign(b.rec.roots[H], { first: h1, last: h1 });
     return analyze(b.done()).stalls().map(s => [s.root, s.t0, s.t1, s.waited, s.site, s.parts.map(p => [p.text, p.us])]);
@@ -255,7 +255,7 @@ test('a stall is one run, also when garbage collection cuts it, and has the name
 test('GC inside a run, and a wait whose end is only an interval', () => {
   const make = (hog: number) => {
     const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);
-    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(3), t1: ms(5), detail: 'major' });
+    b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(3), t1: ms(5), detail: 'major', before: -1, after: -1 });
     b.run(e, 0, 10); b.run(h, hog, 50); b.run(q, 50, 60);
     Object.assign(b.rec.roots[R], { first: e, last: q });
     return { L: ledger(b.done(), R), H };

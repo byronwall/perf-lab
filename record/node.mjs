@@ -10,6 +10,8 @@ import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
+import { GCProfiler, setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
 
 const OUT = process.env.PERF_LAB_OUT;
@@ -23,7 +25,7 @@ const gaps = [];
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
 function put(op, a, b, c, t) {
@@ -58,8 +60,8 @@ function init(id, type, trigger, resource) {
 }
 const hook = createHook({
   init,
-  before(id) { if (!writing) put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (!writing) put(AFTER, id, 0, 0, now()); },
+  before(id) { if (writing) return; memory(now()); put(BEFORE, id, promises.has(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  after(id) { if (writing) return; const t = now(); put(AFTER, id, 0, 0, t); memory(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { promises.delete(id); ends.delete(id); },
 });
@@ -161,14 +163,32 @@ function certificates() {
 }
 function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
 
+// ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
+let readAt = -Infinity, reads = 0, collector;
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external, t); }
+function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true }); }
+
+/** Each stack keeps its functions and their objects alive until its text is made. Two collections tell how much that is, so that it can be
+ *  taken off the heap of the program. */
+let held = 0, gcStats = [];
+function measure() {
+  gcStats = collector.stop().statistics; const n = errors.length, all = new Map(); if (!n) return;
+  if (process.memoryUsage().heapUsed > 1e9) throw new Error('the heap is over 1 GB. Its numbers include the recorder');
+  setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc'); gc(); const h = process.memoryUsage().heapUsed; // the inspector's own command collects later, not now
+  for (let i = 0; i < n; i++) { const t = String(errors[i].stack); let e = all.get(t); if (!e) all.set(t, e = { stack: t }); errors[i] = e; }
+  gc(); setFlagsFromString('--no-expose-gc'); held = Math.max(0, h - process.memoryUsage().heapUsed);
+}
+
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 
-let stopped = false; // by a signal: a server, or a command that somebody gave up on
+let allocated = { head: { callFrame: { functionName: '(root)' }, selfSize: 0, children: [] } }, stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
-  if (writing || !on) return; writing = true; stopped ||= typeof signal === 'string';
+  if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; stopped ||= typeof signal === 'string';
   const end = full || now(), last = executionAsyncId();
   attempt('The recording', () => {
     hook.disable();
+    if (!LIGHT) attempt('What makes objects', () => { allocated = post('HeapProfiler.stopSampling').profile; }); // before our own work makes objects
+    attempt('The part of the recorder in the heap', measure);
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
@@ -218,7 +238,7 @@ function compact(nodes, runs, roots, spans) {
 }
 
 function build(end, last) {
-  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [];
+  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], readings = [], takenAt = [], allocs = []; let taken = 0; // how many stacks there were at each reading
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
@@ -248,7 +268,7 @@ function build(end, last) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
       case INIT: {
-        if (b < 0) { const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
+        if (b < 0) { if (x >= taken) taken = x + 1; const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
         const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: starting(t) ? ran : -1, root: -1, exec: 0 };
         const n = make(kind, type, t, from.node, SHARED.test(type) ? -1 : from.root, io); byId.set(a, n);
         if (b === PROMISE && x !== from.exec) { const q = nodes[n].trigger = byId.get(x) ?? -1; if (following >= 0 && top()?.node === following && q >= 0) { const by = nodes[q].creator, e = ended.get(by); if (by >= 0 && nodes[by].root === nodes[following].root && e >= us(burst) - 1000) { nodes[following].creator = by; nodes[following].init = e; } following = -1; } }
@@ -289,6 +309,7 @@ function build(end, last) {
       case ASK: H[a] = { resource: holds[a].resource, root: top()?.root ?? -1, request: us(t), grant: -1, release: -1, stack: parsed(holds[a].stack) }; break;
       case GRANT: H[a].grant = us(t); break;
       case RELEASE: H[a].release = us(t); break;
+      case MEMORY: takenAt.push(taken); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
     }
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
@@ -312,13 +333,23 @@ function build(end, last) {
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
+  const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
+  // V8 counts bytes at each collection but gives no time, and Node gives the time but no bytes. Both have every collection, in order.
+  const ours = i => i < 0 ? 0 : Math.round(held * takenAt[i] / (errors.length || 1)); let near = -1;
+  gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
+  readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
+  if (!LIGHT) attempt('What makes objects', () => {
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; if (n.selfSize && !l.some(f => frames[f].file.includes('perf-lab/record/'))) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+    walk(allocated.head, []);
+  });
   return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
-    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' })), spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
+    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 
 if (OUT) {
   attempt('CPU samples', profile);
   attempt('GC', () => new PerformanceObserver(l => pauses.push(...l.getEntries())).observe({ entryTypes: ['gc'] }));
+  attempt('Memory', heap);
   attempt('Library names', hooks);
   hook.enable(); on = true;
   process.nextTick(() => {}); // its `before` marks the end of the program's first synchronous part

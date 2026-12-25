@@ -55,6 +55,7 @@ fixes = array('q')   # node, column, value: what became known later
 runs = array('q')    # node, thread, t0, t1, turn
 holds = array('q')   # id, resource, root, request, grant, release, stack
 pauses = []
+readings = array('q')  # t, rss
 samples = array('q')  # thread, t, us, stack, off
 spans = []
 roots = []
@@ -2306,6 +2307,31 @@ def thread_clock():
     return cpu
 
 
+def resident():
+    """A function that gives the bytes of this process in RAM, or None."""
+    if sys.platform.startswith('linux'):
+        page = os.sysconf('SC_PAGE_SIZE')
+        f = open('/proc/self/statm', 'rb', buffering=0)
+
+        def rss():
+            f.seek(0)
+            return int(f.read(200).split()[1]) * page
+        return rss
+    if sys.platform != 'darwin':
+        return None
+    import ctypes as c
+    lib = c.PyDLL(None)
+    me = c.c_uint.in_dll(lib, 'mach_task_self_')
+    info, size = (c.c_uint64 * 6)(), c.c_uint(12)
+
+    def rss():
+        size.value = 12
+        if lib.task_info(me, 20, info, c.byref(size)):  # MACH_TASK_BASIC_INFO
+            raise OSError('task_info')
+        return info[1]
+    return rss
+
+
 def sampler(wake, gone):
     me = _thread.get_ident()
     try:
@@ -2316,7 +2342,14 @@ def sampler(wake, gone):
         except Exception as e:
             cpu = None
             gap(f'This Python cannot read the CPU time of a thread ({e!r}): samples count time, not CPU.')
+        try:
+            rss = resident()
+        except Exception as e:
+            rss = None
+            gap(f'This Python cannot read its memory: {e!r}')
         while not wake.acquire(True, SAMPLE_S):
+            if rss:
+                readings.extend((now(), rss()))
             frames = sys._current_frames()
             for ident, f in frames.items():
                 ts = live.get(ident)
@@ -2400,7 +2433,7 @@ def after_fork():
     tls = _thread._local()
     dumped = False
     START = now()
-    for a in (nodes, fixes, runs, holds, samples, pauses, spans, roots, states, *messages.values()):
+    for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
     for d in (open_holds, live, pend, readers, infos, children, parents):
         d.clear()
@@ -2635,6 +2668,8 @@ def write():
         'pauses': [{'thread': p[0], 'kind': 'gc', 't0': p[1], 't1': p[2], 'detail': p[3]} for p in sorted(pauses)],
         'spans': [{'name': s[0], 'root': root(s[1]), 'parent': -1, 'node': at.get(s[2], -1), 't0': s[3], 't1': s[4], 'attrs': s[5]} for s in spans],
         'samples': [{'thread': s[0], 't': s[1], 'us': s[2], 'stack': stack_of(s[3], s[4])} for s in out_samples],
+        'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
+        'allocs': [],
         'frames': frames, 'stacks': out_stacks,
     }
     for s in out['spans']:

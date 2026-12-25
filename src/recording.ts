@@ -20,6 +20,10 @@ export type Recording = {
   stacks: Id[][];
   /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
   samples: Sample[];
+  /** Sorted by thread, then t. */
+  memory: Memory[];
+  /** What made objects on the heap, over the whole recording. Sampled, so the bytes are an estimate. */
+  allocs: Alloc[];
 };
 
 export type Meta = {
@@ -89,11 +93,15 @@ export type Run = {
 
 export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capacity: number };
 export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
-export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string };
+export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
 export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
+
+/** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
+export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
+export type Alloc = { stack: Id; bytes: number };
 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
@@ -101,6 +109,6 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERF_LAB_ROOT or the request header `x-perf-lab-root`. */
-export type ProcessFile = Omit<Recording, 'meta'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>;
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

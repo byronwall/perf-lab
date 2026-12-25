@@ -14,7 +14,7 @@ export function load(folder: string): Recording {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
-  const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [] };
+  const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];
@@ -31,11 +31,13 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     for (const r of p.runs) out.runs.push({ ...r, node: id('node', r.node), thread: id('thread', r.thread), t0: at(r.t0), t1: at(r.t1) });
     out.resources.push(...p.resources);
     for (const h of p.holds) out.holds.push({ ...h, resource: id('resource', h.resource), root: id('root', h.root), stack: id('stack', h.stack), request: at(h.request), grant: at(h.grant), release: at(h.release) });
-    for (const g of p.pauses) out.pauses.push({ ...g, thread: id('thread', g.thread), t0: at(g.t0), t1: at(g.t1) });
+    for (const g of p.pauses) out.pauses.push({ ...g, before: g.before ?? -1, after: g.after ?? -1, thread: id('thread', g.thread), t0: at(g.t0), t1: at(g.t1) });
     for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1) });
     for (const f of p.frames) out.frames.push(f);
     for (const s of p.stacks) out.stacks.push(s.map(f => f + o.frame));
     for (const s of p.samples) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
+    for (const m of p.memory) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const x of p.allocs) out.allocs.push({ ...x, stack: id('stack', x.stack) });
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
@@ -54,7 +56,7 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
   }
   out.nodes.forEach((n, i) => { if (n.creator === i) n.creator = -1; }); // no step can cause itself: the walk back would not end
   const order = (a: { thread: Id; t0: number }, b: { thread: Id; t0: number }) => a.thread - b.thread || a.t0 - b.t0;
-  out.runs.sort(order); out.pauses.sort(order); out.samples.sort((a, b) => a.thread - b.thread || a.t - b.t);
+  out.runs.sort(order); out.pauses.sort(order); out.samples.sort((a, b) => a.thread - b.thread || a.t - b.t); out.memory.sort((a, b) => a.thread - b.thread || a.t - b.t);
   return out;
 }
 

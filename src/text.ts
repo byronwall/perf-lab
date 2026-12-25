@@ -1,4 +1,5 @@
 /** The analysis as text, for a terminal and for an agent. */
+import { memory, size } from './memory.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
@@ -15,6 +16,8 @@ export function overview(a: Analysis, most = 8): string {
   out.push(`${pad('', 34)}${num('count', 7)}${num('p50', 11)}${num('p95', 11)}${num('max', 11)}  waited for`);
   for (const g of gs.slice(0, 12)) out.push(`${pad(g.name, 34)}${num(String(g.roots.length), 7)}${num(ms(g.p50), 11)}${num(ms(g.p95), 11)}${num(ms(g.max), 11)}  ${mix(g.totals as Record<string, number>)}${g.failed ? `  ${g.failed} FAILED` : ''}`);
   if (gs.length > 12) out.push(`${gs.length - 12} more kinds`);
+  const m = memory(rec), end = rec.meta.end, gc = m.collections(0, end);
+  if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);
@@ -36,6 +39,7 @@ export function root(a: Analysis, i: number): string {
   const out = [`${r.name}  #${i}  ${ms(total)}, ${ms(L.cpu)} of CPU${L.open ? ', not finished' : ''}`, Object.entries(r.attrs).map(([k, v]) => `${k}=${v}`).join(' '), '', `${num('at', 10)}${num('for', 11)}  ${pad('cause', 26)}who or what`];
   for (const s of L.segs) out.push(`${num(ms(s.t0 - L.t0), 10)}${num(ms(s.t1 - s.t0), 11)}  ${pad(CAUSE_TEXT[s.cause] + (s.known === 'measured' ? '' : ` (${s.known === 'none' ? 'not known' : s.known})`), 26)}${a.culprit(s)}`);
   out.push('', mix(L.totals as Record<string, number>, 9));
+  const m = memory(a.rec); if (m.hasHeap) out.push(`Allocated about ${size(m.byRoot()[i])}`);
   const off = L.off.filter(o => o.slack > 0).sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, 4);
   if (off.length) out.push(`Not on the path: ${off.map(o => `${CAUSE_TEXT[o.cause]} ${ms(o.t1 - o.t0)} (${ms(o.slack)} to spare)`).join(', ')}`);
   return out.join('\n');

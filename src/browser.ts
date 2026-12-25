@@ -53,7 +53,7 @@ export async function visit(v: Visit): Promise<void> {
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8') });
     const events: Ev[] = []; on.set('Tracing.dataCollected', p => { for (const e of p.value) events.push(e); });
-    await cdp('Profiler.enable'); await cdp('Profiler.setSamplingInterval', { interval: 250 }); await cdp('Profiler.start');
+    await cdp('Profiler.enable'); await cdp('Profiler.setSamplingInterval', { interval: 250 }); await cdp('Profiler.start'); await cdp('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     await send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink.user_timing', 'v8', 'loading', '__metadata'], excludedCategories: ['*'] } });
     const nav = await cdp('Page.navigate', { url: v.url }); if (nav.errorText) throw new Error(`${v.url}: ${nav.errorText}`);
     for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
@@ -72,16 +72,16 @@ export async function visit(v: Visit): Promise<void> {
     }
     if (gone) throw new Error('the browser closed before its trace could be read. End the recording with Ctrl-C.');
     taken = await js('__perfLab.take()') as Taken; left.set(taken.doc, taken);
-    const { profile } = await cdp('Profiler.stop'), end = new Promise(r => on.set('Tracing.tracingComplete', r));
+    const { profile } = await cdp('Profiler.stop'), made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
-    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify(build(t, events, profile, order, v.url)));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify(build(t, events, profile, order, v.url, made)));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 const RENDER: Record<string, string> = { Layout: 'Layout', UpdateLayoutTree: 'Style', RecalculateStyles: 'Style', PrePaint: 'Paint', Paint: 'Paint', Layerize: 'Paint', Commit: 'Paint', ParseHTML: 'Parse HTML', EvaluateScript: '', FunctionCall: '', 'v8.compile': 'Compile', 'v8.compileModule': 'Compile' };
 
-export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string): ProcessFile {
+export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
   const mark = events.filter(e => e.name === `perf-lab-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
@@ -103,7 +103,7 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
 
   // A run is the part of one task from the start of one step to the start of the next. A task with no known step is an entry.
   const runs: ProcessFile['runs'] = [], enters = p.enters.map(([n, t]) => [n, us(t)] as const), firstRun = new Map<Id, number>(); let k = 0, x = 0;
-  const kinds = main.filter(e => RENDER[e.name] !== undefined || e.name === 'MajorGC' || e.name === 'MinorGC').map(e => ({ name: e.name, t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) }));
+  const kinds = main.filter(e => RENDER[e.name] !== undefined || e.name === 'MajorGC' || e.name === 'MinorGC').map(e => ({ name: e.name, t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)), before: e.args?.usedHeapSizeBefore as number | undefined, after: e.args?.usedHeapSizeAfter as number | undefined }));
   tasks.forEach((t, turn) => {
     while (k < enters.length && enters[k][1] < t.t0) k++;
     let from = t.t0, now = -1; const push = (to: number) => { if (to > from) { if (now < 0) { while (x < kinds.length && kinds[x].t1 <= t.t0) x++; const c = kinds[x]; now = make('entry', c && c.t0 < t.t1 ? RENDER[c.name] || 'script' : 'browser task', from, -1, -1); } runs.push({ node: now, thread: 0, t0: from, t1: to, turn }); if (!firstRun.has(now)) firstRun.set(now, from); from = to; } };
@@ -153,7 +153,9 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
     if (len <= 0 || !during(t) || (f === '(idle)' && !(drawn[d] && drawn[d].t0 < t))) return;
     samples.push({ thread: 0, t, us: len, stack: /^\((program|idle)\)$/.test(f) && drawn[d] && drawn[d].t0 < t ? stackOf([frame(RENDER[drawn[d].name], '', 0)]) : path(id) });
   });
+  const memory = events.filter(e => e.name === 'UpdateCounters' && e.pid === mark.pid && during(ut(e.ts)) && e.args?.data?.jsHeapSizeUsed).map(e => ({ thread: 0, t: ut(e.ts), rss: -1, heap: e.args.data.jsHeapSizeUsed as number, buffers: -1 }));
+  const allocs: ProcessFile['allocs'] = [], walk = (n: any, over: Id[]) => { const f = n.callFrame, l = f.functionName === '(root)' ? over : [...over, frame(f.functionName, f.url, f.lineNumber + 1)]; if (n.selfSize && l.length) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const c of n.children) walk(c, l); }; walk(made, []);
   return { pid: mark.pid, argv: ['chrome', p.title || url], start, end: us(p.end), parents: {}, gaps: ['In a page, code after an `await` is put with the step that ended in the same task. IndexedDB, images and dynamic imports have no step of their own.'],
-    threads: [{ name: 'page', pid: mark.pid, runtime: 'browser', loop: true }], roots, nodes, runs, resources: [], holds: [], pauses: kinds.filter(e => /GC$/.test(e.name)).map(e => ({ thread: 0, kind: 'gc' as const, t0: e.t0, t1: e.t1, detail: e.name === 'MajorGC' ? 'major' : 'minor' })),
-    spans: p.spans.map(s => ({ name: s.name, attrs: s.attrs, parent: -1, node: s.node, root: s.node < 0 ? 0 : nodes[s.node].root, t0: us(s.t0), t1: us(s.t1 < 0 ? p.end : s.t1) })), frames, stacks, samples };
+    threads: [{ name: 'page', pid: mark.pid, runtime: 'browser', loop: true }], roots, nodes, runs, resources: [], holds: [], pauses: kinds.filter(e => /GC$/.test(e.name)).map(e => ({ thread: 0, kind: 'gc' as const, t0: e.t0, t1: e.t1, detail: e.name === 'MajorGC' ? 'major' : 'minor', before: e.before, after: e.after })),
+    spans: p.spans.map(s => ({ name: s.name, attrs: s.attrs, parent: -1, node: s.node, root: s.node < 0 ? 0 : nodes[s.node].root, t0: us(s.t0), t1: us(s.t1 < 0 ? p.end : s.t1) })), frames, stacks, samples, memory, allocs };
 }
