@@ -5,6 +5,47 @@ import type { Id, Recording, Us } from './recording.ts';
 type Line = { t: Us[]; /** Bytes on the heap. */ v: number[]; /** All that was allocated until then. */ made: number[] };
 export type Fact = { t: Us; v: number };
 
+/** A recorder's own code is never the code that made something, wherever perf-lab lies. */
+const RECORDER = /\/record\/(node\.mjs|python\/perf_lab_record\.py)$/;
+const ownCode = (rec: Recording) => (f: Id) => rec.frames[f].kind === 'own' && !RECORDER.test(rec.frames[f].file) && !rec.frames[f].file.startsWith('async node:');
+
+/** A large allocation: a stretch of one event's code in which the heap grew by much. The size and the time are measured. `frame` is
+ *  only likely: the function of the user that was on the CPU in the most of the `of` samples inside that code, in `hits` of them.
+ *  -1: no sample shows a function of the user, so none is named. */
+export type Big = { thread: Id; t0: Us; t1: Us; bytes: number; root: Id; frame: Id; hits: number; of: number };
+
+/** One function, also when it has no name of its own. */
+const fnOf = (rec: Recording, f: Id) => { const r = rec.frames[f]; return r.name === '(anonymous)' ? `${r.file}|${r.line}` : `${r.file}|${r.name}`; };
+
+/** At most 60, the largest first. Each is over 1 MB and over 0.25% of all that such code made. */
+function large(rec: Recording, made: (th: Id, t0: Us, t1: Us) => number, own: (f: Id) => boolean): Big[] {
+  // Runs of one event with under 3 ms between them are one stretch.
+  const found: { thread: Id; root: Id; t0: Us; t1: Us; bytes: number; runs: [Us, Us][] }[] = [];
+  for (const r of rec.runs) {
+    const bytes = made(r.thread, r.t0, r.t1); if (bytes < 2e4) continue;
+    const root = rec.nodes[r.node].root, had = found.at(-1);
+    if (had && had.thread === r.thread && had.root === root && r.t0 - had.t1 < 3000) { had.t1 = r.t1; had.bytes += bytes; had.runs.push([r.t0, r.t1]); }
+    else found.push({ thread: r.thread, root, t0: r.t0, t1: r.t1, bytes, runs: [[r.t0, r.t1]] });
+  }
+  const least = Math.max(1e6, found.reduce((s, x) => s + x.bytes, 0) / 400);
+  const samples = rec.threads.map(() => ({ t: [] as Us[], stack: [] as Id[] }));
+  for (const s of rec.samples) { samples[s.thread].t.push(s.t); samples[s.thread].stack.push(s.stack); }
+  return found.filter(x => x.bytes > least).sort((x, y) => y.bytes - x.bytes).slice(0, 60).map(({ runs, ...x }) => {
+    const by = new Map<string, { f: Id; n: number }>(), S = samples[x.thread]; let of = 0;
+    for (const [t0, t1] of runs) for (let i = before(S.t, t0 - 1) + 1; i < S.t.length && S.t[i] <= t1; i++) {
+      const stack = rec.stacks[S.stack[i]] ?? [], f = stack.findLast(f => own(f) && !RECORDER.test(rec.frames[f].file));
+      if (f === undefined && stack.some(f => RECORDER.test(rec.frames[f].file))) continue; // the recorder's own work
+      of++; if (f === undefined) continue;
+      const k = fnOf(rec, f), had = by.get(k); if (had) had.n++; else by.set(k, { f, n: 1 });
+    }
+    const top = [...by.values()].sort((x, y) => y.n - x.n)[0];
+    return { ...x, frame: top?.f ?? -1, hits: top?.n ?? 0, of };
+  });
+}
+
+/** A full collection can run while an event still holds its data. A narrow peak or dip among its neighbors goes. */
+const calm = (v: number[]) => { const over = (v: number[], f: (...v: number[]) => number) => v.map((_, i) => f(...v.slice(Math.max(0, i - 2), i + 3))); return v.length < 8 ? v : over(over(over(over(v, Math.min), Math.max), Math.max), Math.min); };
+
 /** The last index whose time is at or before t, or -1. */
 const before = (l: ArrayLike<number>, t: number) => { let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
 
@@ -46,18 +87,38 @@ export function memory(rec: Recording) {
     all ??= rec.runs.filter(r => rec.nodes[r.node].root >= 0).map(r => ({ root: rec.nodes[r.node].root, thread: r.thread, t0: r.t0, t1: r.t1, bytes: made(r.thread, r.t0, r.t1) }));
     const out = new Float64Array(rec.roots.length); for (const r of all) if (r.t1 > t0 && r.t0 < t1) out[r.root] += r.t0 >= t0 && r.t1 <= t1 ? r.bytes : made(r.thread, Math.max(r.t0, t0), Math.min(r.t1, t1)); return out;
   };
-  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins,
+  /** What the full collections of each thread left. */
+  const left = heaps.map((_, th) => { const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1); return { t: l.map(g => g.t1), v: calm(l.map(g => g.after)) }; });
+  /** For Python, which tells no heap: the lowest RAM of each process from each reading on. */
+  const lows = new Map([...rams].map(([pid, l]) => { const v = [...l.v]; for (let i = v.length - 2; i >= 0; i--) v[i] = Math.min(v[i], v[i + 1]); return [pid, v]; }));
+  /** What stays at a time: with a heap, what the full collections around it left, and nothing before the first one. With RAM only,
+   *  what the process never went below after it. Never more than there is then. */
+  const staysAt = (t: Us) => hasHeap
+    ? left.reduce((s, l, th) => { const i = before(l.t, t), j = i + 1; return i < 0 ? s : s + Math.min(last(heaps[th], t), j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : l.v[i]); }, 0)
+    : [...rams].reduce((s, [pid, l]) => s + Math.min(last(l, t), lows.get(pid)![before(l.t, t) + 1] ?? Infinity), 0);
+  /** Whether a full collection had run by then, so that `staysAt` knows something. */
+  const knowsStays = (t: Us) => !hasHeap || left.some(l => l.t.length && l.t[0] <= t);
+  /** How far the RAM of a process rose in a time, above where it stood at its start. */
+  const ramRise = (t0: Us, t1: Us, pid: number) => {
+    const l = rams.get(pid); if (!l) return 0;
+    const from = t0 < l.t[0] ? l.v[0] : last(l, t0); let top = from;
+    for (let i = before(l.t, t0) + 1; i < l.t.length && l.t[i] <= t1; i++) top = Math.max(top, l.v[i]);
+    return Math.max(0, top - from);
+  };
+  const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
+  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, knowsStays, ramRise, collections,
+    large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
+    freed: (t0: Us, t1: Us, th?: Id) => collections(t0, t1, th).reduce((s, g) => s + (g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
     madeAll: (t0: Us, t1: Us) => heaps.reduce((s, _, th) => s + made(th, t0, t1), 0),
-    peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1),
-    collections: (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th)) };
+    peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };
 }
 export type MemoryOf = ReturnType<typeof memory>;
 
 /** Bytes in words, with three digits at most. */
 export const size = (b: number) => { const k = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']] as const; for (const [n, u] of k) if (b >= n * 0.9995) { const v = b / n; return `${v >= 99.95 ? Math.round(v) : v >= 9.95 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(1)} ${u}`; } return `${Math.round(b)} B`; };
 /** The user's functions that made the objects: each allocation counts for the innermost one on its stack. */
-export function allocators(rec: Recording, own: (f: Id) => boolean = f => rec.frames[f].kind === 'own' && !/\/perf-lab\/record\//.test(rec.frames[f].file)) {
+export function allocators(rec: Recording, own: (f: Id) => boolean = ownCode(rec)) {
   const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0;
-  for (const x of rec.allocs) { sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const r = rec.frames[f], k = r.name === '(anonymous)' ? `${r.file}|${r.line}` : `${r.file}|${r.name}`, had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
+  for (const x of rec.allocs) { sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const k = fnOf(rec, f), had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
   return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum };
 }

@@ -41,6 +41,11 @@ test('memory: what each event allocated, what the heap held, and who allocated i
     near(m.heapAt(rec.meta.end) / 1e6, heap, 4, 'the heap at the end'); near(rec.memory.at(-1)!.buffers / 1e6, buffers, 1, 'the buffers at the end');
     const by = allocators(rec), f = (name: string) => (by.list.find(x => rec.frames[x.f].name === name)?.bytes ?? 0) / 1e6;
     near(f('garbage'), 65, 10, 'garbage()'); near(f('keep'), 40, 8, 'keep()');
+    // The large allocations are those that the program makes: the most in `large`, by garbage(), then `keep`, by keep().
+    const big = m.large(), of1 = (name: string) => big.filter(b => rec.roots[b.root]?.name === name);
+    assert.equal(rec.roots[big[0].root].name, 'large');
+    for (const [name, mb, fn] of [['large', 60, 'garbage'], ['keep', 40, 'keep']] as const) { near(of1(name).reduce((s, b) => s + b.bytes, 0) / 1e6, mb, mb / 10, `large allocations of ${name}`); assert.equal(rec.frames[of1(name)[0].frame]?.name, fn); }
+    assert.equal(of1('none').length, 0);
     assert.ok(m.peakRam(0, rec.meta.end).v > 60e6 && m.peakHeap(0, rec.meta.end).v >= 40e6);
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
