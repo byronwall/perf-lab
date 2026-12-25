@@ -5,6 +5,7 @@ import { a, beside, blamed, noun, count, data, elapsed, fileOf, fnName, isOwn, l
 import { CAUSE_TEXT } from '../../src/engine/index.ts';
 import { colorOf, theme } from './look.ts';
 import { go } from './state.ts';
+import { allocated } from './memory.tsx';
 import type { Id } from '../../src/recording.ts';
 
 /* ---------- floating layer ---------- */
@@ -80,7 +81,7 @@ export function RootCard(p: { i: Id }) {
   const r = () => data.rec.roots[p.i], L = () => a.ledger(p.i);
   const who = () => { const m = new Map<Id, number>(); for (const s of L().segs) { const b = blamed(s); if (b >= 0 && b !== p.i) m.set(b, (m.get(b) ?? 0) + s.t1 - s.t0); } return [...m].sort((x, y) => y[1] - x[1]).slice(0, 3); };
   return <div class="rcard">
-    <div class="sub">at {ms(r().t0)} · {threadName(threadOf(p.i))}</div>
+    <div class="sub">at {ms(r().t0)} · {threadName(threadOf(p.i))}{allocated(p.i)}</div>
     <b>{r().name} <span class="sub">#{p.i}</span> <span class="right">{ms(elapsed(p.i))}</span></b>
     <CauseBar totals={L().totals} h={14} />
     <div class="ctable"><For each={ordered(L().totals).sort((x, y) => L().totals[y]! - L().totals[x]!).slice(0, 4)}>{c => <div class="crow"><Dot c={c} /><span>{CAUSE_TEXT[c]}</span><span class="num">{ms(L().totals[c]!)}</span><span class="num sub">{pct(L().totals[c]! / sum(L().totals))}</span></div>}</For></div>

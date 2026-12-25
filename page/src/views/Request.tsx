@@ -8,6 +8,7 @@ import { clipMid, hideTip, openRoot, Parts, ticks, tip } from '../ui.tsx';
 import { blocks, hidden, inexact, lane, mixed, model, moments, whole, type Block, type Row } from '../request.ts';
 import { darkFrom } from '../dark.ts';
 import { usedThreads } from '../queue.ts';
+import { MemoryLane, MEM, tracked } from '../memory.tsx';
 import type { Id } from '../../../src/recording.ts';
 
 const LEFT = 292, PATH = 96, RIGHT = 14, ROW = 24, LEDGER = 38, LANE = 20, LANES = LEDGER + 24;
@@ -57,7 +58,7 @@ export default function RequestView(p: { i: Id; mark?: [number, number] }) {
   const kin = createMemo(() => new Set(chain(p.i))), below = createMemo(() => new Set(rows().flatMap(x => x.child !== undefined ? [x.child] : [])));
   const threads = createMemo(() => laneThreads().map(th => ({ th, bars: lane(th, win()[0], win()[1], perPx() * 2).filter(b => (b.t1 - b.t0) / perPx() > 0.4 || b.root === p.i), ahead: blocks(L(), perPx() * 3).filter(b => !mixed(b) && GROUP_OF[b.cause] === 'blocked' && b.seg.thread === th) })));
   const heldBy = createMemo(() => bars().filter(b => GROUP_OF[b.cause] === 'held')), first = () => everHeld() ? 1 : 0;
-  const laneY = (k: number) => LANES + k * (LANE + 3), TOP = laneY(laneThreads().length + first()) + 5, rowY = (i: number) => 6 + i * ROW, H = () => rowY(rows().length) + (m().hidden ? 22 : 8);
+  const laneY = (k: number) => LANES + k * (LANE + 3), memY = laneY(laneThreads().length + first()) + 3, TOP = tracked() ? memY + MEM + 4 : memY + 2, rowY = (i: number) => 6 + i * ROW, H = () => rowY(rows().length) + (m().hidden ? 22 : 8);
   const yOf = (b: Block) => rowY(Math.max(0, rows().indexOf(m().rowOf(b.seg)))) + ROW / 2;
   /** Where the thing that ended the wait is drawn. */
   const endY = (b: Block) => GROUP_OF[b.cause] === 'held' ? laneY(0) + LANE : laneY(first() + Math.max(0, laneThreads().indexOf(b.seg.thread))) + LANE;
@@ -140,6 +141,7 @@ export default function RequestView(p: { i: Id; mark?: [number, number] }) {
             <rect x={c().x} y={y() + 1} width={Math.max(0.75, c().w)} height={LANE - 2} fill={fill()} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 24 && !t.ahead.some(q => q.t0 < b.t1 && q.t1 > b.t0 && Math.min(q.t1, b.t1) - Math.max(q.t0, b.t0) > (b.t1 - b.t0) * 0.2)}><text x={c().x + 6} y={y() + LANE / 2 + 0.5} class="on" fill={inkOn(fill())} dominant-baseline="middle">{fits(c().w, nameOf(b.root), shortOf(b.root))}</text></Show></g>; }}</Show>}</For>
           <For each={t.ahead}>{b => <Show when={clip(b.t0, b.t1)}>{c => <g class="hit" {...events(b)}><rect x={c().x} y={y() + 1} width={c().w} height={LANE - 2} fill={colorOf(b.cause)} rx={c().w > 6 ? 2 : 0} /><Show when={c().w > 24}><text x={c().x + 6} y={y() + LANE / 2 + 0.5} class="on" fill={inkOn(colorOf(b.cause))} dominant-baseline="middle">{fits(c().w, b.roots > 1 ? `${nameOf(b.root)} and ${b.roots - 1} more` : '', nameOf(b.root), shortOf(b.root))}</text></Show></g>}</Show>}</For>
         </g></>; }}</For>
+      <Show when={tracked()}><MemoryLane i={p.i} y={memY} left={LEFT} w={plot()} win={win()} x={X} t={x => L().t0 + T(x)} busy={!!drag()} /></Show>
       <g transform={`translate(${LEFT} 0)`} clip-path="url(#plot)" pointer-events="none"><For each={links()}>{b => <line x1={X(b.t1) - 1} x2={X(b.t1) - 1} y1={endY(b)} y2={TOP} stroke={colorOf(b.cause)} opacity={isOn(b) ? 1 : 0.55} stroke-width={isOn(b) ? 2 : 1.25} stroke-dasharray={isOn(b) ? '' : '3 3'} />}</For></g>
       <Shades h={TOP} /><g transform={`translate(${LEFT} 0)`}><For each={grid()}>{t => <text x={X(t + L().t0)} y={LEDGER + 14} class="axis halo" text-anchor={X(t + L().t0) < 14 ? 'start' : X(t + L().t0) > plot() - 20 ? 'end' : 'middle'}>{ms(t)}</text>}</For></g><Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <Show when={c().w > 190}><text x={LEFT + c().x + 10} y={laneY(first()) + LANE / 2} class="axis halo" dominant-baseline="middle">Not recorded: the log of the recorder was full</text></Show>}</Show>
     </svg>

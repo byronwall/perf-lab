@@ -25,8 +25,8 @@ export function memory(rec: Recording) {
   /** What a thread allocated in a time. */
   const made = (th: Id, t0: Us, t1: Us) => th >= 0 && heaps[th].t.length ? Math.max(0, upTo(th, t1) - upTo(th, t0)) : 0;
   const hasHeap = heaps.some(h => h.t.length > 1), hasRam = rams.size > 0;
-  /** A process that has ended has no memory: the recorder reads it once more at the end. */
-  const last = (l: { t: Us[]; v: number[] }, t: Us) => { const i = before(l.t, t); return i < 0 || i === l.t.length - 1 && t > l.t[i] + 20_000 ? 0 : l.v[i]; };
+  /** Between two readings: on the line from one to the other. A process that has ended has no memory: the recorder reads it once more at the end. */
+  const last = (l: { t: Us[]; v: number[] }, t: Us) => { const i = before(l.t, t), j = i + 1; return i < 0 ? 0 : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : t > l.t[i] + 20_000 ? 0 : l.v[i]; };
   const heapAt = (t: Us, th?: Id) => th !== undefined ? last(heaps[th], t) : heaps.reduce((s, h) => s + last(h, t), 0);
   const ramAt = (t: Us, pid?: number) => pid !== undefined ? rams.has(pid) ? last(rams.get(pid)!, t) : 0 : [...rams.values()].reduce((s, l) => s + last(l, t), 0);
   /** The highest total of a time, and when. */
@@ -35,9 +35,9 @@ export function memory(rec: Recording) {
     let sum = now.reduce((s, v) => s + v, 0), best: Fact = { t: t0, v: sum }; for (const [t, k, v] of all) { sum += v - now[k]; now[k] = v; if (sum > best.v) best = { t, v: sum }; } return best;
   };
   /** The lowest and the highest total in each of n equal parts of a time. */
-  const bins = (t0: Us, t1: Us, n: number, of: 'heap' | 'ram') => {
+  const bins = (t0: Us, t1: Us, n: number, lines: Iterable<{ t: Us[]; v: number[] }>) => {
     const lo = new Float64Array(n), hi = new Float64Array(n), w = (t1 - t0) / n;
-    for (const l of of === 'heap' ? heaps : rams.values()) { let i = before(l.t, t0) + 1; for (let k = 0; k < n; k++) { let v = last(l, t0 + k * w), a = v, b = v; for (; i < l.t.length && l.t[i] < t0 + (k + 1) * w; i++) { v = l.v[i]; a = Math.min(a, v); b = Math.max(b, v); } lo[k] += a; hi[k] += b; } }
+    for (const l of lines) { let i = before(l.t, t0) + 1; for (let k = 0; k < n; k++) { const u = last(l, t0 + k * w), z = last(l, t0 + (k + 1) * w); let a = Math.min(u, z || u), b = Math.max(u, z); for (; i < l.t.length && l.t[i] < t0 + (k + 1) * w; i++) { a = Math.min(a, l.v[i]); b = Math.max(b, l.v[i]); } lo[k] += a; hi[k] += b; } }
     return { lo, hi };
   };
   let all: { root: Id; thread: Id; t0: Us; t1: Us; bytes: number }[] | undefined;
@@ -56,7 +56,7 @@ export type MemoryOf = ReturnType<typeof memory>;
 /** Bytes in words, with three digits at most. */
 export const size = (b: number) => { const k = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']] as const; for (const [n, u] of k) if (b >= n * 0.9995) { const v = b / n; return `${v >= 99.95 ? Math.round(v) : v >= 9.95 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(1)} ${u}`; } return `${Math.round(b)} B`; };
 /** The user's functions that made the objects: each allocation counts for the innermost one on its stack. */
-export function allocators(rec: Recording, own: (f: Id) => boolean = f => rec.frames[f].kind === 'own') {
+export function allocators(rec: Recording, own: (f: Id) => boolean = f => rec.frames[f].kind === 'own' && !/\/perf-lab\/record\//.test(rec.frames[f].file)) {
   const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0;
   for (const x of rec.allocs) { sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const r = rec.frames[f], k = r.name === '(anonymous)' ? `${r.file}|${r.line}` : `${r.file}|${r.name}`, had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
   return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum };

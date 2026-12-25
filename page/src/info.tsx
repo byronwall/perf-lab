@@ -10,6 +10,8 @@ import { near } from './near.ts';
 import { CAUSE_OF, doIt, toFix } from './fix.ts';
 import { fnKey, functions, weigh } from './weights.ts';
 import { CauseTable, Code, Dot, Head, hideTip, Place, RootLink, Some, tip } from './ui.tsx';
+import { allocator, freed, madeIn, seesAllocs } from './memory.tsx';
+import { size } from '../../src/memory.ts';
 import type { Id } from '../../src/recording.ts';
 
 /** How much of the time lost was timed, how much follows from other events, and how much is a bound. */
@@ -40,7 +42,7 @@ export function BlockInfo(p: { i: Id; /** A step of a command: its time, absolut
     <Show when={!p.step} fallback={p.step!.head()}><div class="kick"><Dot c={cause()} />{CAUSE_TEXT[cause()]}</div></Show>
     <h3><span class="num">{ms(all())}</span>. {(totals()[cause()] ?? 0) < all() * 0.75 ? `Many short pieces. The most is ${CAUSE_TEXT[cause()]}: ${ms(totals()[cause()] ?? 0)}.` : say()}</h3>
     <dl class="kv2"><dt>When</dt><dd class="num">{ms(span()[0] - L().t0)} to {ms(span()[1] - L().t0)}, {pct(all() / (L().t1 - L().t0 || 1))} of the time<Show when={best() && loose(best()!)}><span class="sub">. Short waits added up: they lay between {ms(best()!.span![0] - L().t0)} and {ms(best()!.span![1] - L().t0)}</span></Show></dd><Show when={inside() !== p.i}><dt>In</dt><dd><RootLink i={inside()} /></dd></Show><Show when={when()}>{m => <><dt>Started</dt><dd class="num">{since(m().start)}</dd><dt>Ready</dt><dd class="num">{m().est || m().hi - m().lo > 500 ? 'about ' : ''}{since(m().hi)}</dd><dt>Ran</dt><dd class="num">{since(m().ran)}<Show when={m().ran - m().hi > 500}>, {m().est || m().hi - m().lo > 500 ? 'about ' : ''}{ms(m().ran - m().hi)} later</Show></dd></>}</Show><Show when={row()}><dt>Step</dt><dd class="mono wrap">{row()!.label || row()!.sub}</dd></Show>
-      <Show when={node()?.io?.detail && node()!.io!.detail !== row()?.label}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
+      <Show when={node()?.io?.detail && node()!.io!.detail !== row()?.label}><dt>Call</dt><dd class="mono wrap">{node()!.io!.detail}</dd></Show><Show when={best() && best()!.by.resource >= 0}><dt>For</dt><dd><button class="link" onClick={() => go({ s: `x:${best()!.by.resource}` })}>{a.resources[best()!.by.resource].name}</button></dd></Show><Show when={cause() === 'run' && madeIn(best()?.thread ?? thread(), span()[0], span()[1])}>{b => <><dt>Allocated</dt><dd class="num">about {size(b())}</dd></>}</Show><Show when={cause() === 'gc' && freed(best()?.thread ?? thread(), span()[0], span()[1])}>{b => <><dt>Freed</dt><dd class="num">{size(b())}</dd></>}</Show><Show when={best()?.doing}><dt>It did</dt><dd>{CAUSE_TEXT[best()!.doing!]}</dd></Show><dt>Known</dt><dd>{known()}</dd></dl>
     <Show when={best()?.inside !== undefined && [best()!.inside!]}>{k => { const kid = () => k()[0], way = () => best()!.t1 - best()!.t0 - elapsed(kid()); return <><Head t="Inside the call" sub={<RootLink i={kid()} />} /><CauseTable totals={a.ledger(kid()).totals} /><p class="sub">The other process took <span class="num">{ms(elapsed(kid()))}</span> of the <span class="num">{ms(best()!.t1 - best()!.t0)}</span>.<Show when={way() > 0}> The way there and back took <span class="num">{ms(way())}</span>.</Show></p></>; }}</Show>
     <Show when={Object.keys(totals()).length > 1}><CauseTable totals={totals()} /></Show>
     <Show when={best() && hidden(best()!)}>{h => <><Head t="The thread was busy" /><p>Up to <b class="num">{ms(h().stall)}</b> of this wait can be a queue: the answer may have been there while this ran.</p><RootLine i={h().root} us={h().us} c="queued" /></>}</Show>
@@ -54,6 +56,8 @@ const weights = () => weigh(S.scope().range);
 /** The user's functions, by what they cost others. The table, the inspector and the overview use these same numbers. */
 const table = later(() => functions(weights()));
 const itself = (f: Id) => { const k = fnKey(f); return table().find(x => fnKey(x.f) === k); };
+/** Objects are sampled over the whole recording, with no times. */
+const Made = (p: { f: Id }) => <Show when={seesAllocs() && isOwn(data.rec.frames[p.f]) && allocator(p.f)}>{x => <p><b class="num">{size(x().bytes)}</b> of new objects over the whole recording, {pct(x().share)} of all.</p>}</Show>;
 /** The inspector for a function. */
 export function FrameInfo(p: { f: Id }) {
   const ws = createMemo(weights), fr = () => data.rec.frames[p.f];
@@ -66,6 +70,7 @@ export function FrameInfo(p: { f: Id }) {
       <div class="mini3 num"><span class="sub">CPU</span><span class="sub">Own path</span><span class="sub">Made others wait</span><Show when={m().me}>{x => <><b>{ms(x().all)}</b><b>{ms(x().own)}</b><b>{ms(x().cost)}</b></>}</Show></div>
       <Show when={Math.abs(m().all - (m().me?.all ?? 0)) > 100}><p class="sub">With {isOwn(fr()) ? 'your other functions' : 'everything'} that it calls: {ms(m().all)} of CPU, {ms(m().own)} on its own request's path, {ms(m().cost)} of waiting by others.</p></Show>
       <p class="next">{m().own + m().cost < m().all * 0.05 ? 'A faster version saves nobody any time.' : m().cost > m().own ? 'It costs others more than its own request. Move it off the loop, or cut it into pieces.' : 'It is on the path of the request that runs it. A faster version shows directly.'}</p></Show>
+    <Made f={p.f} />
     <Head t="Code" /><Code f={p.f} />
     <Show when={why().length}><Head t="What would fix it" n={why().length} /><For each={why()}>{f => <button class="row fline" onClick={() => toFix(f)}><Dot c={CAUSE_OF[f.kind]} /><span>{doIt(f)}</span></button>}</For></Show>
     <Show when={m().up.length}><Head t="Called by" /><Some of={m().up} most={5}>{([f, us]) => <div class="line"><Place f={f} /><span class="grow" /><span class="num">{ms(us)}</span></div>}</Some></Show>
@@ -94,7 +99,7 @@ export function EventInfo(p: { e: Event }) {
   const why = createMemo(() => data.findings.filter(x => th() ? x.kind === 'loop-blocked' && f() >= 0 && x.evidence.some(v => v.frame === f()) : x.evidence.some(v => v.resource === e().resource)));
   return <><div class="kick"><Dot c={th() ? 'queued' : 'pool'} />{th() ? `Thread ${threadName(e().thread)}` : whoRan(e())}, at {ms(e().t0)}</div>
     <h3><span class="wrap" classList={{ mono: !byRequest(e()) }}>{bareName(e())}</span>{th() ? `${mixed(e()) ? ' and other short runs kept the thread' : ' ran'} for ${ms(e().t1 - e().t0)}. ` : ' had a queue. '}{many(e().victims.length, noun(1))} waited {ms(e().waited)} in all.</h3>
-    <dl class="kv2"><Show when={th()}><dt>Ran for</dt><dd><RootLink i={e().root} /><Show when={mixed(e())}> <span class="sub">had {pct(e().share)} of it</span></Show></dd></Show><dt>Longest</dt><dd><RootLink i={e().victims[0].root} /> <span class="num">{ms(e().victims[0].us)}</span></dd>
+    <dl class="kv2"><Show when={th()}><dt>Ran for</dt><dd><RootLink i={e().root} /><Show when={mixed(e())}> <span class="sub">had {pct(e().share)} of it</span></Show></dd></Show><Show when={th() && madeIn(e().thread, e().t0, e().t1)}>{b => <><dt>Allocated</dt><dd class="num">about {size(b())}</dd></>}</Show><dt>Longest</dt><dd><RootLink i={e().victims[0].root} /> <span class="num">{ms(e().victims[0].us)}</span></dd>
       <Show when={e().drained >= 0 && th()}><dt>Then</dt><dd class="num">{e().drained - e().t1 < 100 ? 'The queue was empty when it ended.' : `The thread was busy for ${ms(e().drained - e().t1)} more.`}{e().after > 1000 ? ` That added about ${ms(e().after)} of waiting (an estimate).` : ''}</dd></Show></dl>
     <div class="acts"><Show when={!th()}><button class="btn" onClick={() => go({ s: `x:${e().resource}` })}>About this {a.resources[e().resource].kind}</button></Show></div>
     <Head t="Who paid" n={paid().length} sub="by kind" /><Some of={paid()} most={6}>{([k, x]) => <div class="line"><span class="cut">{k}</span><span class="sub num">{count(x.n)}</span><span class="grow" /><span class="num">{ms(x.us)}</span></div>}</Some>

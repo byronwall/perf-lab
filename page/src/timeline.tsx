@@ -8,6 +8,8 @@ import { colorOf, GROUP_OF, inkOn, P } from './look.ts';
 import { at, go, pair, range, toTimeline } from './state.ts';
 import { Canvas, Dot, hideTip, RootCard, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './queue.ts';
+import { heapLines, laneName, mem, peakAll, MemoryAt, tracked } from './memory.tsx';
+import { size } from '../../src/memory.ts';
 import { chosen, evs, inView, litEvs, passes, stepMode, type Ev } from './evs.ts';
 
 type Win = [number, number];
@@ -58,8 +60,8 @@ export function Timeline(p: { h: number }) {
   }, { defer: true }));
   onCleanup(() => { cancelAnimationFrame(frame); settle(); });
 
-  const names = () => stepMode() ? 4 : 18, Q = () => anyWaits() ? Math.round(Math.min(64, p.h * 0.1)) : 0, strip = () => Math.round(Math.max(12, Math.min(26, p.h * 0.034))), T = () => threadList().length * (strip() + 4);
-  const PLOT = () => Math.max(120, p.h - names() - (Q() ? Q() + 10 : 6) - T() - AXIS), qy = () => names() + PLOT() + 6, ty = (k: number) => qy() + (Q() ? Q() + 4 : 0) + k * (strip() + 4), bottom = () => p.h - AXIS;
+  const names = () => stepMode() ? 4 : 18, Q = () => anyWaits() ? Math.round(Math.min(64, p.h * 0.1)) : 0, strip = () => Math.round(Math.max(12, Math.min(26, p.h * 0.034))), T = () => threadList().length * (strip() + 4), M = () => tracked() ? Math.round(Math.max(26, Math.min(48, p.h * 0.07))) : 0;
+  const PLOT = () => Math.max(120, p.h - names() - (Q() ? Q() + 10 : 6) - T() - (M() ? M() + 6 : 0) - AXIS), qy = () => names() + PLOT() + 6, ty = (k: number) => qy() + (Q() ? Q() + 4 : 0) + k * (strip() + 4), my = () => ty(threadList().length) + 1, bottom = () => p.h - AXIS;
   let W = 1000; const x = (t: number) => L + (t - win()[0]) / (win()[1] - win()[0]) * (W - L - R), at_ = (px: number) => win()[0] + Math.max(0, Math.min(1, (px - L) / (W - L - R))) * (win()[1] - win()[0]);
   const y = (us: number) => { const s = scale(); return names() + PLOT() - 6 - Math.max(0, Math.log10(Math.max(us, 10)) - s.lo) / (s.hi - s.lo) * (PLOT() - 14); };
   type Mark = { e: Ev; x0: number; x1: number; y: number; h: number }; let marks: Mark[] = [], tags: { e: Event; x: number; w: number; t: string }[] = [];
@@ -68,6 +70,7 @@ export function Timeline(p: { h: number }) {
   const seen = createMemo(() => { const l = litEvs(), w = win(); return evs().filter(e => e.t1 >= w[0] && e.t0 <= w[1]).map(e => ({ e, on: passes(e) && (!l || l.has(e.i)) })); });
   const stalls = createMemo(() => { const w = win(), len = w[1] - w[0]; return runs().filter(e => e.t1 > w[0] && e.t0 < w[1] && e.t1 - e.t0 >= Math.max(1000, len / 1500)); });
   const bins = createMemo(() => { const w = win(), n = 700; return threadList().map(i => { const run = new Float32Array(n), gc = new Float32Array(n), g = a.graph; for (let j = g.trAt[i]; j < g.trAt[i + 1]; j++) { const r = data.rec.runs[j]; if (r.t1 > w[0] && r.t0 < w[1]) cover(run, r.t0, r.t1, w); } for (let j = g.tpAt[i]; j < g.tpAt[i + 1]; j++) { const q = data.rec.pauses[j]; if (q.kind === 'gc' && q.t1 > w[0] && q.t0 < w[1]) cover(gc, q.t0, q.t1, w); } return { run, gc }; }); });
+  const heap = createMemo(() => tracked() ? mem().bins(win()[0], win()[1], 700, heapLines()) : undefined);
   const lines = createMemo(() => anyWaits() ? { b: mean(waits().b, win(), 700), h: mean(waits().h, win(), 700) } : undefined);
 
   const draw = (c: CanvasRenderingContext2D, w: number) => {
@@ -113,6 +116,8 @@ export function Timeline(p: { h: number }) {
     threadList().forEach((i, k) => { const b = bins()[k], v = ty(k), H = strip(); c.fillStyle = p0.grid; c.fillRect(L, v, pw, H); for (let s = 0; s < nb; s++) { const h = Math.min(1, b.run[s]) * H, gh = Math.min(1, b.gc[s]) * H; if (h) { c.fillStyle = stepMode() ? p0.work : p0.busy; c.fillRect(L + s * sw, v + H - h, sw + 0.3, h); } if (gh > 0.4) { c.fillStyle = colorOf('gc'); c.fillRect(L + s * sw, v + H - gh, sw + 0.3, gh); } }
       for (const e of stalls()) if (e.thread === i) { const x0 = Math.max(L, x(e.t0)), x1 = Math.min(w - R, x(e.t1)); c.fillStyle = p0.blocked; c.fillRect(x0, v, Math.max(1.5, x1 - x0), H); }
       c.fillStyle = p0.subtle; c.textAlign = 'right'; const t = data.rec.threads[i]; c.fillText(`${threadName(i) === t.name ? t.name.replace(/^Thread-/, 'thr ').slice(0, 7) : t.pid} ${pct(usage()[i])}`, L - 10, v + H / 2 + 0.5); });
+    // The heap: up to its lowest in each part of the time, and paler up to its highest.
+    const hb = heap(); if (hb) { const top = peakAll().v || 1, v = my() + M(); for (const [l, k] of [[hb.hi, 0.42], [hb.lo, 0.85]] as const) { c.globalAlpha = k; c.fillStyle = p0.memory; c.beginPath(); c.moveTo(L, v); for (let i = 0; i < nb; i++) { const h = v - l[i] / top * (M() - 1); c.lineTo(L + i * sw, h); c.lineTo(L + (i + 1) * sw, h); } c.lineTo(w - R, v); c.fill(); } c.globalAlpha = 1; c.fillStyle = p0.line; c.fillRect(L, v, pw, 1); c.fillStyle = p0.subtle; c.textAlign = 'right'; c.fillText(laneName(), L - 10, my() + M() / 2 - 6); c.fillText(`to ${size(peakAll().v)}`, L - 10, my() + M() / 2 + 7); }
     if (performance.now() - began > 40) slow = true;
   };
   const over = (c: CanvasRenderingContext2D) => {
@@ -141,7 +146,8 @@ export function Timeline(p: { h: number }) {
     if (h.m) { const v = h.m.e; tip(e, () => v.step ? <EvTip e={v} /> : <RootCard i={v.root} />, v.step ? 280 : 340); }
     else if (h.e) { const v = h.e; tip(e, () => <EventTip e={v} />, 320); }
     else if (h.k !== undefined) { const i = threadList()[h.k]; tip(e, () => <><b>Thread {threadName(i)}</b><div>{pct(usage()[i])} busy over the recording.</div></>); }
-    else if (Q() && py >= qy()) tip(e, () => <><b>At {ms(t)}</b><div class="kv"><span>Ready, behind other work</span><span>{count(depth(waits().b, t))}</span><span>For a lock, a pool or a shared call</span><span>{count(depth(waits().h, t))}</span></div></>, 280);
+    else if (M() && py >= my()) tip(e, () => <MemoryAt t={t} />, 260);
+    else if (Q() && py >= qy() && py < qy() + Q()) tip(e, () => <><b>At {ms(t)}</b><div class="kv"><span>Ready, behind other work</span><span>{count(depth(waits().b, t))}</span><span>For a lock, a pool or a shared call</span><span>{count(depth(waits().h, t))}</span></div></>, 280);
     else hideTip();
   };
   const up = (e: PointerEvent) => {

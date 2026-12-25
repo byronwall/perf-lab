@@ -6,6 +6,7 @@ import { GROUP_OF, GROUPS, type Group } from './look.ts';
 import { at, num } from './state.ts';
 import { eventOf } from './events.ts';
 import { CAUSE_OF, placeIn } from './fix.ts';
+import { fnKey } from './weights.ts';
 import type { Id } from '../../src/recording.ts';
 
 export type Ev = { /** In `evs()`. */ i: number; root: Id; /** A part of a command. */ step: boolean; name: string; t0: number; t1: number; us: number; g: Group; cause?: Cause; /** Its place in the code, or -1. */ f: Id; /** How many calls it joins. */ n: number };
@@ -64,7 +65,9 @@ export const chosen = later((): Ev | undefined => { if (at('v') === 'compare') r
 /** The events that a fix is about. */
 export function ofFix(f: Finding): Ev[] {
   if (!stepMode()) { const has = new Set(f.roots); return evs().filter(e => has.has(e.root)); }
-  const c = CAUSE_OF[f.kind], p = placeIn(f), mine = evs().filter(e => e.step && e.cause === c), here = p >= 0 ? mine.filter(e => e.f === p) : []; return here.length ? here : mine;
+  const c = CAUSE_OF[f.kind], p = placeIn(f), mine = evs().filter(e => e.step && e.cause === c), here = p >= 0 ? mine.filter(e => e.f === p) : []; if (here.length || mine.length) return here.length ? here : mine;
+  // Its waits are too short to be steps: then the function that makes them, or the whole command.
+  const by = p >= 0 ? evs().filter(e => e.step && e.f >= 0 && fnKey(e.f) === fnKey(p)) : []; return by.length ? by : f.exemplar >= 0 ? [evs()[f.exemplar]] : [];
 }
 /** What the timeline shows in color while something is selected that is not one event. */
 export const litEvs = later((): Set<number> | undefined => {

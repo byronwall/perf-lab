@@ -12,6 +12,8 @@ import { BlockInfo, Certain, EventInfo, FrameInfo, ResourceInfo, RootLine } from
 import { agentText, CAUSE_OF, costAt, doIt, howTo, isExact, savesAll, tenth, toFix, usePrediction, whereIs, words } from './fix.ts';
 import { evs, filtered, inView, ofFix, stepMode, chosen, type Ev } from './evs.ts';
 import { open } from './timeline.tsx';
+import { MemoryFacts, MemoryList, tracked, WhatAllocates } from './memory.tsx';
+import { callsOf, versus } from './facts.ts';
 import type { Id } from '../../src/recording.ts';
 
 /** A part of the level: a block of time, a function, a run that blocked, a lock or a pool. */
@@ -23,7 +25,7 @@ const fixes = later((): Fix[] => { const has = new Set(inView().map(e => e.i)), 
 export function Side() {
   let el!: HTMLDivElement; const f = () => S.finding();
   createEffect(() => { at('s'); at('r'); at('x'); at('f'); queueMicrotask(() => el && (el.scrollTop = 0)); });
-  const back = (): { text: string; to: () => void } | undefined => part() ? { text: chosen() ? `Whole ${chosen()!.step ? 'step' : noun(1)}` : f() ? `Fix: ${doIt(f()!)}` : 'Fixes and events', to: () => go({ s: undefined }) }
+  const back = (): { text: string; to: () => void } | undefined => part() ? { text: chosen() ? `Whole ${chosen()!.step ? 'step' : noun(1)}` : f() ? `Fix: ${doIt(f()!)}` : at('m') === 'memory' ? 'Memory' : 'Fixes and events', to: () => go({ s: undefined }) }
     : chosen() ? f() ? { text: `Fix: ${doIt(f()!)}`, to: () => toFix(f()!) } : undefined : f() ? { text: 'All fixes', to: () => go({ f: undefined }) } : undefined;
   return <aside class="panel" aria-label="Inspector">
     <div class="nav"><Show when={back()} fallback={<b class="what">{chosen() ? `This ${chosen()!.step ? 'step' : noun(1)}` : filtered() ? 'In this selection' : 'The whole recording'}</b>}>{b => <Back to={b().to}>{b().text}</Back>}</Show><span class="grow" />
@@ -46,14 +48,14 @@ let kept = { of: '', top: 0 };
 const keepScroll = (el: HTMLDivElement) => { const { of, top } = kept; if (of === listOf()) queueMicrotask(() => { el.scrollTop = top; }); };
 /** Nothing is selected: the fixes, or the events. Both follow the filters. */
 function List() {
-  const mode = () => at('m') === 'events' ? 'events' : 'fixes', top = Math.max(1, ...data.findings.map(f => f.saving.us)), max = () => Math.max(1, ...order().slice(0, 200).map(e => e.us));
-  return <><header class="listhead"><Seg of={[['fixes', `Fixes ${count(fixes().length)}`], ['events', `${cap(noun())} ${count(order().length)}`]]} on={mode()} pick={v => go({ m: v === 'fixes' ? undefined : v }, 'replace')} />
-    <div class="listcols sub"><span>{mode() === 'fixes' ? 'What to change' : 'Slowest first'}</span><span>{mode() === 'fixes' ? `Saves, over all ${noun()}` : ''}</span></div></header>
-    <div class="scroll" ref={keepScroll} onScroll={e => { kept = { of: listOf(), top: e.currentTarget.scrollTop }; }}><Show keyed when={listOf()}>{of => <Show when={mode() === 'fixes'} fallback={<Some of={order()} most={24} word={noun()} keep={of}>{e => <button class="row evrow1" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}>
+  const mode = () => at('m') === 'events' ? 'events' : at('m') === 'memory' && tracked() ? 'memory' : 'fixes', top = Math.max(1, ...data.findings.map(f => f.saving.us)), max = () => Math.max(1, ...order().slice(0, 200).map(e => e.us));
+  return <><header class="listhead"><Seg of={[['fixes', `Fixes ${count(fixes().length)}`], ['events', `${cap(noun())} ${count(order().length)}`], ...(tracked() ? [['memory', 'Memory'] as ['memory', string]] : [])]} on={mode()} pick={v => go({ m: v === 'fixes' ? undefined : v }, 'replace')} />
+    <div class="listcols sub"><span>{mode() === 'fixes' ? 'What to change' : mode() === 'memory' ? at('t') ? 'In the time that is shown' : 'Over the whole recording' : 'Slowest first'}</span><span>{mode() === 'fixes' ? `Saves, over all ${noun()}` : ''}</span></div></header>
+    <div class="scroll" ref={keepScroll} onScroll={e => { kept = { of: listOf(), top: e.currentTarget.scrollTop }; }}><Show keyed when={listOf()}>{of => <Show when={mode() !== 'memory'} fallback={<MemoryList of={order()} open={open} keep={of} />}><Show when={mode() === 'fixes'} fallback={<Some of={order()} most={24} word={noun()} keep={of}>{e => <button class="row evrow1" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}>
       <span class="cut">{e.name} <span class="sub num">{e.step ? e.n > 1 ? `×${count(e.n)}` : '' : `#${e.root}`}</span></span><Show when={e.step} fallback={<CauseBar totals={a.ledger(e.root).totals} of={max()} h={10} />}><i class="meterbar"><i style={{ width: `${e.us / max() * 100}%`, background: e.cause ? colorOf(e.cause) : P()[e.g] }} /></i></Show><span class="num r">{ms(e.us)}</span></button>}</Some>}>
       <Show when={fixes().length} fallback={<p class="none">No fix is known for what is in view.</p>}><Some of={fixes()} most={10} word="fixes" keep={of}>{x => <button class="row fixrow" onClick={() => toFix(x.f)}>
         <span class="cmd clamp2">{doIt(x.f)}</span><span class="sub num">{x.n ? `Helps ${many(x.n, noun(1))}${filtered() ? ' in view' : ''}` : 'The recording as a whole'}</span><span class="num r">{savesAll(x.f) || <span class="sub">not known</span>}</span>
-        <i class="meterbar"><i style={{ width: `${x.f.saving.us / top * 100}%`, background: colorOf(CAUSE_OF[x.f.kind]) }} /></i></button>}</Some></Show><Show when={data.rec.meta.gaps.length}><div class="gaps"><Head t="Not seen by the recorder" /><For each={data.rec.meta.gaps}>{g => <p class="sub">{g}</p>}</For></div></Show></Show>}</Show></div></>;
+        <i class="meterbar"><i style={{ width: `${x.f.saving.us / top * 100}%`, background: colorOf(CAUSE_OF[x.f.kind]) }} /></i></button>}</Some></Show><Show when={data.rec.meta.gaps.length}><div class="gaps"><Head t="Not seen by the recorder" /><For each={data.rec.meta.gaps}>{g => <p class="sub">{g}</p>}</For></div></Show></Show></Show>}</Show></div></>;
 }
 function FixInfo(p: { f: Finding }) {
   const f = p.f, w = whereIs(f), pred = usePrediction(() => f), cost = (e: Ev) => e.step ? e.us : costAt(f, e.root), list = createMemo(() => ofFix(f).sort((x, y) => cost(y) - cost(x)));
@@ -64,6 +66,7 @@ function FixInfo(p: { f: Finding }) {
     <p class="why">{words(f.title)}</p><Show when={howTo(f)}><p class="why">{howTo(f)}</p></Show>
     <Show when={!stepMode() && pred()}>{v => <><Head t="The example, now and with the fix" /><div class="ba"><span>Now</span><CauseBar totals={v().totals} of={v().now} h={20} /><b class="num r">{ms(v().now)}</b><span>Then</span><Show when={v().then !== undefined} fallback={<span class="sub">{v().wait}</span>}><CauseBar totals={v().after!} away={v().away} of={v().now} h={20} /></Show><b class="num r">{v().then !== undefined ? `${isExact(f) ? '' : '≥ '}${ms(v().then!)}` : ''}</b></div></>}</Show>
     <Head t="The code" sub={w && <Place f={w.frame} />} /><Show when={w} fallback={<p class="sub">No place in your code is known for this.</p>}><Code f={w!.frame} around={4} /></Show>
+    <Show when={f.kind === 'gc'}><WhatAllocates most={5} /></Show>
     <Show when={list().length}><Head t={`${cap(noun())} it helps`} n={list().length} sub="most time lost first" /><Some of={list()} most={6}>{e => <button class="row two" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}><span class="cut">{e.name} <span class="sub num">{e.step ? '' : `#${e.root}`}</span></span><span class="num">{ms(cost(e))}</span></button>}</Some></Show>
     <Head t="How it is known" /><p>{words(f.how)}</p><Certain c={f.certain} /><Show when={f.limits}><p class="sub">{words(f.limits)}</p></Show>
   </>;
@@ -83,7 +86,7 @@ function RootParts(p: { i: number }) {
       <Show when={fix}>{g => <button class="link fixlink cut" onClick={() => toFix(g())}>Fix: {doIt(g())}</button>}</Show></div>; }}</Some>
     <Show when={mine.length}><Head t="What would fix it" n={mine.length} /><Some of={mine} most={5}>{f => <button class="row two" onClick={() => toFix(f)}><span class="wrapped"><Dot c={CAUSE_OF[f.kind]} />{doIt(f)}</span><span class="num">{costAt(f, p.i) > 0 ? ms(costAt(f, p.i)) : ''}</span></button>}</Some></Show>
     <Show when={delayed.length}><Head t="It delayed" n={delayed.length} sub={`${ms(delayed.reduce((s, x) => s + x[1], 0))} in all`} /><Some of={delayed} most={5}>{([w, us]) => <RootLine i={w} us={us} />}</Some></Show>
-    <Head t="Facts" /><dl class="kv2"><dt>Started</dt><dd class="num">{ms(r.t0)} into the recording</dd><dt>CPU</dt><dd class="num">{ms(L.cpu)}</dd><Show when={r.parent >= 0}><dt>Asked by</dt><dd><RootLink i={r.parent} /></dd></Show><For each={Object.entries(r.attrs)}>{([k, v]) => <><dt>{k}</dt><dd class="wrap">{String(v)}</dd></>}</For></dl>
+    <Head t="Facts" /><dl class="kv2"><dt>Started</dt><dd class="num">{ms(r.t0)} into the recording</dd><Show when={versus(p.i)}>{v => <><dt>Compared</dt><dd class="num">{v()}</dd></>}</Show><dt>CPU</dt><dd class="num">{ms(L.cpu)}</dd><MemoryFacts i={p.i} /><Show when={callsOf(p.i)}>{c => <><dt>Calls</dt><dd class="num">{c()}</dd></>}</Show><Show when={r.parent >= 0}><dt>Asked by</dt><dd><RootLink i={r.parent} /></dd></Show><For each={Object.entries(r.attrs)}>{([k, v]) => <><dt>{k}</dt><dd class="wrap">{String(v)}</dd></>}</For></dl>
     <Show when={!at('k') && evs().filter(e => e.name === r.name).length > 1}><div class="acts"><button class="btn" onClick={() => go({ k: r.name, r: undefined, z: undefined, s: undefined })}>Show all {r.name} on the timeline</button></div></Show>
   </>;
 }
