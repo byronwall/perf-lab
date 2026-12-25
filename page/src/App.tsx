@@ -81,7 +81,7 @@ function One() {
   return <section class="one">
     <div class="onetitle"><i class="dot" style={{ background: e().cause ? colorOf(e().cause!) : P()[e().g] }} /><h1 class="cut">{e().name}<Show when={!e().step}> <span class="sub num">#{e().root}</span></Show></h1><b class="num big">{ms(e().us)}</b><span class="sub cut">{say()}</span><span class="grow" />
       <Show when={e().step}><button class="btn" onClick={() => go({ x: undefined, z: undefined, s: undefined })}>Whole command</button></Show>
-      <span class="sub num pos">{k() < 0 ? 'not in the filter' : `${count(k() + 1)} of ${count(order().length)}, slowest first`}</span>
+      <span class="sub num pos">{stepMode() && !e().step ? 'the whole command' : k() < 0 ? 'not in the filter' : `${count(k() + 1)} of ${count(order().length)}, slowest first`}</span>
       <button class="icon" aria-label={`Slower ${noun(1)}`} disabled={k() <= 0} onClick={() => stepTo(-1)}><Arrow d="M3.5 8.5 7 5l3.5 3.5" /></button><button class="icon" aria-label={`Next ${noun(1)}`} disabled={k() < 0 || k() >= order().length - 1} onClick={() => stepTo(1)}><Arrow d="M3.5 5.5 7 9l3.5-3.5" /></button></div>
     <div class="deep"><RequestView i={e().root} mark={e().step ? [e().t0, e().t1] : undefined} /></div>
   </section>;
