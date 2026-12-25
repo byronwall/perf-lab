@@ -44,10 +44,11 @@ function stack(below, deep = 16) {
   Error.stackTraceLimit = deep; capture(e, below); Error.stackTraceLimit = old;
   return errors.push(e) - 1;
 }
-/** The program can have a function of its own that makes the text, such as one that maps lines to their source. When it fails, V8 makes the text. */
+/** The program can have a function of its own that makes the text, such as one that maps lines to their source. When it fails, or gives
+ *  something else than text, such as the list of calls, we make the text. V8 asks once for each stack, so this cannot wait for the answer. */
 function textOf(e) {
-  try { return String(e.stack); } catch {}
-  const f = Error.prepareStackTrace; Error.prepareStackTrace = undefined;
+  const f = Error.prepareStackTrace; if (typeof f !== 'function') return String(e.stack);
+  Error.prepareStackTrace = (e, calls) => { try { const t = f.call(Error, e, calls); if (typeof t === 'string') return t; } catch {} return ['Error', ...calls].join('\n    at '); };
   try { return String(e.stack); } finally { Error.prepareStackTrace = f; }
 }
 
