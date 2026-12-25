@@ -66,4 +66,13 @@ test('a file call that was cancelled before it began takes no time', async () =>
   assert.equal(calls.length, 2);
   for (const c of calls) assert.ok(c.t1 - c.t0 > 0 && c.t1 - c.t0 < 100_000, `${c.t1 - c.t0} us`);
 });
+
+test('a program whose own function for the text of a stack fails keeps its recording, with source lines', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab-same-'));
+  await end(['node', 'src/cli.ts', 'why', '--out', out, '--', 'node', '-e', `Error.prepareStackTrace = () => { throw new Error('no') };
+    async function work() { await require('fs/promises').readFile('package.json'); await new Promise(r => setTimeout(r, 5)); } work()`]);
+  const rec = load(out);
+  assert.ok(rec.nodes.some(n => n.stack >= 0 && rec.stacks[n.stack].some(f => rec.frames[f].name === 'work')));
+  assert.deepEqual(rec.meta.gaps, []);
+});
 });

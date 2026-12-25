@@ -44,6 +44,12 @@ function stack(below, deep = 16) {
   Error.stackTraceLimit = deep; capture(e, below); Error.stackTraceLimit = old;
   return errors.push(e) - 1;
 }
+/** The program can have a function of its own that makes the text, such as one that maps lines to their source. When it fails, V8 makes the text. */
+function textOf(e) {
+  try { return String(e.stack); } catch {}
+  const f = Error.prepareStackTrace; Error.prepareStackTrace = undefined;
+  try { return String(e.stack); } finally { Error.prepareStackTrace = f; }
+}
 
 // ---- async steps ----
 const types = new Map(), typeNames = [], delays = new Map(), loop = performance.nodeTiming.uvMetricsInfo ? performance.nodeTiming : null;
@@ -186,11 +192,11 @@ function measure() {
   for (const l of lists) l.length = 0; ends.clear();
   try {
     const h1 = used(), ids = new Map(), which = new Uint32Array(n);
-    for (let i = 0; i < n; i++) { const t = String(errors[i].stack); let k = ids.get(t); if (k === undefined) ids.set(t, k = ids.size); which[i] = k; }
+    for (let i = 0; i < n; i++) { const t = textOf(errors[i]); let k = ids.get(t); if (k === undefined) ids.set(t, k = ids.size); which[i] = k; }
     const texts = pack([...ids.keys()]); ids.clear(); errors.length = 0;
     heldSpans = Math.max(0, h0 - h1); heldStacks = Math.max(0, h1 - used());
     const made = JSON.parse(texts).map(stack => ({ stack })); for (const k of which) errors.push(made[k]);
-  } finally { setFlagsFromString('--no-expose-gc'); lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); } // the program can have a function of its own that makes the text, and it can fail
+  } finally { setFlagsFromString('--no-expose-gc'); lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); }
 }
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
@@ -261,8 +267,8 @@ function build(end, last) {
   };
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
   const parsed = i => {
-    if (i < 0) return -1; const t = errors[i].stack; if (text.has(t)) return text.get(t);
-    const l = []; for (const x of String(t).split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
+    if (i < 0) return -1; const t = textOf(errors[i]); if (text.has(t)) return text.get(t);
+    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
     const s = l.length ? stackOf(l) : -1; text.set(t, s); return s;
   };
   const make = (kind, type, t, creator, root, io) => nodes.push({ kind, type, init: us(t), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...(io ? { io: { kind: io, detail: '' } } : {}) }) - 1;
