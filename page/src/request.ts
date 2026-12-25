@@ -1,5 +1,5 @@
 /** The model of the Request view: the ledger as blocks that can be read, and the async steps as a tree of the user's own functions. */
-import { blind, darkFrom } from './overview.tsx';
+import { blind, darkFrom } from './dark.ts';
 import { CAUSE_TEXT, ready, stackOf, steps as lines, type Cause, type Deep, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
 import { a, beside, callName, addTotals, blamed, data, fnName, isOwn, placeOf, type Totals } from './data.ts';

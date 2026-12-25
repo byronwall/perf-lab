@@ -5,7 +5,7 @@ import type { Frame, Id } from '../../src/recording.ts';
 import type { PageData } from './shape.ts';
 import type { Answer, Ask } from './worker.ts';
 import { GROUP_OF, GROUPS, type Group } from './look.ts';
-import { at, num, pair } from './state.ts';
+import { at, pair } from './state.ts';
 import ReplayWorker from './worker.ts?worker&inline';
 
 export let data: PageData;
@@ -38,14 +38,12 @@ export const targetOf = (c: Change): { root?: Id; fn?: Id } | undefined => 'spee
 
 /** Made at first use and kept. */
 export function once<T>(f: () => T) { let v: T | undefined; return () => v ??= f(); }
+/** A memo made at first use, that outlives the part which reads it first. */
+export function later<T>(f: () => T, equals?: (x: T, y: T) => boolean): () => T { let m: (() => T) | undefined; return () => (m ??= createRoot(() => createMemo(f, undefined, equals ? { equals } : undefined)))(); }
 
 /* ---------- words ---------- */
-const NOUN = { http: 'request', command: 'command', interaction: 'interaction', job: 'job' } as const;
-let word = '';
-export const noun = (n = 2) => {
-  if (!word) { const kinds = new Set(data.rec.roots.map(r => r.kind)); word = kinds.size === 1 ? NOUN[[...kinds][0]] : kinds.has('http') ? 'request' : 'root'; }
-  return n === 1 ? word : word + 's';
-};
+/** A request of a server, a click in a page, a job, or a step of a command: the page calls each one an event. */
+export const noun = (n = 2) => n === 1 ? 'event' : 'events';
 export const count = (n: number) => n.toLocaleString('en-US');
 export const many = (n: number, word: string) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
 export const pct = (x: number) => x > 0 && x < 0.01 ? '<1%' : `${Math.round(x * 100)}%`;
@@ -115,65 +113,25 @@ export const addTotals = (into: Totals, t: Totals) => { for (const c in t) into[
 /** Who or what a segment waited for, in words. A type name of the runtime, such as FILEHANDLECLOSEREQ, says nothing. */
 export const culprit = (s: Seg) => { const t = a.culprit(s); return /^[A-Z]{5,}$/.test(t) ? '' : tidy(t); };
 /** The engine writes root ids as #r12, and calls them roots. */
-export const tidy = (t: string) => named(short(t)).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d|\()/g, noun(1));
+export const tidy = (t: string) => named(short(t)).replace(/#r(\d+)/g, '#$1').replace(/\broots\b/g, noun()).replace(/\broot\b(?! \d|\()/g, noun(1)).replace(/\b([Rr])equest(s?)\b(?=[ .,:;]|$)/g, (_, r, s) => `${r === 'R' ? 'E' : 'e'}vent${s}`);
 /** The root that a segment blames, or -1. */
 export const blamed = (s: Seg): Id => s.via ? s.via.root : s.cause === 'queued' || s.cause === 'self' || s.by.resource >= 0 ? s.by.root : -1;
 
-/* ---------- scope: the time filter and the kind filter ---------- */
-export type Scope = { ids: Id[]; has: Uint8Array; all: boolean; range?: [number, number]; kind?: string };
-export type Kind = { name: string; ids: Id[]; open: number; failed: number; p50: number; p95: number; max: number; totals: Totals };
+/* ---------- scope: the time zoom and the name filter ---------- */
+export type Scope = { ids: Id[]; has: Uint8Array; range?: [number, number]; kind?: string };
 export const quantile = (sorted: ArrayLike<number>, p: number) => sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(p * sorted.length) - 1)] : 0;
-
-const pick = (range?: [number, number], kind?: string): Scope => {
-  const { roots, meta } = data.rec, has = new Uint8Array(roots.length), ids: Id[] = [];
-  roots.forEach((r, i) => { if (kind !== undefined && r.name !== kind) return; if (range && (r.t0 > range[1] || (r.t1 < 0 ? meta.end : r.t1) < range[0])) return; has[i] = 1; ids.push(i); });
-  return { ids, has, all: ids.length === roots.length, range, kind };
-};
-export function kindsOf(ids: Id[]): Kind[] {
-  const by = new Map<string, Kind>(), { roots } = data.rec;
-  for (const i of ids) {
-    const r = roots[i]; let k = by.get(r.name);
-    if (!k) by.set(r.name, k = { name: r.name, ids: [], open: 0, failed: 0, p50: 0, p95: 0, max: 0, totals: {} });
-    k.ids.push(i); if (r.failed) k.failed++;
-    if (r.t1 < 0) k.open++; else addTotals(k.totals, a.ledger(i).totals);
-  }
-  for (const k of by.values()) { const d = k.ids.filter(i => roots[i].t1 >= 0).map(elapsed).sort((x, y) => x - y); k.p50 = quantile(d, 0.5); k.p95 = quantile(d, 0.95); k.max = d[d.length - 1] ?? 0; }
-  return [...by.values()].sort((x, y) => y.p95 - x.p95);
-}
-
-export type Row = { f: Finding; /** Affected roots in scope. */ ids: Id[]; /** Time in the ledgers of those roots. */ cost: number; per: Map<Id, number> };
-/** What a finding costs the requests in scope. */
-const costOf = (f: Finding & { cost?: { root: Id; us: number }[] }, has: Uint8Array) => { if (!f.cost) return f.saving.us * f.roots.reduce((n, i) => n + has[i], 0) / (f.roots.length || 1); let s = 0; for (const c of f.cost) if (has[c.root]) s += c.us; return s; };
-
 const makeScope = () => createRoot(() => {
-  const kind = createMemo(() => at('k')), range = createMemo(() => pair('t'), undefined, { equals: (x, y) => String(x) === String(y) });
-  const scope = createMemo(() => pick(range(), kind()));
-  const inRange = createMemo(() => pick(range()));
-  /** Kinds in the time range. The kind filter does not remove rows from its own table. */
-  const kinds = createMemo(() => kindsOf(inRange().ids));
-  const rows = createMemo(() => data.findings.flatMap((f): { f: Finding; ids: Id[]; cost: number }[] => {
-    if (!f.roots.length) return scope().all ? [{ f, ids: [], cost: 0 }] : [];
-    const ids = f.roots.filter(i => scope().has[i]);
-    return ids.length ? [{ f, ids, cost: costOf(f, scope().has) }] : [];
-  }).sort((x, y) => scope().all ? 0 : y.cost - x.cost)); // all: the engine's order, by saving
-  const finding = createMemo(() => { const id = at('f'); return id === undefined ? undefined : data.findings.find(f => f.id === id); });
-  const root = createMemo(() => { const r = num('r'); if (r !== undefined && data.rec.roots[r]) return r; const f = finding(); return f && f.exemplar >= 0 ? f.exemplar : slowest(scope().ids)[0] ?? slowest(data.rec.roots.map((_, i) => i))[0] ?? -1; });
-  /** The list that "next" steps through: the finding's roots, else the roots of the same kind, slowest first. */
-  const list = createMemo((): { ids: Id[]; from: string } => {
-    const f = finding(), r = root();
-    if (f && f.roots.includes(r)) return { ids: f.roots.filter(i => scope().has[i] || i === r), from: f.id };
-    const name = r >= 0 ? data.rec.roots[r].name : '';
-    return { ids: slowest(scope().ids.filter(i => data.rec.roots[i].name === name).concat(scope().has[r] || r < 0 ? [] : [r])), from: `slowest ${name}` };
+  const range = createMemo(() => pair('t'), undefined, { equals: (x, y) => String(x) === String(y) });
+  const scope = createMemo((): Scope => {
+    const { roots, meta } = data.rec, r = range(), kind = at('k'), has = new Uint8Array(roots.length), ids: Id[] = [];
+    roots.forEach((x, i) => { if (kind !== undefined && x.name !== kind || r && (x.t0 > r[1] || (x.t1 < 0 ? meta.end : x.t1) < r[0])) return; has[i] = 1; ids.push(i); });
+    return { ids, has, range: r, kind };
   });
-  return { scope, inRange, kinds, rows, finding, root, list };
+  const finding = createMemo(() => { const id = at('f'); return id === undefined ? undefined : data.findings.find(f => f.id === id); });
+  return { scope, finding };
 });
 /** Made by start(): its memos read the recording. */
 export let S: ReturnType<typeof makeScope>;
-/** Slowest first. The command of a server lasts as long as the recording, so commands come after requests. */
-export const slowest = (ids: Id[]) => { const { roots } = data.rec, last = (i: Id) => +(roots[i].kind === 'command' && noun(1) !== 'command'); return [...ids].sort((x, y) => last(x) - last(y) || elapsed(y) - elapsed(x)); };
-
-/** The engine's comparison, for the roots in scope. */
-export const cohortOf = (name: string, ids: Id[]): Cohort => a.cohort(name, ids);
 
 /* ---------- replays, one at a time in the worker ---------- */
 type Job = { ask: Ask; done: (x: Answer) => void; rank: number };

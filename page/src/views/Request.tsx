@@ -1,21 +1,18 @@
 import { createEffect, createMemo, createSignal, For, Index, on, onCleanup, onMount, Show } from 'solid-js';
-import { a, beside, count, culprit, data, elapsed, fnName, fnText, many, ms, noun, once, ordered, pct, S, threadName } from '../data.ts';
+import { a, count, culprit, data, fnText, many, ms, noun, once, threadName } from '../data.ts';
 import { CAUSE_TEXT, type Cause } from '../../../src/engine/index.ts';
 import { colorOf, GROUP_OF, GROUP_TEXT, GROUPS, inkOn, P } from '../look.ts';
 import { at, go, pair, quietly, range } from '../state.ts';
 import { chain } from '../events.ts';
-import { clipMid, hideTip, openRoot, Parts, RootLink, ticks, tip } from '../ui.tsx';
+import { clipMid, hideTip, openRoot, Parts, ticks, tip } from '../ui.tsx';
 import { blocks, hidden, inexact, lane, mixed, model, moments, whole, type Block, type Row } from '../request.ts';
-import { darkFrom } from '../overview.tsx';
-import { usedThreads } from './Threads.tsx';
+import { darkFrom } from '../dark.ts';
+import { usedThreads } from '../queue.ts';
 import type { Id } from '../../../src/recording.ts';
 
 const LEFT = 292, PATH = 96, RIGHT = 14, ROW = 24, LEDGER = 38, LANE = 20, LANES = LEDGER + 24;
 
-export default function RequestView() {
-  const root = S.root;
-  return <Show when={root() >= 0} fallback={<div class="empty">The recording holds no {noun()}. The Threads view shows what ran.</div>}><Canvas i={root()} /></Show>;
-}
+/** One event, zoomed deep. `mark` is the part that was chosen, absolute; the rest is pale. */
 /** The lanes under the ledger are the same for every request, so that a step to the next one moves nothing. */
 const laneThreads = once(() => { const g = a.graph, us = (t: Id) => { let s = 0; for (let j = g.trAt[t]; j < g.trAt[t + 1]; j++) s += data.rec.runs[j].t1 - data.rec.runs[j].t0; return s; }; return usedThreads().map(t => [t, us(t)] as const).sort((x, y) => y[1] - x[1]).slice(0, 4).map(x => x[0]).sort((x, y) => x - y); });
 const everHeld = once(() => a.ledgers().some(L => L.segs.some(s => GROUP_OF[s.cause] === 'held')));
@@ -25,7 +22,7 @@ const fits = (w: number, ...texts: string[]) => texts.find(t => t && t.length * 
 const shortOf = (i: Id) => i < 0 ? '' : `#${i}`;
 const nameOf = (i: Id) => i < 0 ? `code of no ${noun(1)}` : `${data.rec.roots[i].name} #${i}`;
 
-function Canvas(p: { i: Id }) {
+export default function RequestView(p: { i: Id; mark?: [number, number] }) {
   let box!: HTMLDivElement;
   const [width, setWidth] = createSignal(1200), [drag, setDrag] = createSignal<[number, number]>();
   onMount(() => { const o = new ResizeObserver(() => setWidth(box.clientWidth)); o.observe(box); onCleanup(() => o.disconnect()); });
@@ -54,7 +51,7 @@ function Canvas(p: { i: Id }) {
 
   const bars = createMemo(() => blocks(L(), perPx() * 5));
   const grid = createMemo(() => ticks(win()[0] - L().t0, win()[1] - L().t0, plot() / 110).filter(t => !cuts().some(c => t > c[0] && t < c[1])));
-  const rows = () => m().rows;
+  const rows = createMemo(() => zoom() ? m().rows.filter((x, k) => !k || x.t1 >= win()[0] && x.t0 <= win()[1]) : m().rows);
 
   /* ---------- threads ---------- */
   const kin = createMemo(() => new Set(chain(p.i))), below = createMemo(() => new Set(rows().flatMap(x => x.child !== undefined ? [x.child] : [])));
@@ -92,35 +89,23 @@ function Canvas(p: { i: Id }) {
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   };
 
-  /* ---------- the list that next and previous step through ---------- */
-  const list = S.list, pos = () => list().ids.indexOf(p.i);
-  const step = (d: number) => { const n = list().ids[pos() + d]; if (n !== undefined) go({ r: n, s: undefined, z: undefined }); };
+  /* ---------- keys: the blocks from left to right ---------- */
   const key = (e: KeyboardEvent) => {
     if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === ']' ) step(1); else if (e.key === '[') step(-1);
-    else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const bs = bars().filter(b => (b.t1 - b.t0) / perPx() >= 5), k = bs.findIndex(b => isOn(b)), n = bs[k < 0 ? 0 : k + (e.key === 'ArrowRight' ? 1 : -1)]; if (n) { quietly(() => pick(n.t0, n.t1)); e.preventDefault(); } }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const bs = bars().filter(b => (b.t1 - b.t0) / perPx() >= 5), k = bs.findIndex(b => isOn(b)), n = bs[k < 0 ? 0 : k + (e.key === 'ArrowRight' ? 1 : -1)]; if (n) { quietly(() => pick(n.t0, n.t1)); e.preventDefault(); } }
   };
   onMount(() => { addEventListener('keydown', key); onCleanup(() => removeEventListener('keydown', key)); });
   createEffect(on(() => p.i, () => { hideTip(); box.scrollTop = 0; }, { defer: true }));
 
-  const same = createMemo(() => { const k = S.kinds().find(k => k.name === r().name), d = k?.ids.filter(i => data.rec.roots[i].t1 >= 0) ?? []; return { n: d.length, faster: d.filter(i => elapsed(i) < elapsed(p.i)).length }; });
-  const ups = createMemo(() => { const out: Id[] = []; for (let u = r().parent; u >= 0 && out.length < 6; u = data.rec.roots[u].parent) out.push(u); return out; });
   const Label = (q: { b: Block; w: number }) => { const t = () => { if (mixed(q.b)) { const n = ms(q.b.t1 - q.b.t0); return fits(q.w, q.b.at !== p.i ? `${n} in ${data.rec.roots[q.b.at].name}` : '', `${n} of short pieces`, n); } const n = `${about(q.b)}${ms(q.b.t1 - q.b.t0)}`, c = CAUSE_TEXT[q.b.cause], o = q.b.root >= 0 && q.b.root !== p.i ? data.rec.roots[q.b.root].name : q.b.at !== p.i ? `${c} in ${data.rec.roots[q.b.at].name}` : ''; return fits(q.w, o && `${n} ${o}`, `${n} ${c}`, c, n); }; return <>{t()}</>; };
   const Shades = (q: { h: number }) => <g transform={`translate(${LEFT} 0)`} pointer-events="none">
     <Show when={dark() !== undefined && clip(dark()!, L().t1)}>{c => <><rect x={c().x} width={c().w} y="0" height={q.h} fill={P().panel} fill-opacity=".72" /><rect x={c().x} width={c().w} y="0" height={q.h} fill="url(#cut)" opacity=".4" /></>}</Show>
     <Index each={cuts()}>{c => <g><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill={P().panel} /><rect x={X(c()[0] + L().t0) + 14} width={36} y={0} height={q.h} fill="url(#cut)" opacity=".45" /></g>}</Index>
+    <Show when={p.mark && [clip(L().t0, p.mark[0]), clip(p.mark[1], L().t1)]}>{s => <For each={s()}>{c => <Show when={c && c.w > 1}><rect x={c!.x} width={c!.w} y="0" height={q.h} fill={P().panel} fill-opacity=".6" /></Show>}</For>}</Show>
     <Show when={drag()}>{d => <rect x={d()[0]} width={d()[1] - d()[0]} y={0} height={q.h} fill={P().accent} fill-opacity=".14" />}</Show></g>;
 
   return <div class="req" classList={{ dragging: !!drag() }}>
     <div class="reqhead">
-      <div class="trail"><button class="link" onClick={() => go({ v: 'findings' })}>{list().from.startsWith('F') ? list().from : 'Findings'}</button><span class="sub">›</span>
-        <span class="sub fixed">{list().from.startsWith('F') ? 'affected' : 'by time'}, <span class="num">{count(pos() + 1)}</span> of <span class="num">{count(list().ids.length)}</span></span>
-        <button class="icon" aria-label="Previous (the [ key)" disabled={pos() <= 0} onClick={() => step(-1)}><Chevron d="left" /></button><button class="icon" aria-label="Next (the ] key)" disabled={pos() >= list().ids.length - 1} onClick={() => step(1)}><Chevron d="right" /></button></div>
-      <h1 onPointerMove={e => e.currentTarget.scrollWidth > e.currentTarget.clientWidth && tip(e, () => <b class="wrap">{r().name}</b>, 520)} onPointerLeave={hideTip}>{r().name} <span class="sub num">#{p.i}</span></h1>
-      <span class="big num">{ms(E())}</span>
-      <Show when={L().open}><span class="flag">not finished</span></Show><Show when={r().failed}><span class="flag bad">failed</span></Show>
-      <span class="sub">{ms(L().cpu)} of CPU<Show when={same().n > 1}> · {same().faster === same().n - 1 ? `the slowest of ${count(same().n)}` : `slower than ${count(same().faster)} of the ${count(same().n - 1)} others`}</Show><For each={ups()}>{(u, i) => <> {i() ? 'for' : '· asked by'} <RootLink i={u} /></>}</For></span>
-      <span class="grow" />
       <button class="btn" classList={{ on: at('cut') === '1' }} disabled={!!zoom() || !idle().length} aria-pressed={at('cut') === '1'} onClick={() => go({ cut: at('cut') === '1' ? undefined : 1 }, 'replace')}>Cut long waits</button>
       <button class="btn" disabled={!zoom()} onClick={() => go({ z: undefined })}>Fit</button>
     </div>
@@ -172,20 +157,8 @@ function Canvas(p: { i: Id }) {
         <Shades h={H()} />
       </svg>
     </div>
-    <div class="reqkey line1"><For each={GROUPS}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><svg class="dot" width="8" height="8"><rect width="8" height="8" fill={P().blocked} /><rect width="8" height="8" fill="url(#est)" /></svg>Estimated time or place</span><span><i class="dot pale" />Open, not on the path</span><span class="sub cut">Drag to zoom. Arrow keys step through the blocks.</span></div>
-    <Story L={L()} pick={pick} on={isOn} rowOf={b => m().rowOf(b.seg)} who={who} about={about} />
+    <div class="reqkey line1"><For each={GROUPS}>{g => <span><i class="dot" style={{ background: P()[g] }} />{GROUP_TEXT[g]}</span>}</For><span><svg class="dot" width="8" height="8"><rect width="8" height="8" fill={P().blocked} /><rect width="8" height="8" fill="url(#est)" /></svg>Estimated time or place</span><span><i class="dot pale" />Open, not on the path</span></div>
   </div>;
-}
-
-/** The ledger as a table: each line is a part of the elapsed time, in order, and the lines sum to it. It has a place of its own, so the tree above never moves it. */
-function Story(p: { L: ReturnType<typeof a.ledger>; pick: (t0: number, t1: number) => void; on: (b: Block) => boolean; rowOf: (b: Block) => Row; who: (b: Block) => string; about: (b: Block) => string }) {
-  let el!: HTMLElement; const E = () => p.L.t1 - p.L.t0 || 1, list = createMemo(() => { let min = E() * 0.005, l = blocks(p.L, min); while (l.length > 150) l = blocks(p.L, min *= 1.7); return l; }), max = () => Math.max(...list().map(b => b.t1 - b.t0));
-  createEffect(on(() => p.L, () => { el.scrollTop = 0; }, { defer: true }));
-  createEffect(on(() => at('s'), () => queueMicrotask(() => el.querySelector('.st.on')?.scrollIntoView({ block: 'nearest' }))));
-  return <section class="story" ref={el}><div class="kh"><span class="r">At</span><span class="r">For</span><span /><span>It was in</span><span>Because of</span><span>In</span><span>Step</span></div>
-    <For each={list()}>{b => { const row = p.rowOf(b), f = () => row.place >= 0 ? data.rec.frames[row.place] : undefined, says = () => { const t = p.who(b); return f() && b.root < 0 && t === fnText(row.place) ? '' : t; }; return <button class="row st" classList={{ on: p.on(b) }} aria-pressed={p.on(b)} onPointerMove={e => mixed(b) && tip(e, () => <><b>In this time <span class="right">{ms(b.t1 - b.t0)}</span></b><Parts totals={b.totals} /></>, 260)} onPointerLeave={() => mixed(b) && hideTip()} onClick={() => p.pick(b.t0, b.t1)} onDblClick={() => { const r = b.root >= 0 && b.root !== p.L.root ? b.root : b.at; if (r !== p.L.root) openRoot(r); }}>
-      <span class="num r sub">{ms(b.t0 - p.L.t0)}</span><span class="num r"><Show when={p.about(b)}><i class="mark">~</i></Show>{ms(b.t1 - b.t0)}</span><span class="stbar"><Show when={mixed(b)} fallback={<i style={{ width: `${Math.max(1, (b.t1 - b.t0) / max() * 100)}%`, background: colorOf(b.cause) }} />}><For each={ordered(b.totals)}>{c => <i style={{ width: `${b.totals[c]! / max() * 100}%`, background: colorOf(c), 'border-radius': 0 }} />}</For></Show></span>
-      <span class="cut">{CAUSE_TEXT[b.cause]}</span><span class="cut">{says()}<Show when={hidden(b.seg)}>{h => <span>{says() ? '; ' : ''}up to {ms(h().stall)} of it behind {nameOf(h().root)}</span>}</Show></span><span class="cut sub">{b.at === p.L.root ? '' : nameOf(b.at)}</span><span class="cut mono">{row.kind === 'wait' && f() ? fnName(row.place) : row.label || row.sub}<Show when={f()}> <span class="sub">{beside(row.place)}</span></Show></span></button>; }}</For></section>;
 }
 
 function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t0: number, t1: number) => { x: number; w: number } | undefined; px: number; E: number; t0: number; pick: (a: number, b: number) => void }) {
@@ -220,4 +193,6 @@ function StepRow(p: { row: Row; y: number; plot: number; width: number; clip: (t
     </g>
   </g>;
 }
-export const Chevron = (p: { d: 'left' | 'right' | 'down' }) => <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d={p.d === 'left' ? 'M8.5 3.5 5 7l3.5 3.5' : p.d === 'right' ? 'M5.5 3.5 9 7l-3.5 3.5' : 'M3.5 5.5 7 9l3.5-3.5'} /></svg>;
+/** The pattern of an estimate, for every picture of the page. */
+export const Marks = () => <svg width="0" height="0" style={{ position: 'absolute' }} aria-hidden="true"><defs>
+  <pattern id="est" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" x2="0" y1="0" y2="6" stroke={P().panel} stroke-width="5" stroke-opacity=".72" /></pattern></defs></svg>;

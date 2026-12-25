@@ -3,7 +3,7 @@ import { createEffect, createSignal, For, onCleanup, onMount, Show, type JSX } f
 import { Portal } from 'solid-js/web';
 import { a, beside, blamed, noun, count, data, elapsed, fileOf, fnName, isOwn, linesAt, ms, ordered, pct, sum, threadName, type Cause, type Totals } from './data.ts';
 import { CAUSE_TEXT } from '../../src/engine/index.ts';
-import { colorOf, GROUP_OF, theme } from './look.ts';
+import { colorOf, theme } from './look.ts';
 import { go } from './state.ts';
 import type { Id } from '../../src/recording.ts';
 
@@ -38,7 +38,7 @@ export function FloatLayer() {
 const MARK = { measured: '', inferred: '~', bound: '≤', none: '?' };
 const MARK_TEXT = { measured: 'Measured.', inferred: 'Inferred, not measured.', bound: 'A bound: at most this much.', none: 'Not known.' };
 /** A time with a quiet mark of how it is known. */
-export function Num(p: { us: number; known?: keyof typeof MARK; why?: string; class?: string }) {
+function Num(p: { us: number; known?: keyof typeof MARK; why?: string; class?: string }) {
   const m = () => MARK[p.known ?? 'measured'];
   return <span class={`num ${p.class ?? ''}`} onPointerMove={e => m() && tip(e, () => <><b>{MARK_TEXT[p.known!]}</b><div>{p.why}</div></>)} onPointerLeave={() => m() && hideTip()}><Show when={m()}><i class="mark">{m()}</i></Show>{ms(p.us)}</span>;
 }
@@ -46,18 +46,18 @@ export function Num(p: { us: number; known?: keyof typeof MARK; why?: string; cl
 /* ---------- causes ---------- */
 export const Dot = (p: { c?: Cause; color?: string }) => <i class="dot" style={{ background: p.color ?? colorOf(p.c!) }} />;
 /** A bar of causes. `of` is the length of the whole bar when it is longer than the causes. */
-export function CauseBar(p: { totals: Totals; of?: number; h?: number; per?: string; /** Own code that ran off its thread: drawn hollow. */ away?: number; onPick?: (c: Cause) => void; on?: Cause }) {
+export function CauseBar(p: { totals: Totals; of?: number; h?: number; per?: string; /** Own code that ran off its thread: drawn hollow. */ away?: number}) {
   const all = () => sum(p.totals), whole = () => p.of ?? all();
   const list = () => ordered(p.totals).filter(c => p.totals[c]! / whole() > 0.002);
   const off = () => Math.min(p.away ?? 0, p.totals.run ?? 0) / whole() > 0.002 ? Math.min(p.away!, p.totals.run!) : 0;
   return <div class="cbar" style={{ height: `${p.h ?? 12}px` }}>
     <Show when={off()}><span class="offloop" style={{ width: `${off() / whole() * 100}%`, '--offloop': colorOf('run') }} onPointerMove={e => tip(e, () => <><b>Own code, off the thread <span class="right">{ms(off())}</span></b><div>It is time of this {noun(1)}, but other code can run.</div></>, 240)} onPointerLeave={hideTip} /></Show>
-    <For each={list()}>{c => <Show when={c !== 'run' || p.totals[c]! - off() > whole() * 0.002}><span style={{ width: `${(p.totals[c]! - (c === 'run' ? off() : 0)) / whole() * 100}%`, background: colorOf(c), opacity: p.on && p.on !== c ? 0.3 : 1 }} classList={{ hatch: GROUP_OF[c] === 'blocked' }}
+    <For each={list()}>{c => <Show when={c !== 'run' || p.totals[c]! - off() > whole() * 0.002}><span style={{ width: `${(p.totals[c]! - (c === 'run' ? off() : 0)) / whole() * 100}%`, background: colorOf(c) }}
       onPointerMove={e => tip(e, () => <><b><Dot c={c} />{CAUSE_TEXT[c]}</b><div class="kv"><span>{ms(p.totals[c]!)}{p.per ?? ''}</span><span>{pct(p.totals[c]! / all())}</span></div></>, 210)} onPointerLeave={hideTip} /></Show>}</For>
   </div>;
 }
 /** Rows: cause, time, share. */
-export function CauseTable(p: { totals: Totals; known?: Partial<Record<Cause, 'measured' | 'inferred' | 'bound' | 'none'>>; onPick?: (c: Cause) => void }) {
+export function CauseTable(p: { totals: Totals; known?: Partial<Record<Cause, 'measured' | 'inferred' | 'bound' | 'none'>> }) {
   const all = () => sum(p.totals) || 1, least = () => ordered(p.totals).filter(c => p.totals[c]! / all() < 0.004), list = () => ordered(p.totals).filter(c => p.totals[c]! / all() >= 0.004).sort((x, y) => p.totals[y]! - p.totals[x]!);
   return <div class="ctable">
     <For each={list()}>{c => <div class="crow"><Dot c={c} /><span>{CAUSE_TEXT[c]}</span><Num us={p.totals[c]!} known={p.known?.[c]} why="Part of this time is not measured directly. Select the block to see which part." /><span class="num sub">{pct(p.totals[c]! / all())}</span></div>}</For>
@@ -69,10 +69,11 @@ export function CauseTable(p: { totals: Totals; known?: Partial<Record<Cause, 'm
 /** What a stretch of many short pieces was made of. */
 export const Parts = (p: { totals: Totals }) => <div class="kv"><For each={(Object.entries(p.totals) as [Cause, number][]).sort((x, y) => y[1] - x[1]).slice(0, 5)}>{([c, us]) => <><span><Dot c={c} />{CAUSE_TEXT[c]}</span><span>{ms(us)}</span></>}</For></div>;
 
+export const cap = (t: string) => t[0].toUpperCase() + t.slice(1);
 export const Cross = () => <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-label="Remove"><path d="M3 3l6 6M9 3l-6 6" /></svg>;
 
 /* ---------- entities ---------- */
-export const openRoot = (i: Id, more: Parameters<typeof go>[0] = {}) => { hideTip(); go({ v: 'request', r: i, s: undefined, z: undefined, ...more }); };
+export const openRoot = (i: Id, more: Parameters<typeof go>[0] = {}) => { hideTip(); go({ v: undefined, r: i, x: undefined, s: undefined, z: undefined, ...more }); };
 /** A path loses its middle, other text its end. */
 export const clipMid = (t: string, n: number) => t.length <= n ? t : n > 12 && t.includes('/') ? `${t.slice(0, Math.floor(n * 0.4))}…${t.slice(t.length - Math.ceil(n * 0.6) + 1)}` : `${t.slice(0, Math.max(1, n - 1))}…`;
 export function RootCard(p: { i: Id }) {
@@ -90,16 +91,9 @@ export function RootCard(p: { i: Id }) {
 export const threadOf = (i: Id) => { const g = a.graph, n = data.rec.roots[i].first; return n >= 0 && g.nrAt[n] < g.nrAt[n + 1] ? data.rec.runs[g.nr[g.nrAt[n]]].thread : -1; };
 /** A request by name, with its card. A click opens it. */
 export function RootLink(p: { i: Id; short?: boolean; more?: Parameters<typeof go>[0] }) {
-  return <Show when={p.i >= 0} fallback={<span class="sub">code of no {data.rec.roots.some(r => r.kind === 'http') ? 'request' : 'root'}</span>}>
+  return <Show when={p.i >= 0} fallback={<span class="sub">code of no {noun(1)}</span>}>
     <button class="link" {...card(() => <RootCard i={p.i} />)} onClick={e => { e.stopPropagation(); openRoot(p.i, p.more); }}>{p.short ? '' : data.rec.roots[p.i].name + ' '}<span class="num">#{p.i}</span></button>
   </Show>;
-}
-/** A row of the list "requests": name, a bar on a shared scale, the time. */
-export function RootRow(p: { i: Id; max: number; value?: number; label?: string; more?: Parameters<typeof go>[0] }) {
-  return <button class="row rootrow" {...card(() => <RootCard i={p.i} />)} onClick={() => openRoot(p.i, p.more)}>
-    <span class="name"><span class="cut">{p.label ?? data.rec.roots[p.i].name}</span><span class="sub num">#{p.i}</span></span>
-    <CauseBar totals={a.ledger(p.i).totals} of={p.max} h={10} /><span class="num">{ms(p.value ?? elapsed(p.i))}</span>
-  </button>;
 }
 export function Place(p: { f: Id; bare?: boolean }) {
   const f = () => data.rec.frames[p.f];
@@ -117,8 +111,9 @@ export function Seg<T extends string>(p: { of: [T, string][]; on: T; pick: (v: T
   return <div class="segs" role="radiogroup"><For each={p.of}>{([v, t]) => <button class="seg" classList={{ on: p.on === v }} role="radio" aria-checked={p.on === v} onClick={() => p.pick(v)}>{t}</button>}</For></div>;
 }
 /** Shows the first `most`; one button shows the rest and stays where the list ends. */
-export function Some<T>(p: { of: T[]; most?: number; word?: string; children: (x: T, i: () => number) => JSX.Element }) {
-  const [all, setAll] = createSignal(false), most = () => p.most ?? 8;
+const opened = new Set<string>();
+export function Some<T>(p: { of: T[]; most?: number; word?: string; /** A name under which it stays open when it is drawn again. */ keep?: string; children: (x: T, i: () => number) => JSX.Element }) {
+  const [all, set] = createSignal(!!p.keep && opened.has(p.keep)), most = () => p.most ?? 8, setAll = (v: boolean) => { if (p.keep) if (v) opened.add(p.keep); else opened.delete(p.keep); set(v); };
   return <><For each={all() ? p.of.slice(0, 200) : p.of.slice(0, most())}>{(x, i) => p.children(x, i)}</For>
     <Show when={p.of.length > most()}><button class="btn quiet more" onClick={() => setAll(!all())}>{all() ? 'Show fewer' : `Show ${count(Math.min(p.of.length, 200) - most())} more${p.word ? ` ${p.word}` : ''}${p.of.length > 200 ? ` of ${count(p.of.length)}` : ''}`}</button></Show></>;
 }
@@ -142,12 +137,6 @@ export function Canvas(p: { h: number; draw: (c: CanvasRenderingContext2D, w: nu
     p.draw(c, width, h);
   });
   return <canvas ref={el} class={p.class} role={p.keys ? 'application' : 'img'} tabIndex={p.keys ? 0 : undefined} onKeyDown={e => { if (!e.metaKey && !e.ctrlKey && !e.altKey && p.keys?.(e)) { e.preventDefault(); e.stopPropagation(); } }} onBlur={() => p.onBlur?.()} aria-label={p.label} style={{ height: `${p.h}px` }} onPointerDown={p.onPointerDown} onPointerMove={p.onPointerMove} onPointerUp={p.onPointerUp} onPointerLeave={p.onPointerLeave} onDblClick={p.onDblClick} />;
-}
-/** Diagonal lines over a rectangle, for time that was ready but blocked. */
-export function hatch(c: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string) {
-  c.save(); c.beginPath(); c.rect(x, y, w, h); c.clip(); c.strokeStyle = color; c.lineWidth = 1.4; c.beginPath();
-  for (let k = Math.floor((x - h) / 5) * 5; k < x + w; k += 5) { c.moveTo(k, y + h); c.lineTo(k + h, y); }
-  c.stroke(); c.restore();
 }
 /** Round steps for a time axis from a to b, about `n` of them. */
 export function ticks(a: number, b: number, n: number): number[] {

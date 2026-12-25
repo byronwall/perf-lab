@@ -1,10 +1,8 @@
 /** Blocking events: one stretch in which others waited. The engine finds those of a thread (`stalls`); those of a lock or a pool are put
  *  together here from the ledgers, as one event from the first that waited to the last. */
-import { createMemo, createRoot } from 'solid-js';
 import { fnsIn, type Seg } from '../../src/engine/index.ts';
 import type { Id } from '../../src/recording.ts';
-import { a, data, ms, named, noun, once, S, threadName } from './data.ts';
-import { at, view } from './state.ts';
+import { a, data, ms, named, noun, once } from './data.ts';
 import { lane } from './request.ts';
 
 export type Part = { text: string; us: number; frame?: Id };
@@ -66,8 +64,6 @@ const most = (e: Event) => { const x = e.parts.find(p => p.text !== 'no sample')
 export const whoRan = (e: Event) => byRequest(e) && !mixed(e) ? [e.root >= 0 ? `#${e.root}` : '', most(e)].filter(Boolean).join(', ') : e.resource >= 0 ? `${a.resources[e.resource].kind}, size ${a.resources[e.resource].capacity}` : mixed(e) ? `many short runs` : e.root >= 0 ? `${data.rec.roots[e.root].name} #${e.root}` : e.node < 0 ? '' : `no ${noun(1)}`;
 /** No one request ran in most of it. */
 export const mixed = (e: Event) => e.share < 0.6;
-export const placeText = (e: Event) => e.resource >= 0 ? '' : /\(([^()\s]*:\d+)\)$/.exec(e.name)?.[1] ?? '';
-export const threadText = (e: Event) => e.resource >= 0 ? '' : threadName(e.thread);
 
 /** A request with those that it asked and those that asked it, over every process. */
 export function chain(i: Id): Id[] {
@@ -78,16 +74,3 @@ export function chain(i: Id): Id[] {
   for (let r = roots[i].parent, k = 0; r >= 0 && k < 12; r = roots[r].parent, k++) out.push(r);
   down(i); return out;
 }
-
-/** The requests that the selection is about. The overview shows them in color and the others pale. */
-export const lit = (() => { let m: (() => { ids: Set<Id>; what: string } | undefined) | undefined; return () => (m ??= createRoot(() => createMemo(() => {
-  const s = at('s') ?? '', set = (ids: Iterable<Id>, what: string) => { const x = new Set(ids); return x.size ? { ids: x, what } : undefined; };
-  if (view() === 'request' && S.root() >= 0) return set(chain(S.root()), `#${S.root()}`);
-  const e = eventOf(s); if (e) return set([...e.victims.map(v => v.root), ...(e.root >= 0 ? [e.root] : [])], `${bareName(e)} and what waited for it`);
-  if (s.startsWith('k:')) return set(S.inRange().ids.filter(i => data.rec.roots[i].name === s.slice(2)), s.slice(2));
-  for (const f of extra) { const x = f(s); if (x) return set(x.ids, x.what); }
-  const f = S.finding(); if (f?.roots.length && view() !== 'slow' && view() !== 'whatif') return set(f.roots, `${f.roots.length} affected by ${f.id}`);
-  return undefined;
-})))(); })();
-/** Views add what their own selections light up. */
-export const extra: ((s: string) => { ids: Iterable<Id>; what: string } | undefined)[] = [];

@@ -6,7 +6,7 @@ import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Axis, Dots, DotsKey, logScale } from '../dots.tsx';
 import { Dot, Head, Some } from '../ui.tsx';
-import { CAUSE_OF } from './Findings.tsx';
+import { CAUSE_OF } from '../fix.ts';
 
 const C = () => data.compare!.result;
 const signed = (us: number) => `${us > 0 ? '+' : us < 0 ? '−' : ''}${ms(Math.abs(us))}`;
@@ -15,7 +15,7 @@ const share = (x: Change) => { const r = x.p50[1] / x.p50[0]; return r < 1 ? `${
 const moved = (x: Change) => x.count[0] && x.count[1] ? x.causes.filter(k => Math.abs(k.now - k.was) >= Math.max(...x.mean) * 0.03) : [];
 const real = (x: Change) => x.verdict === 'faster' || x.verdict === 'slower';
 /** Loads the page again with the other recording. */
-export const switchTo = (which: 'before' | 'after') => { const h = new URLSearchParams(); h.set('v', 'findings'); if (which === 'before') h.set('d', 'before'); location.hash = h.toString(); location.reload(); };
+export const switchTo = (which: 'before' | 'after') => { const h = new URLSearchParams(); if (which === 'before') h.set('d', 'before'); location.hash = h.toString(); location.reload(); };
 export const isBefore = () => new URLSearchParams(location.hash.slice(1)).get('d') === 'before';
 
 export function PaceNote() {
@@ -39,7 +39,7 @@ export default function Compare() {
 type Item = { f: Finding; was?: Finding; side: string };
 function List(p: { t: string; l: Item[]; none: string }) {
   const cost = (f: Finding) => f.cost.reduce((s, c) => s + c.us, 0), here = isBefore() ? 'before' : 'after';
-  return <section><Head t={p.t} n={p.l.length} sub={p.l.length ? p.l[0].was ? 'time lost, before and after' : `time lost, ${p.l[0].side}` : ''} /><Show when={p.l.length} fallback={<p class="sub gap">{p.none}</p>}><Some of={[...p.l].sort((x, y) => cost(y.was ?? y.f) - cost(x.was ?? x.f))} most={8}>{x => { const Inner = () => <><Dot c={CAUSE_OF[x.f.kind]} /><span class="clamp2">{x.f.title}</span><span class="num r">{x.was ? <><span class="sub">{ms(cost(x.was))} → </span>{ms(cost(x.f))}</> : ms(cost(x.f))}</span></>; return <Show when={x.side === here} fallback={<div class="cf">{Inner()}</div>}><button class="row cf" onClick={() => go({ v: 'findings', f: x.f.id, s: 'f', r: undefined, c: undefined })}>{Inner()}</button></Show>; }}</Some></Show></section>;
+  return <section><Head t={p.t} n={p.l.length} sub={p.l.length ? p.l[0].was ? 'time lost, before and after' : `time lost, ${p.l[0].side}` : ''} /><Show when={p.l.length} fallback={<p class="sub gap">{p.none}</p>}><Some of={[...p.l].sort((x, y) => cost(y.was ?? y.f) - cost(x.was ?? x.f))} most={8}>{x => { const Inner = () => <><Dot c={CAUSE_OF[x.f.kind]} /><span class="clamp2">{x.f.title}</span><span class="num r">{x.was ? <><span class="sub">{ms(cost(x.was))} → </span>{ms(cost(x.f))}</> : ms(cost(x.f))}</span></>; return <Show when={x.side === here} fallback={<div class="cf">{Inner()}</div>}><button class="row cf" onClick={() => go({ v: undefined, f: x.f.id, s: undefined, r: undefined, c: undefined })}>{Inner()}</button></Show>; }}</Some></Show></section>;
 }
 /** The inspector: every cause of a mean request of the chosen kind, before and after. */
 export function CompareInfo() {
