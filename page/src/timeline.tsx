@@ -8,7 +8,8 @@ import { colorOf, GROUP_OF, inkOn, P } from './look.ts';
 import { at, go, pair, range, toTimeline } from './state.ts';
 import { Canvas, Dot, hideTip, RootCard, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './queue.ts';
-import { heapLines, laneName, mem, peakAll, MemoryAt, tracked } from './memory.tsx';
+import { bigName, bigs, bigsIn, Chevron, closeLane, heapLines, laneName, laneOpen, madeBy, mem, openLaneNow, peakAll, MemoryAt, Tag, tracked, WHY_BIG } from './memory.tsx';
+import { chartTop, heightOf, openLane, ROW, ROWS, type Maker } from './lane.ts';
 import { size } from '../../src/memory.ts';
 import { chosen, evs, inView, litEvs, passes, stepMode, type Ev } from './evs.ts';
 
@@ -60,8 +61,10 @@ export function Timeline(p: { h: number }) {
   }, { defer: true }));
   onCleanup(() => { cancelAnimationFrame(frame); settle(); });
 
-  const names = () => stepMode() ? 4 : 18, Q = () => anyWaits() ? Math.round(Math.min(64, p.h * 0.1)) : 0, strip = () => Math.round(Math.max(12, Math.min(26, p.h * 0.034))), T = () => threadList().length * (strip() + 4), M = () => tracked() ? Math.round(Math.max(26, Math.min(48, p.h * 0.07))) : 0;
-  const PLOT = () => Math.max(120, p.h - names() - (Q() ? Q() + 10 : 6) - T() - (M() ? M() + 6 : 0) - AXIS), qy = () => names() + PLOT() + 6, ty = (k: number) => qy() + (Q() ? Q() + 4 : 0) + k * (strip() + 4), my = () => ty(threadList().length) + 1, bottom = () => p.h - AXIS;
+  const names = () => stepMode() ? 4 : 18, Q = () => anyWaits() ? Math.round(Math.min(64, p.h * 0.1)) : 0, strip = () => Math.round(Math.max(12, Math.min(26, p.h * 0.034))), T = () => threadList().length * (strip() + 4), rows = () => laneOpen() && !stepMode() ? ROWS * ROW + 8 : 0;
+  /** The open lane takes over a third of the height, and leaves the events at least 120. */
+  const M = () => !tracked() ? 0 : laneOpen() ? Math.round(Math.max(110, Math.min(p.h * 0.36, p.h - names() - (Q() ? Q() + 10 : 6) - T() - rows() - AXIS - 126))) : Math.round(Math.max(26, Math.min(48, p.h * 0.07)));
+  const PLOT = () => Math.max(120, p.h - names() - (Q() ? Q() + 10 : 6) - T() - (M() ? M() + 6 : 0) - rows() - AXIS), qy = () => names() + PLOT() + 6, ty = (k: number) => qy() + (Q() ? Q() + 4 : 0) + k * (strip() + 4), my = () => ty(threadList().length) + 1, bottom = () => p.h - AXIS;
   let W = 1000; const x = (t: number) => L + (t - win()[0]) / (win()[1] - win()[0]) * (W - L - R), at_ = (px: number) => win()[0] + Math.max(0, Math.min(1, (px - L) / (W - L - R))) * (win()[1] - win()[0]);
   const y = (us: number) => { const s = scale(); return names() + PLOT() - 6 - Math.max(0, Math.log10(Math.max(us, 10)) - s.lo) / (s.hi - s.lo) * (PLOT() - 14); };
   type Mark = { e: Ev; x0: number; x1: number; y: number; h: number }; let marks: Mark[] = [], tags: { e: Event; x: number; w: number; t: string }[] = [];
@@ -117,17 +120,41 @@ export function Timeline(p: { h: number }) {
       for (const e of stalls()) if (e.thread === i) { const x0 = Math.max(L, x(e.t0)), x1 = Math.min(w - R, x(e.t1)); c.fillStyle = p0.blocked; c.fillRect(x0, v, Math.max(1.5, x1 - x0), H); }
       c.fillStyle = p0.subtle; c.textAlign = 'right'; const t = data.rec.threads[i]; c.fillText(`${threadName(i) === t.name ? t.name.replace(/^Thread-/, 'thr ').slice(0, 7) : t.pid} ${pct(usage()[i])}`, L - 10, v + H / 2 + 0.5); });
     // The heap: up to its lowest in each part of the time, and paler up to its highest.
-    const hb = heap(); if (hb) { const top = peakAll().v || 1, v = my() + M(); for (const [l, k] of [[hb.hi, 0.42], [hb.lo, 0.85]] as const) { c.globalAlpha = k; c.fillStyle = p0.memory; c.beginPath(); c.moveTo(L, v); for (let i = 0; i < nb; i++) { const h = v - l[i] / top * (M() - 1); c.lineTo(L + i * sw, h); c.lineTo(L + (i + 1) * sw, h); } c.lineTo(w - R, v); c.fill(); } c.globalAlpha = 1; c.fillStyle = p0.line; c.fillRect(L, v, pw, 1); c.fillStyle = p0.subtle; c.textAlign = 'right'; c.fillText(laneName(), L - 10, my() + M() / 2 - 6); c.fillText(`to ${size(peakAll().v)}`, L - 10, my() + M() / 2 + 7); }
+    const hb = heap(); hits = { flags: [], boxes: [] }; if (hb && laneOpen()) hits = lane(c, w, hb.hi); else if (hb) { const top = peakAll().v || 1, v = my() + M(); for (const [l, k] of [[hb.hi, 0.42], [hb.lo, 0.85]] as const) { c.globalAlpha = k; c.fillStyle = p0.memory; c.beginPath(); c.moveTo(L, v); for (let i = 0; i < nb; i++) { const h = v - l[i] / top * (M() - 1); c.lineTo(L + i * sw, h); c.lineTo(L + (i + 1) * sw, h); } c.lineTo(w - R, v); c.fill(); } c.globalAlpha = 1; c.fillStyle = p0.line; c.fillRect(L, v, pw, 1); c.fillStyle = p0.subtle; c.textAlign = 'right'; }
     if (performance.now() - began > 40) slow = true;
   };
   const over = (c: CanvasRenderingContext2D) => {
     const p0 = P(), d = drag(), h = hover();
+    const moment = laneOpen() ? /^a:(\d+)$/.exec(at('s') ?? '') : null; if (moment && +moment[1] >= win()[0] && +moment[1] <= win()[1]) { const t = +moment[1], mx = x(t), my_ = heightOf(my(), base(), peakAll().v)(totalAt(t)); c.fillStyle = p0.accent; c.fillRect(mx - 0.75, my_, 1.5, base() - my_); c.beginPath(); c.arc(mx, my_, 4, 0, 7); c.fill(); }
     if (d) { const x0 = x(d[0]), x1 = x(d[1]); c.fillStyle = p0.page; c.globalAlpha = 0.65; c.fillRect(L, names(), x0 - L, bottom() - names()); c.fillRect(x1, names(), W - R - x1, bottom() - names()); c.globalAlpha = 1; c.strokeStyle = p0.accent; c.lineWidth = 1.5; c.strokeRect(x0, names(), Math.max(2, x1 - x0), bottom() - names() - 1); const t = `Zoom to ${ms(d[1] - d[0])}`, tw = c.measureText(t).width + 12, tx = Math.max(L, Math.min(W - R - tw, (x0 + x1 - tw) / 2)); c.fillStyle = p0.accent; c.beginPath(); c.roundRect(tx, names() + 8, tw, 20, 4); c.fill(); c.fillStyle = inkOn(p0.accent); c.textAlign = 'left'; c.fillText(t, tx + 6, names() + 18.5); return; }
     if (!h) return;
     if (h.e) { c.globalAlpha = 0.2; c.fillStyle = p0.blocked; c.fillRect(Math.max(L, x(h.e.t0)), names(), Math.max(2, x(h.e.t1) - Math.max(L, x(h.e.t0))), bottom() - names()); c.globalAlpha = 1; const m = tags.find(m => m.e === h.e); if (m) { c.strokeStyle = p0.ink; c.beginPath(); c.moveTo(m.x + 4, 13.5); c.lineTo(m.x + m.w - 4, 13.5); c.stroke(); } }
     c.strokeStyle = p0.ink; c.lineWidth = 1; c.globalAlpha = 0.4; c.beginPath(); c.moveTo(Math.round(h.x) + 0.5, names()); c.lineTo(Math.round(h.x) + 0.5, bottom()); c.stroke(); c.globalAlpha = 1;
     const t = ms(at_(h.x)), tw = c.measureText(t).width + 8, tx = Math.max(L, Math.min(W - R - tw, h.x - tw / 2)); c.fillStyle = p0.ink; c.fillRect(tx, bottom() + 2, tw, 14); c.fillStyle = p0.panel; c.textAlign = 'left'; c.fillText(t, tx + 4, bottom() + 9.5);
     if (h.m) { const m = h.m, color = m.e.cause ? colorOf(m.e.cause) : p0[m.e.g]; c.strokeStyle = p0.ink; c.lineWidth = 2; if (m.h > 1.5) { const x0 = Math.max(L - 2, m.x0); c.beginPath(); c.roundRect(x0, m.y - m.h / 2, Math.max(3, Math.min(W - R, m.x1) - x0), m.h, 3); c.stroke(); } else { c.fillStyle = color; if (m.x1 - m.x0 > 3) c.fillRect(m.x0, m.y - 1.5, m.x1 - m.x0, 3); c.beginPath(); c.arc(m.x0, m.y, 5.5, 0, 7); c.fill(); c.stroke(); } }
+  };
+  /* The open memory lane. */
+  const base = () => my() + M(), totalAt = (t: number) => mem().hasHeap ? mem().heapAt(t) : mem().ramAt(t);
+  /** The events that made most, in four rows, so that no bar lies on another. */
+  const makers = createMemo((): (Maker & { e: Ev })[] => {
+    if (!laneOpen() || stepMode()) return []; const [a0, b0] = win(), of = madeBy(), gap = (b0 - a0) / 250, taken: [number, number][][] = Array.from({ length: ROWS }, () => []);
+    return evs().filter(e => passes(e) && e.t1 > a0 && e.t0 < b0 && of(e) > 1e6).sort((q, r) => of(r) - of(q)).slice(0, 80).flatMap(e => { const row = taken.findIndex(r => r.every(([s, t]) => e.t0 > t + gap || e.t1 < s - gap)); if (row < 0) return []; taken[row].push([e.t0, Math.max(e.t1, e.t0 + gap * 2)]); return [{ e, t0: e.t0, t1: e.t1, bytes: of(e), name: e.name, row }]; });
+  });
+  /** The 14 largest allocations in view, at the highest the heap was in each. */
+  const marked = createMemo(() => laneOpen() ? bigsIn(win()[0], win()[1]).slice(0, 14).map(b => ({ i: b.i, t: (b.t0 + b.t1) / 2, v: mem().peakHeap(b.t0, b.t1).v, bytes: b.bytes, name: bigName(b) })) : []);
+  /** What the last picture of the lane put where. */
+  let hits: ReturnType<typeof openLane> = { flags: [], boxes: [] };
+  const lane = (c: CanvasRenderingContext2D, w: number, hi: Float64Array) => { const sel = /^g:(\d+)$/.exec(at('s') ?? ''); return openLane({ c, p: P(), left: L, right: w - R, top: my(), base: base(), end: bottom(), win: win(), x, hi, stays: mem().staysAt, peak: peakAll().v, marks: marked(), makers: makers(), rowsName: mem().hasHeap ? 'Made most' : 'Raised RAM', picked: sel ? +sel[1] : undefined }); };
+  const flagAt = (px: number, py: number) => hits.flags.find(f => f.w && px >= f.tx - 3 && px <= f.tx + f.w + 3 && Math.abs(py - f.ty) < 7) ?? hits.flags.find(f => Math.abs(px - f.x) < 6 && Math.abs(py - f.y + 4) < 8);
+  const makerAt = (px: number, py: number) => { const b = hits.boxes.find(b => py >= b.y - 1 && py < b.y + ROW - 1 && px >= b.x0 && px <= b.x1); return b && makers()[b.k]?.e; };
+  const inLane = (py: number) => M() > 0 && py >= my() - 2 && py < (laneOpen() ? bottom() : my() + M() + 2);
+  /** What a tip and the pointer say over the open lane. */
+  const overLane = (e: PointerEvent, el: HTMLElement, px: number, py: number) => {
+    const f = flagAt(px, py), m = makerAt(px, py), t = at_(px), inChart = py >= chartTop(my()) - 24 && py <= base(); el.style.cursor = f || m ? 'pointer' : inChart ? 'crosshair' : 'default';
+    if (f) { const b = bigs()[f.i]; tip(e, () => <><b>+{size(b.bytes)} <span class="right">{ms(b.t1 - b.t0)}</span></b><div>{b.root >= 0 ? `${data.rec.roots[b.root].name} #${b.root}` : `Outside any ${noun(1)}`}</div><div class="sub">{b.frame >= 0 ? `Likely in ${bigName(b).replace(/^in /, '')}` : 'No function of your code was seen then.'}</div></>, 260); }
+    else if (m) tip(e, () => <RootCard i={m.root} />, 340);
+    else if (inChart) tip(e, () => <MemoryAt t={t} />, 260);
+    else hideTip();
   };
   const near = (px: number, py: number): Mark | undefined => { let b: Mark | undefined, best = 9; for (const m of marks) { const dy = Math.max(0, Math.abs(m.y - py) - m.h / 2), dx = px < m.x0 ? m.x0 - px : px > m.x1 ? px - m.x1 : 0, end = Math.abs(px - m.x0), d = m.h > 1.5 ? Math.hypot(dx, dy) : Math.min(Math.hypot(end, dy), Math.hypot(dx, dy) + 3); if (d < best || d === best && b && m.e.us < b.e.us) { best = d; b = m; } } return b; };
   const hit = (px: number, py: number): { m?: Mark; e?: Event; k?: number } => {
@@ -142,11 +169,12 @@ export function Timeline(p: { h: number }) {
     const [px, py] = pos(e), el = e.currentTarget as HTMLElement;
     if (from >= 0) { if (drag() || Math.abs(px - from) > 4) { hideTip(); setHover(undefined); const u = at_(from), v = at_(px); setDrag([Math.min(u, v), Math.max(u, v)]); } return; }
     if (px < L - 6 && py > names()) { setHover(undefined); return hideTip(); }
-    const h = hit(px, py), t = at_(px); setHover({ x: Math.min(W - R, Math.max(L, px)), m: h.m, e: h.e }); el.style.cursor = h.m || h.e ? 'pointer' : 'crosshair';
-    if (h.m) { const v = h.m.e; tip(e, () => v.step ? <EvTip e={v} /> : <RootCard i={v.root} />, v.step ? 280 : 340); }
+    const h = inLane(py) ? {} as ReturnType<typeof hit> : hit(px, py), t = at_(px); setHover({ x: Math.min(W - R, Math.max(L, px)), m: h.m, e: h.e }); el.style.cursor = h.m || h.e || inLane(py) && !laneOpen() ? 'pointer' : 'crosshair';
+    if (laneOpen() && inLane(py)) overLane(e, el, px, py);
+    else if (h.m) { const v = h.m.e; tip(e, () => v.step ? <EvTip e={v} /> : <RootCard i={v.root} />, v.step ? 280 : 340); }
     else if (h.e) { const v = h.e; tip(e, () => <EventTip e={v} />, 320); }
     else if (h.k !== undefined) { const i = threadList()[h.k]; tip(e, () => <><b>Thread {threadName(i)}</b><div>{pct(usage()[i])} busy over the recording.</div></>); }
-    else if (M() && py >= my()) tip(e, () => <MemoryAt t={t} />, 260);
+    else if (inLane(py)) tip(e, () => <MemoryAt t={t} />, 260);
     else if (Q() && py >= qy() && py < qy() + Q()) tip(e, () => <><b>At {ms(t)}</b><div class="kv"><span>Ready, behind other work</span><span>{count(depth(waits().b, t))}</span><span>For a lock, a pool or a shared call</span><span>{count(depth(waits().h, t))}</span></div></>, 280);
     else hideTip();
   };
@@ -154,6 +182,8 @@ export function Timeline(p: { h: number }) {
     const d = drag(), was = from; from = -1; setDrag(undefined);
     if (d) { if (d[1] - d[0] > END() / 20_000 && d[1] - d[0] > 50) go({ t: range(d[0], d[1]), s: undefined }); return; }
     if (was < 0) return; const [px, py] = pos(e), h = hit(px, py);
+    // A click on the closed lane opens it. In the open lane: a large allocation, an event, or else that time.
+    if (inLane(py)) { hideTip(); if (!laneOpen()) return openLaneNow(); const f = flagAt(px, py), m = makerAt(px, py); if (f) go({ s: `g:${f.i}` }); else if (m) open(m); else if (py <= base()) go({ s: `a:${Math.round(at_(px))}` }); return; }
     if (h.m) open(h.m.e); else if (h.e) { hideTip(); go({ s: `b:${h.e.i}` }); } else if (at('s')) go({ s: undefined });
   };
   const wheel = (e: WheelEvent) => {
@@ -169,7 +199,10 @@ export function Timeline(p: { h: number }) {
   let box!: HTMLDivElement; onMount(() => box.addEventListener('wheel', wheel as EventListener, { passive: false }));
   // The wheel handler reads the place in the canvas, which fills this box.
   return <div class="stack" ref={box}><Canvas h={p.h} draw={draw} label={`${count(inView().length)} ${noun()} over time`} />
-    <Canvas h={p.h} draw={over} label="The recording over time. Left and right step through the longest events, Enter opens one. Drag to zoom." class="overplot" keys={keys} onBlur={() => setHover(undefined)} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} /></div>;
+    <Canvas h={p.h} draw={over} label="The recording over time. Left and right step through the longest events, Enter opens one. Drag to zoom." class="overplot" keys={keys} onBlur={() => setHover(undefined)} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} />
+    <Show when={M()}><button class="lanebtn" classList={{ open: laneOpen() }} aria-expanded={laneOpen()} style={{ top: `${laneOpen() ? my() - 1 : my() - 2}px`, height: `${laneOpen() ? 34 : M() + 4}px` }} onClick={() => laneOpen() ? closeLane() : openLaneNow()}><b><Chevron open={laneOpen()} />{laneName()}</b><span class="num">to {size(peakAll().v)}</span></button></Show>
+    <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left. Between two full collections the line is drawn straight, and a narrow peak or dip of it is smoothed out.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on.'} />
+      <Show when={bigs().length}><span class="tri">▲</span>Large allocation, and its function<Tag k="likely" why={WHY_BIG} /></Show></div></Show></div>;
 }
 
 /** The whole recording, small. While an event is open it says where that is, and a click goes back to the timeline as it was. While the

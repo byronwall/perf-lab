@@ -25,7 +25,7 @@ perf-lab attach :3000 --seconds 10                               # a Node server
 - `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
 - `page.html` opens on the timeline of all events: requests, clicks and jobs, or the steps of one command. Drag on it to zoom. A small copy stays on top: drag its window to move in time, click it to go back. Click an event to see where its time went, then click a part of it to read the cause, the code and the fix on the right. The fixes are listed there too, for the part of the time in view.
 - `perf-lab root DIR N` prints where the time of one request went.
-- Memory is on the timeline, in each event, and in the list Memory: what the heap held, what each event allocated, what collections took, and which functions make the objects.
+- Memory is a lane of the timeline and of each event. Click it to open it: what the heap held, what stayed, and the large allocations with the likely function. The list Memory says what each event allocated, what collections took, and which functions make the objects.
 - `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two. `perf-lab page AFTER --before BEFORE` shows the same as a page.
 - `perf-lab explain DIR --json` is for a program or an agent.
 

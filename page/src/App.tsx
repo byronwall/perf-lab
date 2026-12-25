@@ -14,6 +14,7 @@ import { slowness, toFix } from './fix.ts';
 import { Keys, keysOpen, showKeys } from './keys.tsx';
 import RequestView, { Marks } from './views/Request.tsx';
 import Compare, { CompareInfo, isBefore, switchTo } from './views/Compare.tsx';
+import { closeLane, eventLaneOpen, laneOpen } from './memory.tsx';
 
 const isOpen = () => at('y') !== 'off';
 const zoomed = () => moving() || !!at('t');
@@ -23,7 +24,7 @@ export default function App() {
   /* Escape goes back one step. Down and up go through the events, or the fixes. */
   const key = (e: KeyboardEvent) => {
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || keysOpen()) return;
-    if (e.key === 'Escape') { if (part()) go({ s: undefined }); else if (chosen()) toTimeline(); else if (S.finding()) go({ f: undefined }); else if (zoomed()) go({ t: undefined }); else return; return e.preventDefault(); }
+    if (e.key === 'Escape') { if (part()) go({ s: undefined }); else if (chosen()) { if (eventLaneOpen()) go({ le: undefined }); else toTimeline(); } else if (S.finding()) go({ f: undefined }); else if (zoomed()) go({ t: undefined }); else if (laneOpen()) closeLane(); else return; return e.preventDefault(); }
     const d = e.key === 'ArrowDown' || e.key === 'j' ? 1 : e.key === 'ArrowUp' || e.key === 'k' ? -1 : 0; if (!d || comparing()) return; e.preventDefault();
     if (chosen()) return stepTo(d); const n = nextFix(d); if (n) toFix(n);
   };

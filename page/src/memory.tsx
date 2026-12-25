@@ -1,11 +1,14 @@
-/** Memory on the page: a lane of the timeline, a lane of an event, a list, and the lines that the inspector adds. */
-import { createMemo, For, Show } from 'solid-js';
-import { count, data, isOwn, many, ms, noun, once, pct, S, threadName } from './data.ts';
-import { allocators, memory, size, type Fact } from '../../src/memory.ts';
+/** Memory on the page: the state of its lane in the timeline and in an event, the lane of an event, the list and the parts of the
+ *  inspector, and the lines that it adds elsewhere. Each number carries a tag that says how it is known. */
+import { createMemo, For, Show, type JSX } from 'solid-js';
+import { brief, count, data, fnName, later, many, ms, noun, once, pct, S, threadName } from './data.ts';
+import { allocators, memory, size, type Big, type Fact } from '../../src/memory.ts';
 import { colorOf, P } from './look.ts';
 import { fnKey } from './weights.ts';
-import { stepMode, type Ev } from './evs.ts';
-import { card, Head, hideTip, Place, RootCard, Some, threadOf, tip } from './ui.tsx';
+import { evs, stepMode, type Ev } from './evs.ts';
+import { at, go, range } from './state.ts';
+import { card, Code, Head, hideTip, Place, RootCard, Some, threadOf, tip } from './ui.tsx';
+import { place, short } from './lane.ts';
 import type { Id } from '../../src/recording.ts';
 
 const END = () => data.rec.meta.end || 1;
@@ -17,11 +20,41 @@ export const laneName = () => mem().hasHeap ? 'Heap' : 'RAM';
 export const peakAll = once((): Fact => mem().hasHeap ? mem().peakHeap(0, END()) : mem().peakRam(0, END()));
 const whole = once(() => mem().byRoot());
 
+/* ---------- the open lane ---------- */
+/** `l`: the lane of the timeline is open. `le`: the lane of an event. */
+export const laneOpen = () => tracked() && at('l') === '1';
+export const eventLaneOpen = () => tracked() && at('le') === '1';
+/** The list on the right says what the open lane shows. */
+export const openLaneNow = () => { hideTip(); go({ l: 1, m: 'memory', s: undefined }); };
+export const closeLane = () => { hideTip(); go({ l: undefined, m: at('m') === 'memory' ? undefined : at('m'), s: /^[ag]:/.test(at('s') ?? '') ? undefined : at('s') }); };
+
+/* ---------- how a number is known ---------- */
+const KNOWN = { measured: ['Measured', 'Read from the running program.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'] } as const;
+export const Tag = (p: { k: keyof typeof KNOWN; why?: string }) => <span class={`tag ${p.k}`} onPointerMove={e => tip(e, () => <><b>{KNOWN[p.k][0]}</b><div>{p.why ?? KNOWN[p.k][1]}</div></>, 260)} onPointerLeave={hideTip}>{KNOWN[p.k][0]}</span>;
+export const WHY_BIG = 'The size and the time are measured. The function is likely: it is the one that was on the CPU the most in that time.';
+
+/* ---------- large allocations ---------- */
+export type BigAt = Big & { i: number };
+export const bigs = once((): BigAt[] => mem().hasHeap ? mem().large().map((b, i) => ({ ...b, i })) : []);
+export const bigsIn = (t0: number, t1: number, root?: Id) => bigs().filter(b => b.t1 >= t0 && b.t0 <= t1 && (root === undefined || b.root === root));
+/** The likely function. Where no sample shows one, that is what it says. */
+export const bigName = (b: Big) => b.frame >= 0 ? brief(fnName(b.frame)).replace(/^callback of /, 'in ') : 'function not seen';
+const eventName = (r: Id) => r >= 0 ? `${data.rec.roots[r].name} #${r}` : `Outside any ${noun(1)}`;
+
+/* ---------- what each event made ---------- */
+/** In the time that is shown: the bytes that an event made on the heap, or, where only RAM is known, how far it rose. */
+export const madeBy = later((): ((e: Ev) => number) => {
+  const r = S.scope().range;
+  if (mem().hasHeap) { const v = r ? mem().byRoot(...r) : whole(); return e => v[e.root]; }
+  const v = evs().map(e => { const th = threadOf(e.root), t0 = Math.max(e.t0, r?.[0] ?? 0), t1 = Math.min(e.t1, r?.[1] ?? Infinity); return th < 0 || t1 < t0 ? 0 : mem().ramRise(t0, t1, data.rec.threads[th].pid); });
+  return e => v[e.i];
+});
+
 /* ---------- one line for the inspector and the cards ---------- */
 export const allocated = (i: Id) => mem().hasHeap && whole()[i] >= 1000 ? ` · allocated about ${size(whole()[i])}` : '';
 /** Less than 100 KB is not worth a line, and near what the recorder can tell. */
 export const madeIn = (th: Id, t0: number, t1: number) => { const b = mem().made(th, t0, t1); return b >= 1e5 ? b : 0; };
-export const freed = (th: Id, t0: number, t1: number) => mem().collections(t0, t1, th).reduce((s, g) => s + (g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0);
+export const freed = (th: Id, t0: number, t1: number) => mem().freed(t0, t1, th);
 const collected = (t0: number, t1: number, th?: Id) => { const l = mem().collections(t0, t1, th); return { n: l.length, us: l.reduce((s, g) => s + Math.min(t1, g.t1) - Math.max(t0, g.t0), 0), most: l.reduce((s, g) => Math.max(s, g.t1 - g.t0), 0) }; };
 /** For an event: what it allocated, what the heap was, and the collections while it was open. */
 export function MemoryFacts(p: { i: Id }) {
@@ -32,30 +65,66 @@ export function MemoryFacts(p: { i: Id }) {
 }
 
 /* ---------- who allocates ---------- */
-const makers = once(() => allocators(data.rec, f => isOwn(data.rec.frames[f])));
+const makers = once(() => allocators(data.rec));
 export const seesAllocs = () => makers().sum > 0;
 export const allocator = (f: Id) => { const k = fnKey(f), bytes = makers().list.reduce((s, x) => s + (fnKey(x.f) === k ? x.bytes : 0), 0); return bytes ? { bytes, share: bytes / makers().sum } : undefined; };
 export function WhatAllocates(p: { most: number }) {
   const { list, rest, sum } = makers();
-  return <Show when={sum > 0}><Head t="What allocates" sub="sampled, whole recording" /><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
+  return <Show when={sum > 0}><Head t="What allocates" sub="whole recording"><Tag k="sampled" /></Head><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
     <Show when={rest > sum * 0.01}><div class="line sub"><span class="cut">Libraries and the runtime</span><span class="grow" /><span class="num share">{pct(rest / sum)}</span><span class="num bytes">{size(rest)}</span></div></Show></Show>;
 }
 
-/** The list "Memory" of the inspector. The facts follow the time that is shown. */
+/* ---------- the list "Memory" ---------- */
+const Title = (p: { t: string; tag: keyof typeof KNOWN; why?: string; sub?: string }) => <div class="head"><h2>{p.t}</h2><Tag k={p.tag} why={p.why} /><Show when={p.sub}><span class="sub cut">{p.sub}</span></Show></div>;
+const Bar = (p: { name: string; note?: string; bytes: number; top: number; plus?: boolean; pick: () => void; why?: string; card?: () => JSX.Element }) => <button class="row mrow" title={p.why} {...p.card ? card(p.card) : {}} onClick={() => p.pick()}>
+  <span class="cut"><span class="strong">{p.name}</span> <span class="sub num">{p.note}</span></span><span class="num r">{p.plus ? '+' : ''}{size(p.bytes)}</span><i class="meterbar"><i style={{ width: `${p.bytes / p.top * 100}%` }} /></i></button>;
+/** Large allocations of one function in the events of one name, as one line. The largest stands for them. */
+const together = (l: BigAt[]) => { const by = new Map<string, { b: BigAt; n: number; bytes: number }>(); for (const b of l) { const k = `${b.frame >= 0 ? fnKey(b.frame) : ''}|${b.root < 0 ? '' : data.rec.roots[b.root].name}`, had = by.get(k); if (had) { had.n++; had.bytes += b.bytes; } else by.set(k, { b, n: 1, bytes: b.bytes }); } return [...by.values()].sort((x, y) => y.bytes - x.bytes); };
+/** What made the memory, in the time that is shown. */
 export function MemoryList(p: { of: Ev[]; open: (e: Ev) => void; keep: string }) {
-  const [t0, t1] = S.scope().range ?? [0, END()], m = mem(), ram = m.peakRam(t0, t1), heap = m.peakHeap(t0, t1), gc = collected(t0, t1), made = m.madeAll(t0, t1);
-  // What a full collection leaves is what the program keeps. The process with the largest heap says the most.
-  const main = m.heaps.reduce((b, h, i) => Math.max(0, ...h.v) > Math.max(0, ...m.heaps[b].v) ? i : b, 0), full = m.collections(t0, t1, main).filter(g => g.detail === 'major' && g.after >= 0), out = Math.max(0, ...data.rec.memory.filter(x => x.t >= t0 && x.t <= t1).map(x => x.buffers));
-  const most = createMemo(() => stepMode() || !m.hasHeap ? [] : p.of.filter(e => whole()[e.root] >= 1e5).sort((x, y) => whole()[y.root] - whole()[x.root])), top = () => whole()[most()[0]?.root] || 1;
-  return <div class="memlist"><dl class="kv2 wide">
-    <Show when={m.hasHeap}><dt>Most on the heap</dt><dd class="num">{size(heap.v)} <span class="sub">at {ms(heap.t)}</span></dd>
-      <Show when={full.length > 1}><dt>Kept after a full collection</dt><dd class="num">{size(full[0].after)} <span class="sub">at {ms(full[0].t1)}</span><br />{size(full.at(-1)!.after)} <span class="sub">at {ms(full.at(-1)!.t1)}</span></dd></Show>
-      <dt>Allocated</dt><dd class="num">{size(made)} <span class="sub">{size(made / ((t1 - t0) / 1e6 || 1))} each second</span></dd></Show>
-    <dt>Collections</dt><dd class="num">{gc.n ? <>{count(gc.n)} <span class="sub">{ms(gc.us)} in all, longest {ms(gc.most)}</span></> : 'none'}</dd>
-    <Show when={out >= 5e6}><dt>Buffers outside</dt><dd class="num">{size(out)} <span class="sub">at most</span></dd></Show>
-    <Show when={m.hasRam}><dt>Most RAM</dt><dd class="num">{size(ram.v)} <span class="sub">at {ms(ram.t)}, with the recorder{m.rams.size > 1 ? `, ${m.rams.size} processes` : ''}</span></dd></Show></dl>
+  const [t0, t1] = S.scope().range ?? [0, END()], m = mem(), ram = m.peakRam(t0, t1), gc = collected(t0, t1), made = m.madeAll(t0, t1), of = madeBy();
+  const out = Math.max(0, ...data.rec.memory.filter(x => x.t >= t0 && x.t <= t1).map(x => x.buffers)), big = together(bigsIn(t0, t1));
+  const most = createMemo(() => stepMode() ? [] : p.of.filter(e => of(e) >= 1e5).sort((x, y) => of(y) - of(x))), top = () => most()[0] ? of(most()[0]) : 1;
+  return <div class="memlist">
+    <Show when={m.hasHeap} fallback={<div class="verdict"><h1>{m.hasRam ? `Up to ${size(ram.v)} of RAM` : 'No memory was read'}</h1><p class="sub">This program tells its RAM, not its heap. {gc.n ? `${many(gc.n, 'collection')} took ${ms(gc.us)}.` : ''}</p></div>}>
+      <div class="verdict"><h1>It made {size(made)}</h1><p class="sub">Collections freed {size(m.freed(t0, t1))}{gc.n ? ` and stopped it for ${ms(gc.us)}, ${pct(gc.us / (t1 - t0 || 1))} of the time` : ''}.</p></div></Show>
+    <Show when={big.length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="the function is likely" />
+      <Some of={big} most={4} keep={`${p.keep}|big`}>{g => <Bar name={bigName(g.b)} note={`${g.n > 1 ? `×${g.n} ` : ''}${g.b.root >= 0 ? data.rec.roots[g.b.root].name : `no ${noun(1)}`}`} why={g.n > 1 ? `${g.n} times. The largest is ${size(g.b.bytes)}, and a click shows it.` : undefined} bytes={g.bytes} top={big[0].bytes} pick={() => go({ s: `g:${g.b.i}` })} />}</Some></Show>
+    <Show when={most().length}><Title t={m.hasHeap ? 'Made most' : 'Raised RAM most'} tag="measured" why={m.hasHeap ? 'The heap is read between the steps of the program. What it grew by counts for the event that ran.' : 'How far RAM rose above where it stood when the event began. Events that ran together share a rise.'} />
+      <Some of={most()} most={5} keep={`${p.keep}|m`}>{e => <Bar name={e.name} note={`#${e.root}`} bytes={of(e)} top={top()} card={() => <RootCard i={e.root} />} pick={() => p.open(e)} />}</Some></Show>
     <Show when={seesAllocs()} fallback={<p class="sub">This recorder does not see which function makes objects.</p>}><div class="pad0"><WhatAllocates most={8} /></div></Show>
-    <Show when={most().length}><Head t={`${noun()[0].toUpperCase()}${noun().slice(1)} that allocated most`} sub="about" /><Some of={most()} most={8} keep={`${p.keep}|m`}>{e => <button class="row evrow1" {...card(() => <RootCard i={e.root} />)} onClick={() => p.open(e)}><span class="cut">{e.name} <span class="sub num">#{e.root}</span></span><i class="meterbar"><i style={{ width: `${whole()[e.root] / top() * 100}%` }} /></i><span class="num r">{size(whole()[e.root])}</span></button>}</Some></Show></div>;
+    <Show when={m.hasHeap && (m.hasRam || out >= 5e6)}><Head t="Outside the heap" /><dl class="kv2 wide">
+      <Show when={out >= 5e6}><dt>Buffers</dt><dd class="num">{size(out)} <span class="sub">at most</span></dd></Show>
+      <Show when={m.hasRam}><dt>Most RAM</dt><dd class="num">{size(ram.v)} <span class="sub">at {ms(ram.t)}, with the recorder{m.rams.size > 1 ? `, ${m.rams.size} processes` : ''}</span></dd></Show></dl></Show></div>;
+}
+
+/* ---------- one large allocation, one moment ---------- */
+/** A part of the inspector that the lane selects: `g:` a large allocation, `a:` a time. */
+export const memoryPart = (s: string) => { const m = /^([ag]):(\d+)$/.exec(s); return m && tracked() && (m[1] === 'a' || bigs()[+m[2]]) ? s : undefined; };
+export const MemoryPart = (p: { s: string; open: (e: Ev) => void }) => <Show when={p.s[0] === 'g'} fallback={<Moment t={+p.s.slice(2)} open={p.open} />}><BigInfo b={bigs()[+p.s.slice(2)]} /></Show>;
+function BigInfo(p: { b: BigAt }) {
+  const b = p.b, r = b.root >= 0 ? data.rec.roots[b.root] : undefined, inEvent = () => at('r') !== undefined, gap = Math.max(b.t1 - b.t0, 2000);
+  const zoom = () => go(inEvent() ? { z: range(Math.max(0, b.t0 - gap - data.rec.roots[+at('r')!].t0), b.t1 + gap - data.rec.roots[+at('r')!].t0) } : { t: range(Math.max(0, b.t0 - gap), Math.min(END(), b.t1 + gap)) });
+  return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />at {ms(b.t0)}, in {ms(b.t1 - b.t0)}</span><div class="save"><div><strong class="num">+{size(b.bytes)}</strong></div><span class="sub">made on the heap{r && whole()[b.root] >= b.bytes ? `, ${pct(b.bytes / whole()[b.root])} of what this ${noun(1)} made` : ''}</span></div>
+      <div class="acts"><Show when={r && !inEvent()}><button class="btn primary" onClick={() => go({ r: b.root, s: `g:${b.i}`, z: undefined, x: undefined, le: 1 })}>Open the {noun(1)}</button></Show><button class="btn" onClick={zoom}>Zoom to it</button></div></div>
+    <p class="why">{r ? <>{r.name} <span class="sub num">#{b.root}</span> ran then.</> : `It ran outside any ${noun(1)}.`}</p>
+    <Show when={b.frame >= 0} fallback={<p class="sub">No function of your code was seen then{b.of ? ` in ${many(b.of, 'sample')}` : ''}, so none is named.</p>}><div class="head"><h2>The code</h2><Tag k="likely" why="The function of your code that was on the CPU the most in that time." /><Place f={b.frame} /></div>
+      <p class="sub">It was on the CPU in {count(b.hits)} of {many(b.of, 'sample')} during these {ms(b.t1 - b.t0)}.</p><Code f={b.frame} around={4} /></Show></>;
+}
+/** A click on the open lane. The total is known there. */
+function Moment(p: { t: number; open: (e: Ev) => void }) {
+  const m = mem(), heap = m.hasHeap, now = heap ? m.heapAt(p.t) : m.ramAt(p.t), known = m.knowsStays(p.t), stays = Math.min(now, m.staysAt(p.t));
+  const of = madeBy(), open = evs().filter(e => !e.step && e.t0 <= p.t && e.t1 >= p.t).sort((x, y) => of(y) - of(x)), big = bigs().filter(b => b.t0 <= p.t && b.t1 >= p.t - 1e6).sort((x, y) => y.bytes - x.bytes);
+  return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />at {ms(p.t)}</span><div class="save"><div><strong class="num">{size(now)}</strong></div><span class="sub">{heap ? 'on the heap in all' : 'of RAM in all, with the recorder'}</span></div></div>
+    <Show when={known && now > 0} fallback={<p class="sub">No full collection had run yet, so what stays is not known.</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
+      <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(now - stays)}</dd></dl></Show>
+    <Show when={big.length}><Title t="In the second before" tag="measured" why={WHY_BIG} sub="the function is likely" /><Some of={big} most={4}>{b => <Bar name={bigName(b)} note={eventName(b.root)} plus bytes={b.bytes} top={big[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>
+    <Show when={open.length} fallback={<p class="sub">No {noun(1)} was open.</p>}><Head t="Open at that moment" n={open.length} sub={heap ? 'and all that each made' : 'and how far RAM rose in each'} /><Some of={open} most={5}>{e => <button class="row two" {...card(() => <RootCard i={e.root} />)} onClick={() => p.open(e)}><span class="cut">{e.name} <span class="sub num">#{e.root}</span></span><span class="num">{size(of(e))}</span></button>}</Some></Show></>;
+}
+/** In an event: its large allocations. */
+export function EventBigs(p: { i: Id }) {
+  const l = () => bigsIn(-Infinity, Infinity, p.i).sort((x, y) => y.bytes - x.bytes), t0 = () => data.rec.roots[p.i].t0;
+  return <Show when={l().length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="the function is likely" /><Some of={l()} most={3}>{b => <Bar name={bigName(b)} note={`at ${ms(Math.max(0, b.t0 - t0()))}`} plus bytes={b.bytes} top={l()[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>;
 }
 
 /* ---------- lanes ---------- */
@@ -66,9 +135,13 @@ export function MemoryAt(p: { t: number; th?: Id; /** Times count from here. */ 
   return <><b>At {ms(p.t - (p.zero ?? 0))}</b><div class="kv"><Show when={m.hasHeap}><Show when={list().length > 1}><span>Heap, all</span><span>{size(m.heapAt(p.t))}</span></Show><For each={list()}>{x => <><span>Heap of {threadName(x.i)}</span><span>{size(x.v)}</span></>}</For></Show><Show when={m.hasRam}><span>RAM, with the recorder</span><span>{size(m.ramAt(p.t, p.th === undefined ? undefined : data.rec.threads[p.th].pid))}</span></Show></div>
     <Show when={g()}>{g => <div>A collection took {ms(g().t1 - g().t0)}{g().before > g().after ? ` and freed ${size(g().before - g().after)}` : ''}.</div>}</Show></>;
 }
-export const MEM = 34;
-/** The heap of the thread of an event, from its lowest to its highest in the time that is shown. */
+export const MEM = 34, MEM_OPEN = 124;
+/** Above the picture of the open lane: two rows of names. */
+const NAMES = 36;
+const measure = once(() => { const c = document.createElement('canvas').getContext('2d')!; c.font = '11px "Inter Variable", sans-serif'; return (t: string) => c.measureText(t).width; });
+/** The heap of the thread of an event, from its lowest to its highest in the time that is shown. Open, it names the large allocations. */
 export function MemoryLane(p: { i: Id; y: number; left: number; w: number; win: [number, number]; x: (t: number) => number; t: (x: number) => number; busy: boolean }) {
+  const open = eventLaneOpen, H = () => open() ? MEM_OPEN : MEM;
   const th = createMemo(() => { const t = threadOf(p.i); return t < 0 ? 0 : t; }), heap = () => mem().heaps[th()].t.length > 0, line = () => heap() ? mem().heaps[th()] : mem().rams.get(data.rec.threads[th()].pid);
   const pts = createMemo(() => {
     const l = line(), [t0, t1] = p.win; if (!l) return []; const at = (t: number) => heap() ? mem().heapAt(t, th()) : mem().ramAt(t, data.rec.threads[th()].pid);
@@ -80,11 +153,29 @@ export function MemoryLane(p: { i: Id; y: number; left: number; w: number; win: 
   });
   /** A change of under 1 MB must not look like a mountain. */
   const ends = createMemo(() => { const v = pts().map(q => q[1]), lo = Math.min(...v), hi = Math.max(...v), room = Math.max(0, 1e6 - (hi - lo)) / 2; return { lo, hi, from: Math.max(0, lo - room), to: hi + room }; });
-  const y = (v: number) => p.y + MEM - 3 - (v - ends().from) / (ends().to - ends().from || 1) * (MEM - 6);
+  const y = (v: number) => p.y + H() - 3 - (v - ends().from) / (ends().to - ends().from || 1) * (H() - (open() ? NAMES + 10 : 6));
   const path = () => pts().map(([t, v], i) => `${i ? 'L' : 'M'}${p.x(t).toFixed(1)} ${y(v).toFixed(1)}`).join('');
-  const move = (e: PointerEvent) => { if (p.busy) return; const box = (e.currentTarget as SVGElement).getBoundingClientRect(), t = p.t(Math.max(0, Math.min(p.w, e.clientX - box.left))); tip(e, () => <MemoryAt t={t} th={th()} zero={data.rec.roots[p.i].t0} />, 260); };
-  return <><text x="12" y={p.y + MEM / 2 + 1} class="lab" dominant-baseline="middle">{heap() ? 'Heap' : 'RAM'}<Show when={pts().length}><tspan class="dim num" dx="6">{size(ends().lo)} to {size(ends().hi)}</tspan></Show></text>
-    <g transform={`translate(${p.left} 0)`} clip-path="url(#plot)"><rect x="0" y={p.y} width={p.w} height={MEM} fill={P().grid} fill-opacity=".6" onPointerMove={move} onPointerLeave={hideTip} />
-      <Show when={pts().length}><g pointer-events="none"><path d={`${path()}V${p.y + MEM}H${p.x(pts()[0][0]).toFixed(1)}Z`} fill={P().memory} fill-opacity=".35" /><path d={path()} fill="none" stroke={P().memory} stroke-width="1.5" stroke-linejoin="round" />
-        <For each={mem().collections(p.win[0], p.win[1], th())}>{g => <rect x={p.x(Math.max(p.win[0], g.t0))} width={Math.max(1.5, p.x(Math.min(p.win[1], g.t1)) - p.x(Math.max(p.win[0], g.t0)))} y={p.y + MEM - 4} height="4" fill={colorOf('gc')} />}</For></g></Show></g></>;
+  /** The height of the line that is drawn, at a time. */
+  const onLine = (t: number) => { const l = pts(), j = l.findIndex(q => q[0] >= t); if (j <= 0) return y(l[j < 0 ? l.length - 1 : 0]?.[1] ?? 0); const [a, b] = [l[j - 1], l[j]]; return y(a[1] + (b[1] - a[1]) * (t - a[0]) / (b[0] - a[0] || 1)); };
+  const flags = createMemo(() => {
+    if (!open() || !pts().length) return [];
+    const of = bigsIn(p.win[0], p.win[1], p.i).filter(b => b.thread === th()).sort((a, b) => b.bytes - a.bytes).slice(0, 14);
+    return place(of.map(b => { const t = (b.t0 + b.t1) / 2, mx = Math.max(4, Math.min(p.w - 4, p.x(t))), name = `+${size(b.bytes)} ${short(bigName(b), 24)}`; return { i: b.i, mx, name, w: measure()(name), y: onLine(Math.max(p.win[0], Math.min(p.win[1], t))) }; }), 4, p.w - 4);
+  });
+  const timeAt = (e: MouseEvent) => p.t(Math.max(0, Math.min(p.w, e.clientX - (e.currentTarget as SVGElement).getBoundingClientRect().left)));
+  const move = (e: PointerEvent) => { if (p.busy) return; const t = timeAt(e); tip(e, () => <MemoryAt t={t} th={th()} zero={data.rec.roots[p.i].t0} />, 260); };
+  /** A closed lane opens. In an open one, a click shows that time. */
+  const click = (e: MouseEvent) => { hideTip(); if (open()) go({ s: `a:${Math.round(timeAt(e))}` }); else go({ le: 1 }); };
+  return <><foreignObject x="4" y={p.y} width={p.left - 8} height={H()}>
+      <button class="evlane" classList={{ open: open() }} aria-expanded={open()} onClick={() => { hideTip(); go({ le: open() ? undefined : 1 }); }}><span class="name"><Chevron open={open()} />{heap() ? 'Heap' : 'RAM'}<Show when={pts().length}><span class="sub num">{size(ends().lo)} to {size(ends().hi)}</span></Show></span></button></foreignObject>
+    <Show when={open() && flags().length}><foreignObject x="18" y={p.y + 30} width={p.left - 22} height="22"><div class="evkey"><span class="tri">▲</span>Large allocation<Tag k="measured" />its function<Tag k="likely" why={WHY_BIG} /></div></foreignObject></Show>
+    <g transform={`translate(${p.left} 0)`} clip-path="url(#plot)"><rect class="evplot" x="0" y={p.y} width={p.w} height={H()} fill={P().grid} fill-opacity=".6" onPointerMove={move} onPointerLeave={hideTip} onClick={click} />
+      <Show when={pts().length}><g pointer-events="none"><path d={`${path()}V${p.y + H()}H${p.x(pts()[0][0]).toFixed(1)}Z`} fill={P().memory} fill-opacity=".35" /><path d={path()} fill="none" stroke={P().memory} stroke-width="1.5" stroke-linejoin="round" />
+        <For each={mem().collections(p.win[0], p.win[1], th())}>{g => <rect x={p.x(Math.max(p.win[0], g.t0))} width={Math.max(1.5, p.x(Math.min(p.win[1], g.t1)) - p.x(Math.max(p.win[0], g.t0)))} y={p.y + H() - 4} height="4" fill={colorOf('gc')} />}</For></g></Show>
+      <Show when={/^a:/.test(at('s') ?? '') && pts().length}><g pointer-events="none"><line x1={p.x(+at('s')!.slice(2))} x2={p.x(+at('s')!.slice(2))} y1={onLine(+at('s')!.slice(2))} y2={p.y + H()} stroke={P().accent} stroke-width="1.5" /><circle cx={p.x(+at('s')!.slice(2))} cy={onLine(+at('s')!.slice(2))} r="4" fill={P().accent} /></g></Show>
+      <For each={flags()}>{f => <Show when={f.row >= 0}><line x1={f.mx} x2={f.mx} y1={p.y + 18 + f.row * 15} y2={f.y - 9} stroke={P().faint} pointer-events="none" /></Show>}</For>
+      <For each={flags()}>{f => <g class="evflag" onClick={() => { hideTip(); go({ s: `g:${f.i}` }); }}>
+        <Show when={f.row >= 0}><rect x={f.tx - 3} y={p.y + 3 + f.row * 15} width={f.w + 6} height="15" rx="3" /><text x={f.tx} y={p.y + 11 + f.row * 15} fill={at('s') === `g:${f.i}` ? P().accent : P().ink} dominant-baseline="middle">{f.name}</text></Show>
+        <rect class="hitmark" x={f.mx - 7} y={f.y - 11} width="14" height="13" /><path d={`M${f.mx} ${f.y - 8}l4 7h-8z`} fill={at('s') === `g:${f.i}` ? P().accent : P().ink} /></g>}</For></g></>;
 }
+export const Chevron = (p: { open: boolean }) => <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={p.open ? 'M2 3.5 5 6.5l3-3' : 'M3.5 2l3 3-3 3'} /></svg>;
