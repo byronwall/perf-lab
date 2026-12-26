@@ -57,7 +57,7 @@ export type Comparison = {
 /** Said wherever a comparison is shown. */
 export const NOT_WHY = 'These are measurements. perfly does not know why a time changed';
 /** What the comparison says when it names no difference beside the times. */
-export const NOTHING = 'no count or setting that perfly compares, and nothing about the load by more than 10%';
+export const NOTHING = 'no count or setting that perfly compares, and nothing about the load by more than 10% (idle time: 10% of the time between arrivals)';
 export const STEPS = 32;
 /** Two measures that depend on the clock are named as not the same when they differ by more than this part of the larger one. Counts are named when they differ at all. */
 const FAR = 0.1;
@@ -157,7 +157,7 @@ export function side(a: Analysis): Side {
 const num = (n: number) => n.toLocaleString('en-US'), few = (x: number) => `${x >= 1 ? +x.toFixed(1) : +x.toPrecision(2)}`;
 /** Such as "82% less" or "3.2 times the time". */
 function by([was, now]: Two): string {
-  if (was === now) return 'the same'; if (ms(was) === ms(now)) return 'nearly the same'; if (!was) return 'none before'; if (!now) return 'none after'; if (now >= 2 * was) return `${(now / was).toFixed(1)} times the time`;
+  if (was === now) return 'the same'; if (ms(was) === ms(now)) return 'the same when rounded'; if (!was) return 'none before'; if (!now) return 'none after'; if (now >= 2 * was) return `${(now / was).toFixed(1)} times the time`;
   const part = Math.abs(1 - now / was) * 100; return `${part < 1 || part > 99 ? Math.min(99.9, Math.max(0.1, part)).toFixed(1) : Math.round(part)}% ${now < was ? 'less' : 'more'}`;
 }
 /** Two values that differ never look the same: they get as many digits as that needs. */
