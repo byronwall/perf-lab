@@ -45,7 +45,7 @@ const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescripto
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, BACK = 14;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
@@ -116,6 +116,8 @@ function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; c
 function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
 function openSpan(name, attrs = {}, line = true) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: line ? stack(openSpan) : -1 }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 const after = new Map(); // by span, what to do when it has ended
+/** A timed call gave control back to the code that made it. What that code does next is not the call. */
+function back(s) { if (s >= 0) put(BACK, s, 0, 0, now()); }
 function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); const f = after.get(s); if (f) { after.delete(s); f(); } }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
 function ask(res) { if (writing || full) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
@@ -133,8 +135,8 @@ function timed(owner, method, label) {
     if (writing || within) return f.apply(this, a);
     const l = label(a, this); if (!l) return f.apply(this, a);
     const s = openSpan(l[0], l[1]); if (s >= 0 && l[2]) after.set(s, l[2]); const cb = a.at(-1), end = () => closeSpan(s), fs = l[1].io === 'fs';
-    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); if (l[1].write) opened(s, r[0] ? undefined : r[1]); return cb.apply(this, r); }; within = fs; try { return f.apply(this, a); } finally { within = false; } }
-    const outer = made, mine = made = new WeakMap(); let r; within = fs; try { r = f.apply(this, a); if (l[1].write && typeof r === 'number') opened(s, r); } catch (e) { end(); if (l[1].write) opened(s); throw e; } finally { made = outer; within = false; }
+    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); if (l[1].write) opened(s, r[0] ? undefined : r[1]); return cb.apply(this, r); }; within = fs; try { return f.apply(this, a); } finally { within = false; back(s); } }
+    const outer = made, mine = made = new WeakMap(); let r; within = fs; try { r = f.apply(this, a); if (l[1].write && typeof r === 'number') opened(s, r); } catch (e) { end(); if (l[1].write) opened(s); throw e; } finally { made = outer; within = false; back(s); }
     // Nothing is attached to the program's promise: a handler would hide a failure that it does not catch, or change the order.
     const id = r instanceof Promise ? mine.get(r) : undefined;
     // Settled already, such as a call that was cancelled before it began. A promise that follows another settles again later, so it stays in `ends`.
@@ -505,6 +507,7 @@ function build(end, last) {
         if (spans[a].attrs.io === 'child') for (let k = nodes.length - 1; k >= 0 && nodes[k].creator === S[a].node; k--) if (nodes[k].io?.kind === 'child' && !nodes[k].io.detail) nodes[k].io.detail = spans[a].name;
         break;
       case SPANEND: S[a].t1 = us(t); break;
+      case BACK: S[a].back = us(t); break;
       case ASK: H[a] = { resource: holds[a].resource, root: top()?.root ?? -1, request: us(t), grant: -1, release: -1, stack: parsed(holds[a].stack) }; break;
       case GRANT: H[a].grant = us(t); break;
       case RELEASE: H[a].release = us(t); break;

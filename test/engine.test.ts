@@ -622,3 +622,28 @@ test('the recorder: its own work is not own code, and a change of the code does 
   assert.deepEqual(L.segs.map(s => [s.cause, s.t0, s.t1]), [['run', 0, ms(80)], ['recorder', ms(80), ms(100)]]);
   assert.equal(a.replay([{ speed: { root: r }, k: 2 }]).of(r).now, ms(60)); // half of the 80, and all of the 20
 });
+
+test('many calls of readFile, one after the other: the calls are one finding, and the saving is a range derived by hand', () => {
+  // Ten times: 1 ms of the program's code, then `await readFile`. Each call is 0.5 ms in the run that makes it, a wait of 2 ms for
+  // the thread pool, a callback of 0.1 ms and a promise step of 0.4 ms that settles the call. Then 1 ms of code at the end: 41 ms.
+  // By hand. Only the waits go: 10 x 2 ms = 20 ms. The calls go: 10 x (0.5 + 2 + 0.1 + 0.4) = 30 ms. The program's own code is 11 ms.
+  const b = builder(), R = b.root('job', 0, 41);
+  let u = b.entry(R, 0);
+  const first = u;
+  for (let k = 0, T = 0; k < 10; k++, T += 4) {
+    const p = b.promise(R, T + 1.05, u), a = b.io(R, 'fs', T + 1.1, -1, u), w = b.reaction(R, T + 1.4, u, p), c = b.reaction(R, T + 3.55, a, -1);
+    b.settle(p, T + 4, c);
+    b.rec.spans.push({ name: `readFile f${k}`, root: R, parent: -1, node: u, t0: ms(T + 1), t1: ms(T + 4), back: ms(T + 1.5), attrs: { io: 'fs' } });
+    b.run(u, T, T + 1.5); b.run(a, T + 3.5, T + 3.6); b.run(c, T + 3.6, T + 4);
+    u = w;
+  }
+  b.run(u, 40, 41);
+  Object.assign(b.rec.roots[R], { first, last: u });
+  const a = analyze(b.done()), fs = a.findings(), f = fs.find(x => x.kind === 'many-waits')!;
+  assert.equal(f.title, 'job awaits readFile 10 times: 30 ms of 41 ms.');
+  assert.equal(f.saving.text, 'Between 20 ms and 30 ms on this request, with those calls gone.');
+  const o = a.replay(f.change!).of(R);
+  near((o.was - o.now) / 1000, 20, 0.01, 'only the waits go'); near((o.was - o.low) / 1000, 30, 0.01, 'the calls go');
+  assert.equal(fs.find(x => x.kind === 'own-code')!.title, 'job runs its own code for 11 ms of 41 ms.');
+  assert.equal(fs.filter(x => x.kind === 'many-waits' || x.kind === 'serial-awaits').length, 1);
+});

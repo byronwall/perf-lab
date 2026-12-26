@@ -49,7 +49,14 @@ export type Graph = {
    *  `ioTypical` when the thread is free (`ioCount` such calls; inferred). 3: one run held the thread from the start of the wait to
    *  its end, so the wait may be all queue (inferred). */
   ioEst: Float64Array; ioHow: Uint8Array; ioTypical: Float64Array; ioCount: Int32Array;
+  /** For each node: the call that made it (an index into `rec.spans`), or -1. See `timedCalls`. */
+  callOf: Int32Array;
+  /** The calls that the recorder timed from the call to its answer, by span: a file call, a query. And the calls that each node made, by start. */
+  timed: Map<Id, Call>; callsBy: Map<Id, Id[]>;
 };
+/** A call that the recorder timed. `run`: the run that made it, or -1. `own`: the call's part of that run, from the call to when it
+ *  gave control back (`Span.back`). A span with no such time is no call here: nothing says which of the next steps are its own. */
+export type Call = { run: Id; own: Us };
 
 const cache = new WeakMap<Recording, Graph>();
 /** A function with no name of its own: a callback written in place, a lambda. */
@@ -86,9 +93,9 @@ export function graph(rec: Recording): Graph {
   g = {
     rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, calls, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
-    resHolds: [], resEnd: [], handover: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
+    resHolds: [], resEnd: [], handover: new Map(), callOf: new Int32Array(0), timed: new Map(), callsBy: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
-  linkHolds(g); ioEnds(g); threadPool(g); handovers(g);
+  linkHolds(g); ioEnds(g); threadPool(g); handovers(g); timedCalls(g);
   g.holdNode = new Int32Array(g.holds.length).fill(-1);
   for (let i = 0; i < N; i++) if (nodeHold[i] >= 0) g.holdNode[nodeHold[i]] = i;
   const by: number[][] = g.resources.map(() => []);
@@ -275,6 +282,33 @@ export function runOfRoot(g: Graph, root: Id, t: Us): Id {
     for (let j = Math.max(i - 1, g.trAt[th]); j < Math.min(i + 2, g.trAt[th + 1]); j++) if (runs[j].t0 <= t && t <= runs[j].t1 && nodes[runs[j].node].root === root) return j;
   }
   return -1;
+}
+
+/** Which nodes a timed call made. A call such as `readFile` is many steps of the runtime: four jobs for the thread pool, and a
+ *  callback and some promise steps for each. They are the call, not code of the program: with no call, none of them runs.
+ *  The call made the nodes that its run made from the call until it gave control back, and all that those
+ *  made before the call ended. The code that awaits the call goes on after its end, so it is never inside. */
+function timedCalls(g: Graph) {
+  const { nodes, runs, spans } = g.rec, N = nodes.length, of = g.callOf = new Int32Array(N).fill(-1), by = g.callsBy;
+  spans.forEach((s, i) => { if (s.attrs.io !== undefined && s.back !== undefined && s.node >= 0 && s.node < N && s.t1 > s.t0) { const l = by.get(s.node); if (l) l.push(i); else by.set(s.node, [i]); } });
+  if (!by.size) return;
+  for (const [n, l] of by) {
+    l.sort((a, b) => spans[a].t0 - spans[b].t0);
+    for (const i of l) { const s = spans[i], r = runHolding(g, n, s.t0); g.timed.set(i, { run: r, own: r < 0 ? 0 : Math.max(0, Math.min(s.back!, runs[r].t1, s.t1) - s.t0) }); }
+  }
+  const one = (n: Id): Id => {
+    const nd = nodes[n], c = nd.creator, l = c >= 0 ? by.get(c) : undefined;
+    if (l) {
+      let lo = 0, hi = l.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (spans[l[m]].t0 <= nd.init) lo = m + 1; else hi = m; }
+      const i = lo ? l[lo - 1] : -1, call = i >= 0 ? g.timed.get(i)! : undefined;
+      if (call && call.run >= 0 && nd.init <= spans[i].t0 + call.own) return i;
+    }
+    const p = c >= 0 ? of[c] : -1;
+    return p >= 0 && nd.init <= spans[p].t1 ? p : -1;
+  };
+  // A node comes after the node that made it, in nearly every recording. Where not, go again until nothing changes.
+  for (let pass = 0, again = true; again && pass < 4; pass++) { again = false; for (let n = 0; n < N; n++) if (of[n] < 0) { const i = one(n); if (i >= 0) { of[n] = i; again ||= pass > 0 || nodes[n].creator > n; } } }
 }
 
 /** An I/O callback that came while its thread was busy says little about the I/O: the answer may have been there long before.
