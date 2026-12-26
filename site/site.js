@@ -10,8 +10,7 @@ tabs.forEach((t, i) => {
   t.addEventListener('click', () => pick(t));
   t.addEventListener('keydown', e => { const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key]; if (n === undefined) return; e.preventDefault(); pick(tabs[(n + tabs.length) % tabs.length], true); });
 });
-for (const b of document.querySelectorAll('[data-copy], [data-copy-block]')) b.addEventListener('click', async () => {
-  await navigator.clipboard.writeText(b.dataset.copy ?? b.closest('.block').querySelector('pre').textContent);
+for (const b of document.querySelectorAll('[data-copy-block]')) b.addEventListener('click', async () => {
+  await navigator.clipboard.writeText(b.closest('.block').querySelector('pre').textContent);
   b.textContent = 'Copied'; clearTimeout(b.t); b.t = setTimeout(() => { b.textContent = 'Copy'; }, 1600);
 });
-const top_ = document.querySelector('.top'), line = () => top_.classList.toggle('line', scrollY > 4); addEventListener('scroll', line, { passive: true }); line();
