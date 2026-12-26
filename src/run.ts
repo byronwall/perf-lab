@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
@@ -28,8 +28,8 @@ let kept = 0;
 export function pace(out: string, what: { title: string; command: string }): () => void {
   const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
   for (let i = 0; i < 20; i++) unit(); // compiled before the first one counts
+  saveInfo(out, info); // before the timer, which would keep us alive when this fails
   const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), Math.round(unit())]); }, 100);
-  saveInfo(out, info);
   return () => { clearInterval(beat); saveInfo(out, info); };
 }
 
@@ -58,7 +58,8 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
-  const p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone });
+  const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };
+  let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
   let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
@@ -90,7 +91,6 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
     if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? await native.end() : native) });
     return failed ? 1 : code;
   } finally {
-    process.off('SIGINT', ctrlC); paced();
-    if (native && 'end' in native) { await native.end(); native.close(); }
+    process.off('SIGINT', ctrlC); await finish();
   }
 }
