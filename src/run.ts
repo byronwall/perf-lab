@@ -33,22 +33,25 @@ export function pace(out: string, what: { title: string; command: string }): () 
 }
 
 /** Makes the folder, without the files of an older recording. */
-export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+$|^stopping$/.test(f)) rmSync(join(out, f)); }
+export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+(\.tmp)?$|^stopping$/.test(f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
+/** Who still works on what each process held: `own` is the process itself, and `pid` is that one or its reader. A file with no pid in it is of a process
+ *  that writes or replaces its pid at that moment. It must not count as pid 0: a signal to 0 goes to our own group and always arrives. */
+const working = (out: string) => readdirSync(out).filter(f => /^busy-\d+$/.test(f)).map(f => { const own = +f.slice(5), file = join(out, f), heap = join(out, `heap-${own}.json`); return { own, file, heap, pid: () => +readFileSync(file, 'utf8') || own, done: () => existsSync(heap) }; });
+/** Waits until each snapshot is read, for `most` ms in all. Its reader, or the program that wrote it, can also end without an answer. */
 export async function heapsRead(out: string, most = 60_000) {
-  for (const f of readdirSync(out).filter(f => /^busy-\d+$/.test(f))) {
-    const file = join(out, f), heap = join(out, `heap-${f.slice(5)}.json`), end = Date.now() + most, pid = () => +readFileSync(file, 'utf8');
-    while (!existsSync(heap) && alive(pid()) && Date.now() < end) await sleep(20);
+  const end = Date.now() + most;
+  for (const w of working(out)) {
+    while (!w.done() && alive(w.pid()) && Date.now() < end) await sleep(20);
     // A reader that hangs is ours to stop. While the file still has the pid of the program, that one writes.
-    if (!existsSync(heap) && pid() > 0 && pid() !== +f.slice(5)) try { process.kill(pid(), 'SIGKILL'); } catch {}
-    if (!existsSync(heap)) writeFileSync(heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
-    rmSync(file);
+    if (!w.done() && w.pid() !== w.own) try { process.kill(w.pid(), 'SIGKILL'); } catch {}
+    if (!w.done()) writeFileSync(w.heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
+    rmSync(w.file);
   }
 }
 
-export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
+export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** How long the program can take to stop before it gets SIGUSR2, in ms. */ patience?: number };
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
@@ -70,8 +73,16 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const stop = () => {
     if (over || stopped || interrupted) return;
     stopped = true; ending(); send('SIGTERM');
-    later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
-    later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
+    // A process that writes its recording and reads its variables is not one that hangs, and another can wait for it: SIGUSR2 would end that one
+    // without its recording. So the time begins again when the last of them is done, for at most 20 s more. The program ends in at most 55 s.
+    const patience = o.patience ?? 5000, began = Date.now(); let last = began;
+    const watch = setInterval(() => {
+      const t = Date.now(); if (working(o.out).some(w => !w.done() && w.pid() === w.own && alive(w.own))) last = t;
+      if (t - last < patience && t - began < patience + 20_000) return;
+      clearInterval(watch); console.error(`The program did not stop in ${Math.round((t - began) / 1000)} s. The recorder writes its file and ends it.`); send('SIGUSR2');
+      later(30, 'SIGKILL', 'The program still ran 30 s after that, so it was killed. Its recording may be missing.');
+    }, 50);
+    timers.push(watch);
   };
   // Ctrl-C reaches the program itself, or we pass it on to its own group. Then the program ends as it wants to, and we stay to read what it wrote.
   const ctrlC = () => { if (!over) ending(); if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };

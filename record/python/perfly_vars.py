@@ -465,8 +465,10 @@ def announce(out):
     """Tells perfly to wait for this process: the program that perfly started can end before it."""
     try:
         os.makedirs(out, exist_ok=True)
-        with open(os.path.join(out, f'busy-{os.getpid()}'), 'w') as f:
+        path = os.path.join(out, f'busy-{os.getpid()}')
+        with open(path + '.tmp', 'w') as f:
             f.write(str(os.getpid()))
+        os.replace(path + '.tmp', path)  # it never shows without the pid
     except OSError:
         pass
 

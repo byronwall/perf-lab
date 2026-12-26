@@ -2476,8 +2476,6 @@ def hook_signals():
     S = signal.SIGTERM
 
     def on_term(signum, frame):
-        if walking[0]:
-            return  # perfly told all processes to stop, and then the parent told this one. It ends after the walk
         dump()
         real(S, signal.SIG_DFL)
         os.kill(os.getpid(), S)
@@ -2563,9 +2561,6 @@ def site_name(entry):
     return f'{fallback} ({where})'
 
 
-walking = [False]
-
-
 def ending():
     """Whether perfly is ending the program: it makes this file before it sends the signal."""
     return os.path.exists(os.path.join(OUT, 'stopping'))
@@ -2573,14 +2568,30 @@ def ending():
 
 def dump():
     """Write the file once. Later events are lost, which only a signal or os._exit can cause."""
-    global dumped
     if dumped or not OUT:
         return
     if cmd['name'] is None and any('multiprocessing.forkserver' in a for a in sys.orig_argv):
         return  # it only starts the other processes
+    first = FIRST and os.getpid() == PID
+    if first or threading.current_thread() is not threading.main_thread():
+        return save(first)
+    # perfly tells all processes to stop, and then the parent of this one tells it too. It ends after its file is written.
+    import signal
+    try:
+        old = signal.signal(signal.SIGTERM, lambda *a: None)
+    except ValueError:  # another interpreter in this process
+        old = None
+    try:
+        save(first)
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+
+
+def save(first):
+    global dumped
     dumped = True
     # Another process can wait for the end of this one, and a walk would make it wait longer. So a child walks only when perfly ends all.
-    first = FIRST and os.getpid() == PID
     try:
         stop_sampler()
         stopped = ending()
@@ -2592,9 +2603,7 @@ def dump():
         sys.stderr.write(f'perfly: no recording of process {os.getpid()}: {e!r}\n')
         return
     if walks:
-        walking[0] = not first
         perfly_vars.write(OUT, end, stopped)  # after the recording is safe: a second signal can end the first process in the walk
-        walking[0] = False
 
 
 def write(unread):
