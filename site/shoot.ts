@@ -41,6 +41,7 @@ if (process.argv.includes('--images')) {
     const [hash, want] = await p.evaluate(() => [document.querySelector('iframe')!.contentWindow!.location.hash.slice(1), (document.activeElement as HTMLElement).dataset.hash]); if (hash !== want) bad.push(`step ${i}: the demo is at ${hash}, not ${want}`);
     if (Math.abs(await top() - was) > .5) bad.push(`step ${i} moved the page`); await p.screenshot({ path: join(look, `step-${i}.png`) });
   }
+  { const q = await open(1440, 900, 'light', '?step=slow'), [hash, want] = await q.evaluate(() => [document.querySelector('iframe')!.contentWindow!.location.hash.slice(1), (document.querySelector('[aria-selected=true]') as HTMLElement).dataset.hash]); if (!want || hash !== want) bad.push(`?step=slow opens ${hash}, not ${want}`); await q.context().close(); }
   const links = await p.evaluate(() => { const l = [...document.querySelectorAll('a[href]')].map(a => (a as HTMLAnchorElement).href); return { l: [...new Set(l)], lost: [...document.querySelectorAll('a[href^="#"]')].map(a => a.getAttribute('href')!).filter(h => !document.querySelector(h)) }; });
   bad.push(...links.lost.map(x => `no target for ${x}`));
   await Promise.all(links.l.filter(x => !x.includes('#')).map(async x => { const r = await fetch(x, { redirect: 'follow' }).catch(() => undefined); if (!r?.ok) bad.push(`${r?.status ?? 'no answer'} ${x}`); }));

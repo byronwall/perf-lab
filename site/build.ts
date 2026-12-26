@@ -13,14 +13,12 @@ const one = (n: number) => n.toFixed(1), pct = (n: number) => `${+n.toFixed(2)}%
 // ---------- the recording ----------
 const packed = read('site/demo/shop.txt'), page = await unpack(new Uint8Array(Buffer.from(packed, 'base64'))), a = analyze(page.rec);
 const f = a.findings().find(x => /^POST \/import blocked/.test(x.title)); if (!f) throw new Error('the recording has no request that waited for POST /import: run site/record.ts again');
-const id = f.exemplar, L = a.ledger(id), total = L.t1 - L.t0, r = page.rec.roots[id];
+const id = f.exemplar, L = a.ledger(id), total = L.t1 - L.t0;
 type Group = 'blocked' | 'outside' | 'work' | 'gc';
 const group = (c: Cause): Group => { const t = CAUSE_TEXT[c]; return /queue|lock|pool|held/.test(t) ? 'blocked' : /garbage/.test(t) ? 'gc' : /own code/.test(t) ? 'work' : 'outside'; };
 const spans: { g: Group; t0: number; t1: number }[] = [];
 for (const s of L.segs as Seg[]) { const g = group(s.cause), last = spans.at(-1); if (last && (last.g === g || s.t1 - s.t0 < total / 400)) last.t1 = s.t1; else spans.push({ g, t0: s.t0, t1: s.t1 }); }
 const bar = (list: typeof spans) => list.map(s => `<i class="${s.g}" style="left:${pct((s.t0 - L.t0) / total * 100)};width:${pct((s.t1 - s.t0) / total * 100)}"></i>`).join('');
-const behind = L.segs.filter(s => group(s.cause) === 'blocked').reduce((n, s) => n + s.t1 - s.t0, 0);
-const shop = a.groups().find(g => g.name === r.name)!;
 
 // ---------- the proof ----------
 type Row = { name: string; before: number; after: number; low: number; high: number; refused: boolean };
@@ -46,11 +44,9 @@ const tool = (...x: string[]) => execFileSync(process.execPath, [join(root, 'src
 const help = tool('--help'), finding = [`${f.id}  ${f.title}`, ...f.evidence.slice(0, 1).map(e => `    Evidence   ${(e as { text: string }).text}`)].join('\n');
 
 const values: Record<string, string> = {
-  events: page.rec.roots.length.toLocaleString('en-US'), seconds: one(Math.max(...page.rec.roots.map(x => x.t1)) / 1e6),
-  id: String(id), fix: f.id, total: one(total / 1000), cpu: one(L.cpu / 1000), typical: one(shop.p50 / 1000), behind: one(behind / 1000), saved: one(f.saving.worst / 1000), then: one((total - f.saving.worst) / 1000), helped: String(f.roots.length),
-  barCpu: bar(spans.filter(s => s.g === 'work')), barAll: bar(spans),
+  id: String(id), fix: f.id, total: one(total / 1000), cpu: one(L.cpu / 1000), barCpu: bar(spans.filter(s => s.g === 'work')), barAll: bar(spans),
   proofRows: [...rows].sort((x, y) => y.before - x.before).map(proofRow).join('\n'), edits: String(new Set(rows.map(x => x.name.split(':')[0])).size), results: String(rows.length), judged: String(judged.length), refused: String(rows.length - judged.length),
-  board: board.measures.map(boardRow).join('\n'), help: esc(help.trim()), finding: esc(finding), commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
+  board: board.measures.map(boardRow).join('\n'), help: esc(help.trim()), finding: esc(finding),
 };
 const fill = (t: string) => t.replace(/\{\{(\w+)\}\}/g, (_, k: string) => { if (!(k in values)) throw new Error(`no value for {{${k}}}`); return values[k]; });
 
@@ -60,4 +56,4 @@ for (const x of ['@fontsource-variable/inter/files/inter-latin-wght-normal.woff2
 writeFileSync(join(dist, 'index.html'), fill(read('site/index.html'))); writeFileSync(join(dist, 'llms.txt'), fill(read('site/llms.txt')).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')); writeFileSync(join(dist, '404.html'), fill(read('site/404.html')));
 writeFileSync(join(dist, 'demo/index.html'), read('page/dist/index.html').replace('__PERF_LAB_DATA__', () => packed));
 if (/\/Users\/|\/var\/folders/.test(read('site/dist/index.html') + JSON.stringify(page))) throw new Error('a local path is in the site');
-console.log(`site/dist: GET /shop #${id}, ${values.total} ms, ${values.behind} ms behind other work, ${values.cpu} ms of CPU. ${rows.length} proof rows.`);
+console.log(`site/dist: GET /shop #${id}, ${values.total} ms with ${values.cpu} ms of CPU. ${rows.length} proof rows.`);
