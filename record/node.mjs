@@ -167,17 +167,16 @@ function hooks() {
   attempt('Database libraries', () => { const load = Module._load; Module._load = function (name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; }; });
 }
 
-// ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
-let session, marks = [];
+// ---- CPU samples, on a clock of their own ----
+let session, began0 = 0;
 const post = (m, p) => { let r, e; session.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(e.message); return r; };
-function perfLabMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
 /** With these settings Node loads certificates on threads of its own while the program starts. If the profiler's signals come at the same
  *  time, macOS can lose the wake-up of a lock in OpenSSL, and the program hangs for ever (19 of 400 starts on a busy Mac). So that load ends first. */
 function certificates() {
   if (!process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_EXTRA_CA_CERTS && !/--use-(system|openssl)-ca/.test(`${process.execArgv} ${process.env.NODE_OPTIONS}`)) return;
   const tls = process.getBuiltinModule('tls'); for (const k of ['bundled', 'system', 'extra']) try { tls.getCACertificates?.(k); } catch {}
 }
-function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
+function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); began0 = now(); post('Profiler.start'); }
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
@@ -411,15 +410,13 @@ function build(end, last) {
 
   const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
   attempt('CPU samples', () => {
-    perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
+    const stopped = now(), { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
     for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
-    const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perfLabMarker') seen.push(t); });
-    // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
-    const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
-    const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
+    // V8 has its own clock. It reads it for each end of the profile just after we asked, so the end that it read sooner gives the difference, to less than 0.1 ms.
+    const shift = -Math.min(p.startTime - us(began0), p.endTime - us(stopped)), memo = new Map();
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.startsWith(OURS)); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     // V8 shows our own collections as the program's. So a sample inside a slice's end goes, and one that began before it ends there.
-    let c = 0; t = p.startTime; p.samples.forEach((id, i) => {
+    let c = 0, t = p.startTime; p.samples.forEach((id, i) => {
       const d = p.timeDeltas[i]; t += d; let next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return;
       const from = t + shift; while (c < cuts.length && cuts[c].t1 <= from) c++; if (c < cuts.length && cuts[c].t0 < from + next) { next = Math.round(cuts[c].t0 - from); if (next <= 0) return; }
       const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(from + next), us: next, stack: s });
