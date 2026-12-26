@@ -7,7 +7,7 @@
  *  wait for a thread to end.
  *  What a wait is comes from the name of the system function. Where that name does not decide it (a `read` can be a file, a pipe or
  *  a socket), the detail carries the tag `inferred`. */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -37,13 +37,19 @@ export async function nativeEnv(out: string): Promise<Sampler | { failed: string
   let lib, keeper; try {
     lib = built('sampler.c', 'native-sampler-#.dylib', ['-dynamiclib', '-arch', 'arm64', '-arch', 'x86_64']); keeper = built('keeper.c', 'native-keeper-#', []);
   } catch (e) { return { failed: `the sampler did not build (${String((e as Error).message).split('\n')[0]}). It needs the command line tools: xcode-select --install` }; }
-  const name = `/perfly-${randomBytes(6).toString('hex')}`, file = join(out, name), fd = openSync(file, 'wx+', 0o600); unlinkSync(file);
-  // Its own session: Ctrl-C is for the program, and the keeper ends when its input does.
-  const k = spawn(keeper, [name], { stdio: ['pipe', 'pipe', 'pipe', fd], detached: true }); let said = '', wrong = '';
-  const over = new Promise<void>(ok => { k.once('close', () => ok()); k.once('error', e => { wrong += e.message; ok(); }); });
-  k.stdin!.on('error', () => {}); k.stderr!.on('data', d => wrong += d);
-  await Promise.race([over, new Promise<void>(ok => k.stdout!.on('data', d => { said += d; ok(); }))]);
-  if (!said) { closeSync(fd); return { failed: `there is no memory for the samples (${wrong.trim() || 'the keeper ended'})` }; }
+  const name = `/perfly-${randomBytes(6).toString('hex')}`; let fd = -1, k: ChildProcess, said = '', wrong = '', over: Promise<void>;
+  try {
+    const file = join(out, name); fd = openSync(file, 'wx+', 0o600); unlinkSync(file);
+    // Three pairs of streams and one more. We look first, because Node loses a descriptor when a spawn fails for want of them.
+    const room: number[] = []; try { while (room.length < 7) room.push(openSync('/dev/null', 'r')); } catch { throw new Error('too few files can be open at one time'); } finally { room.forEach(f => closeSync(f)); }
+    // Its own session: Ctrl-C is for the program, and the keeper ends when its input does.
+    k = spawn(keeper, [name], { stdio: ['pipe', 'pipe', 'pipe', fd], detached: true });
+    over = new Promise<void>(ok => { k.once('close', () => ok()); k.once('error', e => { wrong += e.message; ok(); }); });
+    // A process that did not start can have no streams, and its error comes later.
+    k.stdin?.on('error', () => {}); k.stderr?.on('data', d => wrong += d);
+    await Promise.race([over, new Promise<void>(ok => k.stdout?.on('data', d => { said += d; ok(); }))]);
+    if (!said) throw new Error(wrong.trim() || 'the keeper ended');
+  } catch (e) { if (fd >= 0) closeSync(fd); return { failed: `the samples cannot be kept (${(e as Error).message})` }; }
   const ended = over.then(() => {
     const failed = k.exitCode === 0 ? undefined : `samples are lost, because ${wrong.trim() || 'the process that keeps them was stopped'}`; if (failed) console.error(`perfly: ${failed}`);
     return { texts: said.split('\n').slice(1, -1).map(at => ({ fd, at: +at })), failed };
@@ -245,6 +251,7 @@ export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: 
     const first = all.length > 1 ? all[0].from : undefined; let file: ProcessFile | string;
     try {
       file = convert(all.at(-1)!.text, pid === p.pid ? { first, failed: p.bad, child: false, over: p.end } : { first, failed: false, child: true });
+      if (typeof file !== 'string' && pid === p.pid && p.failed) file.gaps.push(`Some processes are missing: ${p.failed}.`);
       if (typeof file !== 'string') writeFileSync(join(out, `proc-${pid}.json`), JSON.stringify(file));
     } catch (e) { file = `the samples could not be read (${(e as Error).message})`; }
     if (typeof file === 'string' && pid === p.pid) why = file;

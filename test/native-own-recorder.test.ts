@@ -21,3 +21,10 @@ test('no compiler: the program runs, and the recording says that the sampler did
   assert.match(p.stdout, /^hi\n/);
   assert.match(load(out).meta.gaps.join('\n'), /the sampler did not build.*xcode-select --install/);
 });
+
+test('too few descriptors for the keeper of the samples: the program runs, and the recording says why there is no native detail', { skip: !mac }, () => {
+  const out = join(dir, 'few'), p = spawnSync('/bin/sh', ['-c', 'ulimit -SHn 16; exec "$@"', 'sh', process.execPath, cli, 'why', '--native', '--out', out, '--', '/bin/sh', '-c', 'echo hi; exit 3'], { encoding: 'utf8', timeout: 30_000 });
+  assert.equal(p.status, 3, p.stderr);
+  assert.match(p.stdout, /^hi\n/);
+  assert.match(load(out).meta.gaps.join('\n'), /Native detail is missing/);
+});
