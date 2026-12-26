@@ -170,7 +170,7 @@ async function check(c: Case) {
       clean(W); recs.push(join(base, `rec${i}`)); const seen = await run(['node', CLI, 'why', '--no-heap', '--all', '--out', recs[i], '--', 'node', file], W, V);
       const plain = (l: [string, string][] | undefined) => l?.map(([a, b]) => c.id === 'E16' ? a.replace(/tmp-\w+/, '') : `${a}: ${b}`);
       assert.deepEqual([seen.code, plain(seen.said)], [alone.code, plain(alone.said)], 'the program does the same with the recorder');
-      assert.doesNotMatch(seen.out, /^ +(?!CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples for (const f of readdirSync(recs[i])) assert.ok(!readFileSync(join(recs[i], f), 'latin1').includes('secret-word'), `${f} has a secret`);
+      assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples for (const f of readdirSync(recs[i])) assert.ok(!readFileSync(join(recs[i], f), 'latin1').includes('secret-word'), `${f} has a secret`);
       if (i) continue;
       const most = truth(seen.said!), text = seen.out.slice(seen.out.indexOf('Asked again')), json = JSON.parse((await run(['node', CLI, 'explain', recs[i], '--json'], W)).out);
       // `each` is a question about many requests. Another perfly can say names with the full folder.
