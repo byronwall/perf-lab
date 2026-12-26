@@ -66,7 +66,7 @@ const CASES: Case[] = [
   { id: 'X13', what: 'an environment of null', code: `say('ls', cp.spawnSync('ls', [], { env: null }).status);` },
 
   { id: 'X17', what: 'one file read as text and as bytes, one folder listed in two ways, one command with two environments', again: { one: 3, d: 3, 'which tool': 3, 'printenv A': 3 }, not: /same 2 |each in one/,
-    says: [/reads one 3 times in one request\./, /lists d 3 times in one request\./, /runs which tool 3 times in one request\./, /need to run printenv A 3 times in one request\?/, /It was read with 2 different options/, /2 different commands have this text/], code: `
+    says: [/reads one 3 times in one request\./, /lists d 3 times in one request\./, /runs which tool 3 times in one request\./, /need to run printenv A 3 times in one request\?/, /It was read with 2 different options/, /It is counted in groups/], code: `
     fs.writeFileSync('one', 'one'); for (const d of 'dpq') { fs.mkdirSync(d); fs.writeFileSync(d + '/tool', d, { mode: 0o755 }); }
     for (const e of ['utf8', undefined]) for (let i = 0; i < 3; i++) say('one', JSON.stringify(fs.readFileSync('one', e)));
     for (const o of ['utf8', { withFileTypes: true }]) for (let i = 0; i < 3; i++) say('d', JSON.stringify(fs.readdirSync('d', o)));

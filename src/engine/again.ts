@@ -111,7 +111,7 @@ export function again(g: Graph): Asked {
     const each = x.tier === 'each', act = x.tier === 'act', { verb, name, line, changed } = x, calls = [...x.per.values()].flat();
     /** Each name once: one file that is read in two ways is one file. Some names stand for more than one thing that is counted alone. */
     const names = (ls: Ask[][]) => new Set(ls.map(l => l[0].what)), things = names(calls), single = things.size === 1, ways = new Set(calls.map(l => l[0].id)).size, more = ways > things.size;
-    const note = !more ? '' : verb === 'send' ? ' It went to more than one database, and each is counted alone.' : verb === 'run' ? ` ${single ? `${ways} different commands have this text` : 'Some different commands have the same text'}: their arguments, environment or input differ. Each is counted alone.`
+    const note = !more ? '' : verb === 'send' ? ' It went over more than one connection, and each is counted alone.' : verb === 'run' ? ` ${single ? 'It is' : 'Some are'} counted in groups: perfly cannot say that the arguments, environment and input are the same in all of them, for example in two processes.`
       : ` ${single ? `It was ${PAST[verb]} with ${ways}` : `Some ${NOUNS[verb]} were ${PAST[verb]} with`} different options. Each way is counted alone.`;
     /** The time in which one of the calls after the first was open. Calls at one time count once. */
     const cost = [...x.per].map(([root, ls]) => {
