@@ -94,15 +94,16 @@ test('statements of node:sqlite have their line, a loop of one is one span, and 
 test('a command ends with its own last step, not with one of the recorder, and its longest piece of code is not called useless', async () => {
   // After a file read, Node tells the recorder about garbage collection in a step that comes after the last one of the program. A program
   // with no wait ends before the step that the recorder asked for at the start. In a worker that prints, Node has steps of its own at the end,
-  // on another port than the one that the program gives it. What V8 compiles is ready behind the code, and nobody knows since when.
+  // on another port than the one that the program gives it. A gc observer of the program shares the step of the recorder's. What V8 compiles is ready behind the code, and nobody knows since when.
   const step = 'function step() { let l = []; for (let i = 0; i < 4e6; i++) { l.push({ i, s: "x" + i }); if (l.length > 5000) l = []; } }', read = "require('node:fs').readFile(__filename, () => { step(); });";
   for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read.replace('step();', 'step(); console.log(1);')}`,
     port: "const { Worker, MessageChannel, isMainThread, workerData } = require('node:worker_threads'); if (isMainThread) { const { port1, port2 } = new MessageChannel(); new Worker(__filename, { workerData: port2, transferList: [port2] }); port1.postMessage(1); } else workerData.once('message', () => { step(); });",
+    observer: "const wait = setTimeout(() => {}, 5000); new PerformanceObserver((l, me) => { me.disconnect(); clearTimeout(wait); step(); }).observe({ entryTypes: ['gc'] }); setImmediate(() => { new Array(3e6).fill({}); gc(); });",
     stopped: 'setInterval(() => {}, 50);',
     compile: 'WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => {}); setImmediate(() => { step(); });' })) {
     const out = mkdtempSync(join(tmpdir(), 'perfly-end-')), file = join(out, 'program.cjs');
     try {
-      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', ...(what === 'stopped' ? ['--seconds', '1'] : []), '--out', join(out, 'rec'), '--', 'node', file]);
+      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', ...(what === 'stopped' ? ['--seconds', '1'] : []), '--out', join(out, 'rec'), '--', 'node', '--expose-gc', file]);
       const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' || what === 'port' ? 2 : 1);
       if (what === 'stopped') assert.equal(a.rec.nodes[a.rec.roots[0].last].type, 'Timeout'); else if (what !== 'compile') { // the start of a worker can take longer than its code
         const long = a.rec.runs.filter(r => a.rec.roots.length < 2 || a.rec.roots.every(R => R.first !== r.node)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), all = long.t1 - long.t0;
