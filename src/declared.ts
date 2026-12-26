@@ -51,7 +51,9 @@ export function names(file: string) {
     for (let from: ts.Node | undefined = fn.parent; from;) {
       const s = checker.getSymbolsInScope(from, ts.SymbolFlags.Value).find(s => s.name === name), d = declared(s); if (!s || !d) return;
       if (onHeap(s) && hidden-- === 0) return s;
-      const scope = ts.findAncestor(d.parent, x => ts.isBlock(x) || ts.isFunctionLike(x) || ts.isSourceFile(x) || ts.isForStatement(x) || ts.isForOfStatement(x) || ts.isForInStatement(x) || ts.isCatchClause(x) || ts.isCaseBlock(x));
+      // A `var` belongs to its function, not to the block that it stands in.
+      const isVar = ts.isVariableDeclarationList(d.parent) && !(d.parent.flags & ts.NodeFlags.BlockScoped);
+      const scope = ts.findAncestor(d.parent, x => ts.isFunctionLike(x) || ts.isSourceFile(x) || !isVar && (ts.isBlock(x) || ts.isForStatement(x) || ts.isForOfStatement(x) || ts.isForInStatement(x) || ts.isCatchClause(x) || ts.isCaseBlock(x)));
       // The body of a function and its parameters are one scope to TypeScript, so its variables would be found again.
       from = scope && ts.isBlock(scope) && ts.isFunctionLike(scope.parent) ? scope.parent.parent : scope?.parent;
     }
