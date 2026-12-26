@@ -87,6 +87,7 @@ const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
 const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
+const CHILD = 'PERF_LAB_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERF_LAB_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
 function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
@@ -217,7 +218,7 @@ function finish(signal) {
   });
   delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
-  if (READER && isMainThread && !(process.env.PERF_LAB_ROOT && end < SHORT)) snapshot();
+  if (READER && isMainThread && !((CHILD || process.env.PERF_LAB_ROOT) && end < SHORT)) snapshot();
 }
 
 /** What is on the heap, after the recording is safe in its file, so that neither its time nor its memory is in it. A snapshot holds the text of

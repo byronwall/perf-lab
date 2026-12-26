@@ -37,10 +37,12 @@ export function empty(out: string) { mkdirSync(out, { recursive: true }); for (c
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
-export async function heapsRead(out: string) {
+export async function heapsRead(out: string, most = 60_000) {
   for (const f of readdirSync(out).filter(f => /^busy-\d+$/.test(f))) {
-    const file = join(out, f), heap = join(out, `heap-${f.slice(5)}.json`), end = Date.now() + 60_000;
-    while (!existsSync(heap) && alive(+readFileSync(file, 'utf8')) && Date.now() < end) await sleep(20);
+    const file = join(out, f), heap = join(out, `heap-${f.slice(5)}.json`), end = Date.now() + most, pid = () => +readFileSync(file, 'utf8');
+    while (!existsSync(heap) && alive(pid()) && Date.now() < end) await sleep(20);
+    // A reader that hangs is ours to stop. While the file still has the pid of the program, that one writes.
+    if (!existsSync(heap) && pid() > 0 && pid() !== +f.slice(5)) try { process.kill(pid(), 'SIGKILL'); } catch {}
     if (!existsSync(heap)) writeFileSync(heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
     rmSync(file);
   }
