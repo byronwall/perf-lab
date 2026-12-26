@@ -1,15 +1,19 @@
-import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HeapFile, Id, ProcessFile, Recording } from './recording.ts';
 
 export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
 
-/** The files that the recorders write, by process, worker or page. Another file in the folder is not ours, whatever its name is like. */
-export const RECORDED = /^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$/;
+/** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
+export function ours(folder: string, f: string): boolean {
+  if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^busy-\d+$/.test(f)) return false;
+  const fd = openSync(join(folder, f), 'r'), b = Buffer.alloc(16);
+  try { return (f.startsWith('busy') ? /^\d+$/ : /^\{"(pid|kept|failed)":/).test(b.toString('latin1', 0, readSync(fd, b, 0, 16, 0))); } catch { return false; } finally { closeSync(fd); }
+}
 
 /** Joins the files of every process of one recording. */
 export function load(folder: string): Recording {
-  const files = readdirSync(folder).filter(f => f.startsWith('proc-') && RECORDED.test(f)).sort();
+  const files = readdirSync(folder).filter(f => f.startsWith('proc-') && ours(folder, f)).sort();
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
   const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));

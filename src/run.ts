@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
-import { RECORDED, saveInfo, type RunInfo } from './load.ts';
+import { ours, saveInfo, type RunInfo } from './load.ts';
 import type { HeapFile } from './recording.ts';
 import { nativeDone, nativeEnv } from './native.ts';
 
@@ -34,7 +34,7 @@ export function pace(out: string, what: { title: string; command: string }): () 
 }
 
 /** Makes the folder, without the files of an older recording. */
-export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (RECORDED.test(f) || /^busy-\d+$/.test(f)) rmSync(join(out, f)); }
+export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (ours(out, f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
