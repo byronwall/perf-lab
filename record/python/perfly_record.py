@@ -2656,7 +2656,7 @@ def write():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     out = {
-        'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'argv': sys.orig_argv, 'by': 'Python ' + sys.version.split()[0], 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
