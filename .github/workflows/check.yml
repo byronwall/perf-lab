@@ -10,8 +10,8 @@ permissions:
 
 jobs:
   types-and-tests:
-    # The recorders use lsof and /dev/fd, and only macOS is tested.
-    runs-on: macos-latest
+    # The tool is tested on macOS. The runner is Linux because the free macOS one has 3 slow cores, and the tests read times.
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
