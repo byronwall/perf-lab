@@ -1,0 +1,30 @@
+# perfly
+
+> Records a Node, Python or browser program without a change to its code, says what each request, click or command waited for and who caused it, and predicts what a fix would save. macOS, Node 24. Everything stays on the machine.
+
+Source: https://github.com/byronwall/perfly
+
+## Set up
+
+No install: `npx perfly --help`. It needs macOS and Node 24.2 or later.
+
+## Use it from an agent
+
+1. Record: `npx perfly why --out DIR --port 3000 --drive 'node load.mjs' -- node server.js`
+2. Read the findings on stdout, or `npx perfly explain DIR --json`.
+3. Read one request, step by step: `npx perfly root DIR N`
+4. After a fix, record again and compare: `npx perfly compare BEFORE AFTER`
+
+Each number is measured, inferred or bound. A saving is a prediction from a replay of the recording. Time the change without the recorder before you quote a number.
+
+## Example finding
+
+{{finding}}
+
+## Proof
+
+{{judged}} of {{results}} results from {{edits}} real edits landed on the prediction, within 10% or 3 ms. {{refused}} was refused with a reason.
+
+## Commands
+
+{{help}}

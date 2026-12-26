@@ -6,7 +6,7 @@ import { names, type Declared } from './declared.ts';
 import { readHeap } from './heap.ts';
 import { kept, scriptsOf, type Found, type Group, type InCode } from './kept.ts';
 import type { HeapFile, Kept } from './recording.ts';
-import { sourceOf } from './types.ts';
+import { Late, sourceOf } from './types.ts';
 
 const RECORDER = `file://${encodeURI(resolve(import.meta.dirname, '../record'))}/`;
 
@@ -38,9 +38,9 @@ if (import.meta.main) {
   const write = (x: HeapFile) => { writeFileSync(`${file}.part`, JSON.stringify(x)); renameSync(`${file}.part`, file); };
   // The message of an error can quote the snapshot, which holds the program's text. So it says only where it failed.
   try {
-    const heap = readHeap(3), source = sourceOf(scriptsOf(heap, RECORDER)).catch(() => undefined), found = kept(heap, RECORDER, codeReader()), out: Omit<Kept, 'end'> = placed(+pid, found), s = await source;
-    // Without the types, the sums of the variables stay.
-    if (s) try { out.types = found.byType(s); } catch {}
+    const heap = readHeap(3), found = kept(heap, RECORDER, codeReader()), out: Omit<Kept, 'end'> = placed(+pid, found);
+    // Without the types, the sums of the variables stay, and the recording says why.
+    try { out.types = found.byType(sourceOf(scriptsOf(heap, RECORDER))); } catch (e) { out.untyped = e instanceof Late ? 'late' : 'failed'; }
     write({ kept: out });
   } catch (e) { write({ failed: `its reader failed (${(e as Error).name})` }); process.exitCode = 1; }
 }

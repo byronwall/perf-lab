@@ -1,0 +1,33 @@
+name: Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  types-and-tests:
+    # The tool is tested on macOS. The runner is Linux because the free macOS one has 3 slow cores, and the tests read times.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check
+      # One file at a time: the tests read times from real recordings, and this runner has 3 cores.
+      - run: node --test --test-concurrency=1 'test/*.test.ts'
+      - name: Check the package contents
+        run: npm pack --dry-run

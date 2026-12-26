@@ -82,7 +82,7 @@ export function analyze(rec: Recording) {
       for (const k of x.in) touched.add(k);
       const c = mid(culprit(x)), who = x.in.length ? rec.roots[x.in[x.in.length - 1]].name : '', by = x.cause;
       const what = x.wire ? 'time between the two processes' : by === 'run' ? 'its own code' : by === 'self' ? 'its own code, one piece in the queue behind another' : by === 'queued' ? `time in the queue of the loop, behind ${c}`
-        : by === 'gc' ? 'garbage collection' : by === 'recorder' ? 'perf-lab itself, not the program' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
+        : by === 'gc' ? 'garbage collection' : by === 'recorder' ? 'perfly itself, not the program' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
         : by === 'shared' || by === 'request' || by === 'process' ? `a wait for work of ${c}` : `a wait for ${CAUSE_TEXT[by]}${c ? ` (${c})` : ''}`;
       const text = who ? `inside ${who}, which it calls: ${what}` : what, e = parts.get(text);
       const at = x.in.length ? x.in[x.in.length - 1] : i;

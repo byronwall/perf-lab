@@ -1,6 +1,6 @@
-"""The Python recorder of perf-lab: a stock Python 3.11 to 3.15 program, standard library only.
+"""The Python recorder of perfly: a stock Python 3.11 to 3.15 program, standard library only.
 
-It writes one `ProcessFile` (see src/recording.ts) to $PERF_LAB_OUT/proc-<pid>.json. How it maps Python to that format:
+It writes one `ProcessFile` (see src/recording.ts) to $PERFLY_OUT/proc-<pid>.json. How it maps Python to that format:
 
 - One run of an asyncio Handle is one run. A task that wakes is a `reaction`: init is the moment it began to wait, trigger is the
   future it waited for, and that future's settler is the run that finished it.
@@ -24,16 +24,19 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_vars
+
 clock = time.perf_counter_ns
 _sleep = time.sleep
 OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
 START = (clock() + OFF) // 1000
-OUT = os.environ.get('PERF_LAB_OUT', '')
-SAMPLE_S = float(os.environ.get('PERF_LAB_SAMPLE_MS') or 5) / 1000
-MAX_NODES = int(os.environ.get('PERF_LAB_MAX_NODES') or 2_000_000)
+OUT = os.environ.get('PERFLY_OUT', '')
+VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
+SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
+MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
 OFF_CPU = '(off CPU)'
-HEADER = 'x-perf-lab-root'
+HEADER = 'x-perfly-root'
 CMD = -2  # the root of the whole command, until something needs its index
 HERE = os.path.abspath(__file__)
 STD = os.path.dirname(os.path.abspath(os.__file__)) + os.sep
@@ -44,8 +47,8 @@ KINDS = ('entry', 'reaction', 'timer', 'io', 'tick')
 KIND, TYPE, INIT, CREATOR, TRIGGER, ROOTCOL, STACK, SETTLED, SETTLER, DELAY, IOCOL, DONE, HOLD = range(1, 14)
 WIDTH = 14
 
-ROOT = contextvars.ContextVar('perf_lab_root', default=CMD)
-LABEL = contextvars.ContextVar('perf_lab_label', default=-1)  # what the current library call does: an io id
+ROOT = contextvars.ContextVar('perfly_root', default=CMD)
+LABEL = contextvars.ContextVar('perfly_label', default=-1)  # what the current library call does: an io id
 
 node_ids = itertools.count()
 hold_ids = itertools.count()
@@ -56,6 +59,7 @@ runs = array('q')    # node, thread, t0, t1, turn
 holds = array('q')   # id, resource, root, request, grant, release, stack
 pauses = []
 readings = array('q')  # t, rss
+ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
 spans = []
 roots = []
@@ -80,7 +84,7 @@ gaps = dict.fromkeys([
 ])
 parents = {}
 messages = {'sent': [], 'got': []}  # [size:checksum, time, node, and for a sent one its pipe] of each message between processes; load.ts pairs them
-cmd = {'index': None, 'parent': os.environ.get('PERF_LAB_ROOT', ''), 'first': -1, 'name': None}
+cmd = {'index': None, 'parent': os.environ.get('PERFLY_ROOT', ''), 'first': -1, 'name': None}
 lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
 dumped = False
 tls = _thread._local()
@@ -151,14 +155,14 @@ notes = {}  # id(object) -> what the recorder knows of an object that takes no n
 
 def note_of(obj):
     try:
-        return obj._perf_lab
+        return obj._perfly
     except AttributeError:
         return notes.get(id(obj))
 
 
 def set_note(obj, value):
     try:
-        obj._perf_lab = value
+        obj._perfly = value
     except AttributeError:
         i = id(obj)
         value.keep = weakref(obj, lambda _: notes.pop(i, None))
@@ -785,7 +789,7 @@ def hook_threading():
     def woke(self):
         ts = state()
         t = now()
-        self._perf_lab = (t, touch(ts, t), here())
+        self._perfly = (t, touch(ts, t), here())
 
     def notify(orig):
         def notify(self, n=1):
@@ -849,7 +853,7 @@ def hook_threading():
     @safe
     def started(self, ts, f):
         t = now()
-        self._perf_lab = [t, touch(ts, t), here(), stack(f), -1, -1]
+        self._perfly = [t, touch(ts, t), here(), stack(f), -1, -1]
 
     @safe
     def first_node(self, ts, info):
@@ -1234,7 +1238,7 @@ def hook_locks(locks, queues):
         def __init__(self, *a, **k):
             orig(self, *a, **k)
             f = sys._getframe(1)
-            self._perf_lab = [None, {}, (f.f_code, f.f_lasti)]
+            self._perfly = [None, {}, (f.f_code, f.f_lasti)]
         return __init__
 
     @safe
@@ -1333,7 +1337,7 @@ def hook_streams(streams):
     def connected(reader):
         ts = state()
         i = open_root('job', 'connection', now(), ts.node)
-        reader._perf_lab = i
+        reader._perfly = i
         kernel_wait(i, ts)
         fix(ts.node, ROOTCOL, i)
         ts.root = i
@@ -1404,7 +1408,7 @@ def hook_streams(streams):
 
 
 def asgi(app):
-    async def perf_lab_asgi(scope, receive, send):
+    async def perfly_asgi(scope, receive, send):
         if scope.get('type') != 'http':
             return await app(scope, receive, send)
         ready = False
@@ -1429,7 +1433,7 @@ def asgi(app):
         except Exception as e:
             gap(f'ASGI: {e!r}')
 
-        async def perf_lab_send(message):
+        async def perfly_send(message):
             await send(message)
             try:
                 if message['type'] == 'http.response.start':
@@ -1443,7 +1447,7 @@ def asgi(app):
         if not ready:
             return await app(scope, receive, send)
         try:
-            return await app(scope, receive, perf_lab_send)
+            return await app(scope, receive, perfly_send)
         except BaseException:
             r.failed = True
             raise
@@ -1451,7 +1455,7 @@ def asgi(app):
             name_asgi(r)
             close_root(i)
             ROOT.set(outer)
-    return perf_lab_asgi
+    return perfly_asgi
 
 
 def task_info():
@@ -1478,13 +1482,13 @@ def name_asgi(r):
 
 
 def wsgi(app):
-    def perf_lab_wsgi(environ, start_response):
+    def perfly_wsgi(environ, start_response):
         ts = state()
         outer = ts.root
         if outer != CMD and roots[outer] and roots[outer].t1 < 0:
             return note(app, roots[outer], environ, start_response)
         i = split_root(ts, 'http', f"{environ.get('REQUEST_METHOD', 'GET')} {route(environ.get('PATH_INFO') or '/')}", 'WSGI request',
-                       environ.get('HTTP_X_PERF_LAB_ROOT'))
+                       environ.get('HTTP_X_PERFLY_ROOT'))
         if i is None:
             return app(environ, start_response)
         token = ROOT.set(i)
@@ -1513,7 +1517,7 @@ def wsgi(app):
             return start_response(status, *a, **k)
         r.attrs.setdefault('path', (environ.get('PATH_INFO') or '/')[:200])
         return app(environ, start)
-    return perf_lab_wsgi
+    return perfly_wsgi
 
 
 class Body:
@@ -1566,7 +1570,7 @@ def hook_wsgi_class(attr):
 
 
 def hook_gunicorn(m):
-    patch(m.__name__, m.BaseApplication, 'wsgi', lambda orig: lambda self: note_of(self) or self.__dict__.setdefault('_perf_lab', wsgi(orig(self))))
+    patch(m.__name__, m.BaseApplication, 'wsgi', lambda orig: lambda self: note_of(self) or self.__dict__.setdefault('_perfly', wsgi(orig(self))))
 
 
 def hook_http_server(m):
@@ -1578,13 +1582,13 @@ def hook_http_server(m):
         end(self)
         ts = state()
         i = split_root(ts, 'http', f'{self.command} {route(self.path)}', 'HTTP request', self.headers.get(HEADER), t)
-        self._perf_lab = i
+        self._perfly = i
         roots[i].attrs['path'] = self.path.split('?', 1)[0][:200]
         ROOT.set(i)
 
     @safe
     def end(self):
-        i = self.__dict__.pop('_perf_lab', None)
+        i = self.__dict__.pop('_perfly', None)
         if i is not None:
             ROOT.set(CMD)
             end_root(state(), i)
@@ -1644,7 +1648,7 @@ def executor(self, f, kind):
     if res is None:
         prefix = getattr(self, '_thread_name_prefix', '')
         name = 'asyncio default executor' if prefix == 'asyncio' else prefix if prefix and not prefix.startswith('ThreadPoolExecutor-') else None
-        self._perf_lab = res = Res(kind, type(self).__name__, self._max_workers, name, f)
+        self._perfly = res = Res(kind, type(self).__name__, self._max_workers, name, f)
     return res
 
 
@@ -1808,11 +1812,11 @@ def hook_mp_process(m):
 
     @safe
     def tell(self):
-        self._perf_lab_parent = ref(here())
+        self._perfly_parent = ref(here())
 
     @safe
     def listen(self):
-        cmd['parent'] = self.__dict__.get('_perf_lab_parent') or cmd['parent']
+        cmd['parent'] = self.__dict__.get('_perfly_parent') or cmd['parent']
         target = self.__dict__.get('_target')
         cmd['name'] = 'process ' + label_of(target).removeprefix('__mp_main__.') if target else 'process ' + self.name.rstrip('0123456789').rstrip('-')
 
@@ -1847,9 +1851,9 @@ def hook_mp_connection(m):
             out = orig(self, buf)
             try:
                 ts, t = state(), now()
-                if not hasattr(self, '_perf_lab_pipe'):
-                    self._perf_lab_pipe = next(pipes)
-                messages['sent'].append((f'{len(buf)}:{crc32(buf)}', t, touch(ts, t), self._perf_lab_pipe))
+                if not hasattr(self, '_perfly_pipe'):
+                    self._perfly_pipe = next(pipes)
+                messages['sent'].append((f'{len(buf)}:{crc32(buf)}', t, touch(ts, t), self._perfly_pipe))
             except Exception as e:
                 gap(f'Connection.send: {e!r}')
             return out
@@ -1887,7 +1891,7 @@ def hook_subprocess(m):
             try:
                 env = a[10] if len(a) > 10 else k.get('env')
                 env = dict(os.environ if env is None else env)
-                env['PERF_LAB_ROOT'] = ref(here())
+                env['PERFLY_ROOT'] = ref(here())
                 if len(a) > 10:
                     a[10] = env
                 else:
@@ -1899,7 +1903,7 @@ def hook_subprocess(m):
                 if not sampling[0]:
                     start_sampler()
                 line, parts = command(a[0] if a else k['args'])
-                children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERF_LAB_OUT')))
+                children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERFLY_OUT')))
             except Exception as e:
                 gap(f'{h}: {e!r}')
         return __init__
@@ -1991,7 +1995,7 @@ def hook_http_client(m):
     @safe
     def asks(self, method, url):
         path = url_of(url).partition('/')[2] if '://' in url else url.split('?', 1)[0].lstrip('/')
-        self._perf_lab = [f'{method} {self.host}/{path}', False]
+        self._perfly = [f'{method} {self.host}/{path}', False]
 
     @safe
     def pass_root(self):
@@ -2343,13 +2347,20 @@ def sampler(wake, gone):
             cpu = None
             gap(f'This Python cannot read the CPU time of a thread ({e!r}): samples count time, not CPU.')
         try:
-            rss = resident()
+            rss = ram[0] = resident()
         except Exception as e:
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
+        lengths = VARS
         while not wake.acquire(True, SAMPLE_S):
             if rss:
                 readings.extend((now(), rss()))
+            if lengths:
+                try:
+                    perfly_vars.look(now())
+                except Exception as e:
+                    lengths = False
+                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
             frames = sys._current_frames()
             for ident, f in frames.items():
                 ts = live.get(ident)
@@ -2435,6 +2446,7 @@ def after_fork():
     START = now()
     for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
+    perfly_vars.forget()
     for d in (open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -2553,14 +2565,19 @@ def dump():
     dumped = True
     try:
         stop_sampler()
-        write()
+        end = write()
     except Exception as e:
-        sys.stderr.write(f'perf-lab: no recording of process {os.getpid()}: {e!r}\n')
+        sys.stderr.write(f'perfly: no recording of process {os.getpid()}: {e!r}\n')
+        return
+    if VARS:
+        perfly_vars.write(OUT, end)  # after the recording is safe: a second signal can end the process in the walk
 
 
 def write():
     import json
     end = now()
+    if VARS and ram[0]:
+        readings.extend((end, ram[0]()))  # the RAM at the moment of which the variables are read
     me = state()
     last = me.node if me.node >= 0 else me.last
     for ts in list(states):
@@ -2680,3 +2697,4 @@ def write():
     with open(path + '.tmp', 'w') as f:
         json.dump(out, f, separators=(',', ':'))
     os.replace(path + '.tmp', path)
+    return end

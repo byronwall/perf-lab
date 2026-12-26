@@ -10,6 +10,7 @@ import { Canvas, Dot, hideTip, RootCard, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './queue.ts';
 import { bigName, bigs, bigsIn, Chevron, closeLane, heapLines, laneName, laneOpen, madeBy, mem, openLaneNow, peakAll, MemoryAt, Tag, toMark, tracked, WHY_BIG } from './memory.tsx';
 import { showKept, snapshot } from './kept.tsx';
+import { knownHow } from './walk.tsx';
 import { chartTop, heightOf, openLane, ROW, ROWS, type Maker } from './lane.ts';
 import { size } from '../../src/memory.ts';
 import { chosen, evs, inView, litEvs, passes, stepMode, type Ev } from './evs.ts';
@@ -204,7 +205,7 @@ export function Timeline(p: { h: number }) {
     <Show when={M()}><button class="lanebtn" classList={{ open: laneOpen() }} aria-expanded={laneOpen()} style={{ top: `${laneOpen() ? my() - 1 : my() - 2}px`, height: `${laneOpen() ? 34 : M() + 4}px` }} onClick={() => laneOpen() ? closeLane() : openLaneNow()}><b><Chevron open={laneOpen()} />{laneName()}</b><span class="num">to {size(peakAll().v)}</span></button></Show>
     <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left: each takes the lowest of itself and the next two, and the line is straight from one to the next. There is no line between two that are more than a quarter of the recording apart.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on.'} />
       <Show when={bigs().length}><span class="tri">▲</span>Large allocation, and its function<Tag k="likely" why={WHY_BIG} /></Show>
-      <Show when={snapshot()}><button class="snap" onClick={showKept}>{data.rec.kept.length > 1 && (snapshot()!.ended || snapshot()!.earlier) ? 'Snapshots' : 'Snapshot at the end'}<Tag k="exact" /></button></Show></div></Show></div>;
+      <Show when={snapshot()}><button class="snap" onClick={showKept}>{data.rec.kept.length > 1 && (snapshot()!.ended || snapshot()!.earlier) ? 'Snapshots' : 'Snapshot at the end'}<Tag k={knownHow()} /></button></Show></div></Show></div>;
 }
 
 /** The whole recording, small. While an event is open it says where that is, and a click goes back to the timeline as it was. While the

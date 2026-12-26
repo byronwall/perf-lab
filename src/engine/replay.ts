@@ -495,7 +495,7 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
   const pauses = rec.pauses.flatMap(p => {
     let lo = g.trAt[p.thread], hi = g.trAt[p.thread + 1];
     while (lo < hi) { const k = (lo + hi) >> 1; if (runs[k].t1 <= p.t0) lo = k + 1; else hi = k; }
-    // The time that perf-lab held the thread lies between two runs. Where a run waited for it, it stays behind the run before it.
+    // The time that perfly held the thread lies between two runs. Where a run waited for it, it stays behind the run before it.
     if (p.ours) { const r = lo - 1; return r >= g.trAt[p.thread] && P.tail[r] >= p.t1 - p.t0 && !Number.isNaN(s.end[r]) ? [{ ...p, t0: R(s.end[r] + p.t0 - runs[r].t1), t1: R(s.end[r] + p.t1 - runs[r].t1) }] : []; }
     return lo < g.trAt[p.thread + 1] && runs[lo].t0 <= p.t0 && !Number.isNaN(s.start[lo]) ? [{ ...p, t0: at(lo, p.t0, 0), t1: at(lo, Math.min(p.t1, runs[lo].t1), 0) }] : [];
   });

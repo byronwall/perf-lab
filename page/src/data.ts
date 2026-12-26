@@ -2,6 +2,7 @@
 import { createMemo, createRoot, createSignal } from 'solid-js';
 import { analyze, fnName as nameOf, site, CAUSES, ms, type Analysis, type Cause, type Change, type Cohort, type Finding, type Ledger, type Seg } from '../../src/engine/index.ts';
 import type { Frame, Id } from '../../src/recording.ts';
+import { RECORDER } from '../../src/memory.ts';
 import type { PageData } from './shape.ts';
 import type { Answer, Ask } from './worker.ts';
 import { GROUP_OF, GROUPS, type Group } from './look.ts';
@@ -70,7 +71,6 @@ const short = (t: string) => { if (!calls.size || !t.includes(' ')) return t; co
 export const callName = (io?: { detail: string }) => io ? calls.get(io.detail) ?? io.detail : '';
 
 /* ---------- places in the code ---------- */
-const RECORDER = /\/perf-lab\/record\//;
 export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) && !f.file.startsWith('async node:');
 /** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };

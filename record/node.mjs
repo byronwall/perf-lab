@@ -16,10 +16,10 @@ import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
 
-const OUT = process.env.PERF_LAB_OUT;
-const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
-const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
-const MOST = +(process.env.PERF_LAB_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
+const OUT = process.env.PERFLY_OUT;
+const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
+const LIGHT = process.env.PERFLY_MODE === 'light'; // no stack for each await
+const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -89,7 +89,7 @@ const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
 const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
-const CHILD = 'PERF_LAB_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERF_LAB_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
+const CHILD = 'PERFLY_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERFLY_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
 function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; openRoots++; put(ROOT, r, 0, 0, now()); return r; }
@@ -122,7 +122,7 @@ function hooks() {
   const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/').replace(/[^/]+(\.(?:js|mjs|ts|tsx|jsx|css|map|svg|png|jpe?g|webp|gif|ico|woff2?|ttf))$/, '*$1') }; // files of one folder are one kind
   subscribe('http.server.request.start', ({ request: q, response: s }) => {
     if (writing || full) return;
-    const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
+    const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perfly-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
     // Nobody waits for the end of an event stream. It is usable when it opens.
     const head = s.writeHead; s.writeHead = function (...a) { const out = head.apply(this, a); if (/^content-type: *text\/event-stream/im.test(s._header)) { roots[r].attrs.stream = 'open'; closeRoot(r, false); } return out; };
@@ -130,9 +130,9 @@ function hooks() {
     s.once('close', () => { if (!s.writableFinished && !roots[r].done) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
   });
   const calls = new WeakMap(), begin = (q, name) => calls.set(q, openSpan(name, { io: 'net' })), end = q => { const s = calls.get(q); if (s != null) { calls.delete(q); closeSpan(s); } };
-  subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perf-lab-root', r); });
+  subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perfly-root', r); });
   for (const c of ['undici:request:trailers', 'undici:request:error']) subscribe(c, ({ request: q }) => end(q));
-  subscribe('http.client.request.created', ({ request: q }) => { const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perf-lab-root', r); }); // at `start` the headers are sent
+  subscribe('http.client.request.created', ({ request: q }) => { const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perfly-root', r); }); // at `start` the headers are sent
   subscribe('http.client.request.start', ({ request: q }) => begin(q, `${q.method} ${q.host}${url(q.path)}`));
   subscribe('http.client.response.finish', ({ request: q }) => end(q));
 
@@ -143,7 +143,7 @@ function hooks() {
     P.spawn = function (o) {
       if (writing) return spawn.call(this, o);
       const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), { io: 'child' }), r = ref();
-      if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERF_LAB_ROOT=${r}`);
+      if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERFLY_ROOT=${r}`);
       this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once(errorMonitor, () => closeSpan(s));
       return spawn.call(this, o);
     };
@@ -176,7 +176,7 @@ function certificates() {
   if (!process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_EXTRA_CA_CERTS && !/--use-(system|openssl)-ca/.test(`${process.execArgv} ${process.env.NODE_OPTIONS}`)) return;
   const tls = process.getBuiltinModule('tls'); for (const k of ['bundled', 'system', 'extra']) try { tls.getCACertificates?.(k); } catch {}
 }
-function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); began0 = now(); post('Profiler.start'); }
+function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERFLY_INTERVAL ?? 1000) }); began0 = now(); post('Profiler.start'); }
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
@@ -259,15 +259,15 @@ function finish(signal) {
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
-  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); slices.length = 0; // an attached program goes on
+  delete globalThis[Symbol.for('perfly')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); slices.length = 0; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
-  if (READER && isMainThread && !((CHILD || process.env.PERF_LAB_ROOT) && end < SHORT)) snapshot();
+  if (READER && isMainThread && !((CHILD || process.env.PERFLY_ROOT) && end < SHORT)) snapshot();
 }
 
 /** What is on the heap, after the recording is safe in its file, so that neither its time nor its memory is in it. A snapshot holds the text of
  *  the program. So its file has no name while it is written: it is gone when the last process that has it open ends, also when that is
- *  killed. Another process turns it into sums, so the program waits only until it is written. `busy-*` tells perf-lab whom to wait for. */
-const READER = process.env.PERF_LAB_HEAP, SHORT = 1000; // the Node that runs perf-lab. A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
+ *  killed. Another process turns it into sums, so the program waits only until it is written. `busy-*` tells perfly whom to wait for. */
+const READER = process.env.PERFLY_HEAP, SHORT = 1000; // the Node that runs perfly. A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
 function snapshot() {
   const busy = join(OUT, `busy-${ME}`), file = join(OUT, `heap-${ME}`); let fd;
   const failed = why => writeFileSync(`${file}.json`, JSON.stringify({ failed: why }));
@@ -275,7 +275,7 @@ function snapshot() {
     writeFileSync(busy, `${process.pid}`);
     if (used() > 1e9) return failed('it is over 1 GB'); // without what making the recording left behind
     fd = openSync(file, 'wx+', 0o600); unlinkSync(file); writeHeapSnapshot(`/dev/fd/${fd}`);
-    const reader = spawn(READER, [join(import.meta.dirname, '../src/read-heap.ts'), OUT, ME, `${process.pid}`], { detached: true, stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+    const reader = spawn(READER, ['--import', new URL('../bin.js', import.meta.url).href, join(import.meta.dirname, '../src/read-heap.ts'), OUT, ME, `${process.pid}`], { detached: true, stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
     reader.on('error', () => {}); reader.unref(); if (!reader.pid) return failed('its reader did not start');
     writeFileSync(busy, `${reader.pid}`);
   } catch (e) { try { failed(`it was not written (${e.code ?? e.name})`); } catch {} } finally { if (fd !== undefined) closeSync(fd); }
@@ -295,7 +295,7 @@ function kindOf(type) {
  *  callback that began the burst. So a stretch of one root with no gap has one cause, and one run says as much about waits as a
  *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between, and the split between the request's own code and
  *  the queue behind that same code; the samples still name the functions. */
-const SMALL = +(process.env.PERF_LAB_SMALL ?? 150_000);
+const SMALL = +(process.env.PERFLY_SMALL ?? 150_000);
 function compact(nodes, runs, roots, spans) {
   const into = new Int32Array(nodes.length).fill(-1), times = new Uint32Array(nodes.length), keep = new Uint8Array(nodes.length);
   for (const r of runs) times[r.node]++;
@@ -444,7 +444,7 @@ function build(end, last) {
     const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.startsWith(OURS)); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize, t0: us(s.t0), t1: us(s.t1) }); for (const k of n.children) walk(k, l); };
     let s; for (s of slices) walk(JSON.parse(s.head), []);
   });
-  return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
+  return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 
@@ -463,6 +463,6 @@ if (OUT) {
   if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { stopped = true; if (process.listenerCount(s) > 1) return; finish(s); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
   }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
-  globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
+  globalThis[Symbol.for('perfly')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
     note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++, stop: () => finish() };
 }

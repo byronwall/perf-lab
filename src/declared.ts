@@ -2,13 +2,15 @@
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import type { View } from './kept.ts';
+import { hostOf } from './sources.ts';
 
 export type Declared = { /** As the file declares it: it can be exported with another name. */ name: string; line: number; adds: number[] };
 const ADDS = new Set(['set', 'add', 'push', 'unshift', 'splice', 'append', 'enqueue']);
 
 /** One file, with what each name in it means. No other file is read. */
 export function names(file: string) {
-  const program = ts.createProgram([file], { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] });
+  const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] };
+  const program = ts.createProgram([file], options, hostOf(options));
   const source = program.getSourceFile(file); if (!source) return () => undefined;
   const checker = program.getTypeChecker(), lineOf = (n: ts.Node) => source.getLineAndCharacterOfPosition(n.getStart()).line + 1;
   const functionOf = (n: ts.Node | undefined) => ts.findAncestor(n, x => ts.isFunctionLike(x) || ts.isSourceFile(x) || ts.isClassStaticBlockDeclaration(x))!;

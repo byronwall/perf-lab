@@ -1,5 +1,5 @@
 // Runs the stock Python patient under the recorder and compares what was recorded with patients/truth-python.json.
-// PERF_LAB_PYTHON picks the interpreter: a path, or a version that `uv` knows. The default is python3.
+// PERFLY_PYTHON picks the interpreter: a path, or a version that `uv` knows. The default is python3.
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -13,7 +13,7 @@ import { analyze } from '../src/engine/index.ts';
 
 const repo = join(import.meta.dirname, '..');
 const truth = JSON.parse(readFileSync(join(repo, 'patients/truth-python.json'), 'utf8'));
-const want = process.env.PERF_LAB_PYTHON ?? 'python3';
+const want = process.env.PERFLY_PYTHON ?? 'python3';
 const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
 const files: ProcessFile[] = [];
 let p: ProcessFile, exit: { code: number | null; signal: string | null }, stderr = '', stdout = '';
@@ -62,8 +62,8 @@ const sum = (parts: Part[], why: Part['why'], what?: string | RegExp) =>
 const near = (ms: number, expected: number, what: string, late = 40) => assert.ok(ms > expected - 2.5 && ms < expected + late, `${what}: ${ms.toFixed(1)} ms, expected about ${expected}`);
 
 before(async () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-'));
-  const server = spawn(python, [join(repo, 'patients/server.py')], { env: { ...process.env, PORT: '0', PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+  const out = mkdtempSync(join(tmpdir(), 'perfly-py-'));
+  const server = spawn(python, [join(repo, 'patients/server.py')], { env: { ...process.env, PORT: '0', PERFLY_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
   server.stderr.on('data', d => stderr += d);
   const port = await new Promise<number>((ok, no) => {
     server.stdout.on('data', d => { stdout += d; const m = /listening (\d+)/.exec(stdout); if (m) ok(+m[1]); });
@@ -71,7 +71,7 @@ before(async () => {
   });
   const ask = (path: string, headers = {}) => new Promise<void>((ok, no) => get({ port, host: '127.0.0.1', path, agent: false, headers }, r => { r.resume(); r.on('end', ok); }).on('error', no));
   execFileSync(process.execPath, [join(repo, 'patients/drive.mjs'), String(port)]);
-  await ask('/syncsleep', { 'x-perf-lab-root': '4242:7' });
+  await ask('/syncsleep', { 'x-perfly-root': '4242:7' });
   for (const [path, n] of [['threadlock', 3], ['procpool', 2], ['semaphore', 4]] as const) await Promise.all(Array.from({ length: n }, () => ask('/' + path)));
   const ended = new Promise<typeof exit>(ok => server.on('exit', (code, signal) => ok({ code, signal })));
   server.kill('SIGTERM');
@@ -196,8 +196,8 @@ pid = os.fork()
 if pid == 0: time.sleep(.01); os._exit(0)
 os.waitpid(pid, 0); print('ready', pid, flush=True); time.sleep(30)`;
   for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-    const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-'));
-    const child = spawn(python, ['-c', code], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+    const out = mkdtempSync(join(tmpdir(), 'perfly-py-'));
+    const child = spawn(python, ['-c', code], { stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, PERFLY_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
     const forked = await new Promise<string>(ok => child.stdout.once('data', d => ok(String(d).split(' ')[1].trim())));
     const died = new Promise(ok => child.on('exit', (_, s) => ok(s)));
     child.kill(signal);
@@ -210,7 +210,7 @@ os.waitpid(pid, 0); print('ready', pid, flush=True); time.sleep(30)`;
 });
 
 test('a wait for a message ends at the process that sent it, unless two sent the same bytes', () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-')), code = join(out, 'pool.py');
+  const out = mkdtempSync(join(tmpdir(), 'perfly-py-')), code = join(out, 'pool.py');
   writeFileSync(code, `import multiprocessing as mp, time
 def work(pipe, say):
     time.sleep(pipe.recv()); pipe.send(say)
@@ -226,7 +226,7 @@ if __name__ == '__main__':
         for q in ps: q.join()
     ask(['only one']); ask(['same', 'same'])
 `);
-  execFileSync(python, [code], { env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
+  execFileSync(python, [code], { env: { ...process.env, PERFLY_OUT: out, PYTHONPATH: join(repo, 'record/python') } });
   const rec = load(out), main = rec.roots.findIndex(r => r.parent < 0);
   const waits = rec.nodes.filter(n => n.root === main && n.type === 'multiprocessing.Connection.recv');
   const linked = waits.filter(n => n.kind === 'reaction').map(n => rec.nodes[n.trigger]);
@@ -238,9 +238,9 @@ if __name__ == '__main__':
 });
 
 test('the SDK names jobs, locks and facts, and does nothing without a recorder', () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-py-')), app = join(repo, 'patients/sdk.py'), path = join(repo, 'sdk/python');
+  const out = mkdtempSync(join(tmpdir(), 'perfly-py-')), app = join(repo, 'patients/sdk.py'), path = join(repo, 'sdk/python');
   assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path } }), 'ok False\n');
-  assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PERF_LAB_OUT: out, PYTHONPATH: `${join(repo, 'record/python')}:${path}` } }), 'ok True\n');
+  assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PERFLY_OUT: out, PYTHONPATH: `${join(repo, 'record/python')}:${path}` } }), 'ok True\n');
   const a = analyze(load(out)), of = (name: string) => a.rec.roots.flatMap((r, i) => r.name === name ? [a.ledger(i)] : []);
   const waits = (name: string, on: string) => of(name).map(L => L.segs.filter(s => a.culprit(s) === on).reduce((x, s) => x + s.t1 - s.t0, 0) / 1000).sort((x, y) => x - y);
   assert.ok(waits('nightly', 'price cache')[0] > 30, 'the lock is held for 50 ms, 10 ms of which had passed');

@@ -1,0 +1,21 @@
+{
+  "slow-service": "A called service answers sooner",
+  "timeout-race": "A service answers before its timeout",
+  "parts-whole": "The first part of an answer comes sooner",
+  "pool-size": "The pool gets 4 places, not 2",
+  "loop-blocked": "The blocking code gets 10× faster",
+  "moved-to-worker: victim": "Blocking code moves to a worker: who waited",
+  "moved-to-worker: hog": "Blocking code moves to a worker: the code",
+  "serial-to-parallel": "Three steps start together",
+  "fanout-branch": "One of three branches gets faster",
+  "repeating-timer": "A job checks twice as often",
+  "shared-socket": "Six requests on one socket get faster answers",
+  "streams": "The parts of a stream come sooner",
+  "py-threadpool": "A Python thread pool gets 4 threads, not 2",
+  "parts-early": "The first part comes sooner, and work starts on it",
+  "lock": "The holder of a lock lets go sooner",
+  "faster-function": "One function gets 3× faster",
+  "child-process": "A child process does its work faster",
+  "fetch-keepalive": "Six fetch calls get faster answers",
+  "py-asyncio": "Work inside a Python semaphore gets faster"
+}

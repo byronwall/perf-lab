@@ -220,7 +220,7 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
   return [lo, hi];
 }
 
-/** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL, 4: held by perf-lab. `id` is the run, or -1. */
+/** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL, 4: held by perfly. `id` is the run, or -1. */
 export function pieces(g: Graph, th: Id, a: Us, b: Us): { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3 | 4; id: Id }[] {
   const { runs, pauses } = g.rec, out: { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3 | 4; id: Id }[] = [];
   if (b <= a) return out;

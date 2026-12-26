@@ -96,7 +96,7 @@ export type Run = {
 export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capacity: number };
 export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
 export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number;
-  /** perf-lab caused it: the full collection at the end of a slice of the allocation sampler, with all the time that it held the thread. No run is in it.
+  /** perfly caused it: the full collection at the end of a slice of the allocation sampler, with all the time that it held the thread. No run is in it.
    *  It is never the program's work, but what it left on the heap is a real reading. */ ours?: true };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
@@ -109,13 +109,18 @@ export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: nu
 export type Alloc = { stack: Id; bytes: number; t0: Us; t1: Us };
 
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
- *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
+ *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests.
+ *  Python has no snapshot: see `walk`. */
 export type Kept = {
   pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
-  rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perf-lab keeps. */ recorder: number };
+  rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
   types?: ByType;
+  /** Python: the sizes are what `sys.getsizeof` says of all that the module variables reach, and not the whole heap. The rests are
+   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit. */
+  walk?: { took: Us; cut: boolean };
+  /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
 };
 /** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
 export type Inside = { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number };
@@ -129,7 +134,7 @@ export type ByType = {
 export type TypeRow = {
   /** A TypeScript type that has the fields of these objects, a class, objects with the same field names, or all other objects. */ what: 'type' | 'class' | 'fields' | 'other';
   /** Of the type or class. Empty when the name of a class is not in the code. */ name: string; file: string; line: number;
-  /** More than one type has these fields. */ like?: boolean;
+  /** Another type can have these fields too. */ like?: boolean;
   /** Field names that are in the code, and how many more there are. */ fields?: string[]; more?: number;
   /** How many objects. */ n: number; /** Their own bytes, and the texts, numbers, lists and tables that they hold. */ bytes: number; inside: Inside[];
 };
@@ -137,12 +142,13 @@ export type TypeRow = {
 export type Variable = {
   name: string; file: string; /** 0: not found in the file. */ line: number; /** How many there are. */ times: number;
   /** What counts for it: all that it reaches, except what a variable that reaches more has. */ bytes: number;
-  /** What goes when only these let go, which is less when others keep the same data. */ frees: number;
+  /** What goes when only these let go, which is less when others keep the same data. -1: not known. */ frees: number;
   /** Of the largest of them: such as Map or the name of a class, its bytes, and its entries when they can be counted. */ largest: { what: string; bytes: number; entries?: number; /** How the entries are known: Node does not show small whole numbers. */ sure?: 'exact' | 'least' | 'most' };
   inside: Inside[];
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
+  /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
 };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
@@ -153,7 +159,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
 
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
- *  which a child reads from the environment variable PERF_LAB_ROOT or the request header `x-perf-lab-root`. */
+ *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

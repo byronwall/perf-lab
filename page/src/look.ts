@@ -28,7 +28,7 @@ export { theme };
 export function flipTheme() {
   const t = theme() === 'dark' ? 'light' : 'dark';
   document.documentElement.dataset.theme = t; setTheme(t);
-  try { localStorage.setItem('perf-lab-theme', t); } catch {}
+  try { localStorage.setItem('perfly-theme', t); } catch {}
 }
 export const P = () => theme() === 'dark' ? DARK : LIGHT;
 

@@ -42,7 +42,7 @@ await root('warm', async () => { await sleep(1); for (let k = 0; k < 4; k++) { p
 for (let k = 0; k < 25; k++) { await root('read', async () => { await sleep(1); page(k % 4); note(k % 4); log(k); }); await sleep(20); }
 `;
 async function run(text: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'perf-lab-likely-')), file = join(dir, 'program.mjs'), out = join(dir, 'out'); writeFileSync(file, text);
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-likely-')), file = join(dir, 'program.mjs'), out = join(dir, 'out'); writeFileSync(file, text);
   try {
     assert.equal(await record([process.execPath, file], { out }), 0); const rec = load(out), k = rec.kept[0];
     const of = k.variables.map(v => filledBy(rec, k.pid, v, placesOf(v.file, v)));
@@ -58,7 +58,7 @@ test('likely: two events that always run together, and one that adds', async () 
   const left = leftBehind(k, of), kept = k.variables.reduce((s, v) => s + v.bytes, 0) + k.smaller.bytes; assert.equal(left.rows.reduce((s, x) => s + x.bytes, 0) + left.unknown, kept); assert.equal(left.total, kept);
   assert.deepEqual(left.rows.map(x => x.name), ['save']); assert.equal(left.rows[0].bytes, k.variables.find(v => v.name === 'saved')!.bytes);
 
-  // The collections that perf-lab ran. They are no work of the program, no run is in one, and what they left says that it grows.
+  // The collections that perfly ran. They are no work of the program, no run is in one, and what they left says that it grows.
   const m = memory(rec), ours = rec.pauses.filter(p => p.ours), end = rec.meta.end; assert.ok(ours.length >= 2);
   assert.equal(m.collections(0, end).filter(p => p.ours).length, 0); assert.equal(ours.filter(p => rec.runs.some(r => r.t0 < p.t1 && r.t1 > p.t0)).length, 0);
   assert.ok(ours.every(p => p.after > 0 && p.before >= p.after)); assert.equal(keeps(rec, m)!.trend, 'grows');
@@ -80,7 +80,7 @@ test('likely: an event that only reads is not named', async () => {
 });
 
 test('likely: the places that add', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'perf-lab-places-')), file = join(dir, 'a.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-places-')), file = join(dir, 'a.ts');
   try {
     writeFileSync(file, ['const a = new Map<string, { l: number[] }>(), b: number[] = [], c = new Set();', 'const add = (k: string) => a.set(k, { l: [] });', 'function more(k: string) {', '  const s = a.get(k)!;', '  s.l.push(1);', '}', 'function given() { return b; }',
       'const p = () => c.add(1), q = () => c.has(1); [1].map(() => c.add(2)).map(() => 3);', 'function one(k: string) { if (a.has(k)) return; a.delete(k); }'].join('\n'));
