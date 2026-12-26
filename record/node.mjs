@@ -11,6 +11,7 @@ import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
+import { setTimeout as later, clearTimeout } from 'node:timers';
 import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
@@ -22,7 +23,7 @@ const MOST = +(process.env.PERF_LAB_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_A
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
-const gaps = [];
+const gaps = [], OURS = new URL('.', import.meta.url).pathname, SDK = new URL('../sdk/', import.meta.url).pathname; // wherever this folder lies
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
@@ -63,7 +64,7 @@ function promise(id) { let p = pages[id >>> 20]; if (!p) { p = pages[id >>> 20] 
 const isPromise = id => { const p = pages[id >>> 20]; return p !== undefined && (p[id >>> 3 & 0x1ffff] >> (id & 7) & 1) === 1; };
 let made = null; const settled = new Set(), ends = new Map(); // the promises made during a timed call, those that settled before it returned, and the span that ends when one settles
 function init(id, type, trigger, resource) {
-  if (writing) return;
+  if (writing) return; if (arming) { ourTimer = id; return; }
   const n = typeId(type);
   if (n === PROMISE) { promise(id); if (made) made.set(resource, id); }
   put(INIT, id, n, trigger, now());
@@ -71,10 +72,11 @@ function init(id, type, trigger, resource) {
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
   if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
+let deep = 0; // how many callbacks run inside each other
 const hook = createHook({
   init,
-  before(id) { if (writing) return; memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (writing) return; const t = now(); put(AFTER, id, 0, 0, t); memory(t); },
+  before(id) { if (writing) return; deep++; if (id === ourTimer) { inOurs = id; return; } memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep) slice(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
 });
@@ -82,7 +84,7 @@ const hook = createHook({
 // ---- roots, spans, holds: used by the hooks below and by the SDK ----
 const keys = { map: new Map(), n: 0, get(k) { return this.map.get(k); }, set(k) { this.map.set(k, this.n++); }, delete(k) { this.map.delete(k); } };
 let handoffs = 0;
-const roots = [], spans = [], holds = [], resources = [];
+let openRoots = 0; const roots = [], spans = [], holds = [], resources = [];
 const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
@@ -90,8 +92,8 @@ const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (r
 const CHILD = 'PERF_LAB_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERF_LAB_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
-function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
-function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
+function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; openRoots++; put(ROOT, r, 0, 0, now()); return r; }
+function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; openRoots--; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
 function openSpan(name, attrs = {}) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
@@ -180,7 +182,46 @@ function profile() { certificates(); session = new Session(); session.connect();
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
 function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); }
-function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true }); }
+function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) return; sample(); sliceAt = now(); arm(FIRST); }
+
+/** Who makes objects, in slices, so that each allocation has a time range. V8 ends a slice with one full collection. It is ours, not the
+ *  program's: the recording says when we held the thread, and its readers never blame the program for that time. What the collection left is a
+ *  real reading of the heap.
+ *  Cost: a slice begins only when its likely cost and that of all before it are at most SHARE of the time so far. The first has nothing to go
+ *  by, so it counts 5 ms and 0.6 ms for each MB on the heap: the most that a large heap took on a busy M3 Pro. Later ones go by the last two.
+ *  The gap also grows with the time so far, so that an hour has a few hundred slices.
+ *  When it is due, it waits half a second for an idle loop with no open event, then for an idle loop. A program that is never idle gets its
+ *  slice after two seconds, between two callbacks. */
+const FIRST = 1000, GAP = 500, SHARE = 0.02, slices = [], rates = [];
+const sample = () => post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+let sliceAt = 0, spent = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, idleAt = 0;
+/** The earliest time for the next slice. */
+function due(t) {
+  const mb = process.memoryUsage().heapUsed / 1e6, cost = rates.length ? 1 + mb * 1.25 * Math.max(...rates) : 5 + mb * 0.6, past = t - START;
+  // While the program did nothing at all, there is little to tell.
+  return Math.max(START + FIRST, sliceAt + Math.max(GAP, past / (count === seen ? 10 : 40)), START + (spent + cost) / SHARE);
+}
+/** Our timer: the hooks leave it out, and it does not keep the program alive. */
+let timer, arming = false, ourTimer = -1, inOurs = -1;
+function arm(ms) { arming = true; try { timer = later(look, ms).unref(); } finally { arming = false; } }
+function look() {
+  if (writing || full) return;
+  const t = now(), idle = performance.nodeTiming.idleTime, near = t - lookAt, quiet = near < 200 && near - (idle - idleAt) < 2; lookAt = t; idleAt = idle;
+  const at = due(t); if (t < at) { dueAt = -1; late = at + 2500; return arm(Math.min(at - t, 5000)); }
+  if (dueAt < 0) dueAt = t;
+  const waited = t - dueAt; if (quiet && (!openRoots || waited > 500) || waited > 2000) { slice(t); if (late === Infinity) return; }
+  arm(15);
+}
+function slice(t) {
+  const at = due(t); late = at + 2500; if (t < at) return;
+  try {
+    const m = process.memoryUsage(), a = now(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, a);
+    const head = pack(post('HeapProfiler.stopSampling').profile.head); sample();
+    const heap = process.memoryUsage().heapUsed, end = now(); // with what the answer of the profiler left on it
+    slices.push({ t0: sliceAt, t1: a, end, heap, before: m.heapUsed, head }); buffers += head.byteLength;
+    spent += end - a; rates.unshift((end - a) / (m.heapUsed / 1e6)); rates.length = Math.min(2, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
+  } catch (e) { late = Infinity; gaps.push(`What makes objects is recorded only until ${Math.round(t - START)} ms: ${e.message}`); }
+}
 
 /** Our own objects are in the heap of the program: the spans with their names, and the stacks, which keep their functions and the objects of
  *  those alive until their text is made. Both move to buffers, which are not in the heap, and a collection after each step tells how much
@@ -205,18 +246,18 @@ function measure() {
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 
-let allocated = { head: { callFrame: { functionName: '(root)' }, selfSize: 0, children: [] } }, stopped = false; // by a signal: a server, or a command that somebody gave up on
+let stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; stopped ||= typeof signal === 'string';
-  const end = full || now(), last = executionAsyncId();
+  const end = full || now(), last = executionAsyncId(); clearTimeout(timer);
   attempt('The recording', () => {
     hook.disable();
-    if (!LIGHT) attempt('What makes objects', () => { allocated = post('HeapProfiler.stopSampling').profile; }); // before our own work makes objects
+    if (!LIGHT) attempt('What makes objects', () => { slices.push({ t0: sliceAt, t1: end, head: pack(post('HeapProfiler.stopSampling').profile.head) }); }); // before our own work makes objects
     attempt('The part of the recorder in the heap', measure);
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
-  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
+  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); slices.length = 0; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
   if (READER && isMainThread && !((CHILD || process.env.PERF_LAB_ROOT) && end < SHORT)) snapshot();
 }
@@ -284,7 +325,7 @@ function build(end, last) {
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
-    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perf-lab\/sdk\//.test(file) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
+    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : file.includes('node_modules') || file.startsWith(SDK) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
     return f;
   };
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
@@ -365,6 +406,7 @@ function build(end, last) {
 
   if (nodes.length > SMALL) compact(nodes, runs, R, S);
 
+  const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
   attempt('CPU samples', () => {
     perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
     for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
@@ -372,17 +414,35 @@ function build(end, last) {
     // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
-    t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.startsWith(OURS)); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
+    // V8 shows our own collections as the program's. So a sample inside a slice's end goes, and one that began before it ends there.
+    let c = 0; t = p.startTime; p.samples.forEach((id, i) => {
+      const d = p.timeDeltas[i]; t += d; let next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return;
+      const from = t + shift; while (c < cuts.length && cuts[c].t1 <= from) c++; if (c < cuts.length && cuts[c].t0 < from + next) { next = Math.round(cuts[c].t0 - from); if (next <= 0) return; }
+      const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(from + next), us: next, stack: s });
+    });
   });
-  const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
+  let gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
   // V8 counts bytes at each collection but gives no time, and Node gives the time but no bytes. Both have every collection, in order.
   const ours = i => i < 0 ? 0 : Math.round(ownAt[i]); let near = -1;
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
+  // The end of a slice is one pause, from the first thing that we did to the last. What the profiler's answer left on the heap is not the
+  // program's either: it goes with the next collection.
+  let r = 0, k = 0; const left = gcs; gcs = [];
+  for (const c of cuts) {
+    while (k < left.length && left[k].t1 <= c.t0) gcs.push(left[k++]);
+    const inside = []; while (k < left.length && left[k].t0 < c.t1) inside.push(left[k++]);
+    while (r + 1 < readings.length && readings[r + 1].t <= c.t0) r++;
+    const major = inside.findLast(g => g.detail === 'major' && g.after !== undefined), after = major?.after ?? Math.max(0, c.heap - ours(r)), junk = Math.max(0, c.heap - ours(r) - after), next = left[k];
+    gcs.push({ thread: T, kind: 'gc', t0: c.t0, t1: c.t1, detail: 'major', before: Math.max(0, c.before - ours(r)), after, ours: true });
+    for (let i = r + 1; i < readings.length && !(next && readings[i].t > next.t0); i++) readings[i].heap -= junk;
+    if (next?.before !== undefined) next.before = Math.max(0, next.before - junk);
+  }
+  gcs.push(...left.slice(k));
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that `w` passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perf-lab/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
-    walk(allocated.head, []);
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.startsWith(OURS)); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize, t0: us(s.t0), t1: us(s.t1) }); for (const k of n.children) walk(k, l); };
+    let s; for (s of slices) walk(JSON.parse(s.head), []);
   });
   return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
