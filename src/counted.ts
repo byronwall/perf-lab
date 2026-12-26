@@ -10,8 +10,8 @@ type Why = 'both' | 'between' | 'unread' | 'other' | 'later' | 'before';
 export type Count = { name: string; /** One of them, or -1. */ root: Id; added: number; removed: number; /** In how many events of this name, of all. */ in: number; all: number };
 export type Counted = {
   /** That it has at the end. */ entries: number; of: Count[]; /** Entries of which no event is known. */ lost: { why: Why; added: number; removed: number }[];
-  /** Each entry of now was seen to come in, and none went out. So the counts are of what is in it, and not only of how its length changed. */ exact: boolean;
-  /** The only event that added to it, when nothing went out and what the entries hold is still the same. Then it has the bytes of the variable. */ one?: Count;
+  /** Each entry of now was seen to come in, and no run made it shorter. So the counts are of what is in it, and not only of how its length changed. */ exact: boolean;
+  /** The only event that added to it, when no run made it shorter and what the entries hold is still the same. Then it has the bytes of the variable. */ one?: Count;
 };
 
 const memo = new WeakMap<Recording, (n: Id) => 'other' | 'later' | undefined>();
