@@ -6,6 +6,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
+import type { ByType } from '../src/recording.ts';
 import { heapsRead, recorderEnv } from '../src/run.ts';
 
 const PROGRAM = `const text = (n, c) => Buffer.alloc(n, c).toString();
@@ -26,8 +27,8 @@ console.log('done'); process.exitCode = 3;
 `;
 
 /** Runs it with the recorder. A reader that fails must change nothing for the program. */
-async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }) {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab kept-')), file = join(out, 'program.mjs'); for (const name in more) writeFileSync(join(out, name), more[name]);
+async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }, main = 'program.mjs') {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab kept-')), file = join(out, main); for (const name in more) writeFileSync(join(out, name), more[name]);
   try {
     let code = 0, said = ''; try { execFileSync(process.execPath, [file], { env: { ...recorderEnv(out), PERF_LAB_HEAP: reader }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { ({ status: code, stdout: said } = e as { status: number; stdout: string }); }
     await heapsRead(out); const files = readdirSync(out).sort().map(f => f.replace(/\d+/, 'N')), heap = readdirSync(out).find(f => f.startsWith('heap-'));
@@ -87,30 +88,43 @@ test('heap: a variable has its own name and place, or none, and no key of data i
   assert.deepEqual([at(20_016), at(30_016)], [['cache changed.mjs:0 ×1'], ['cache changed.mjs:0 ×1']]);
 });
 
-const TYPED = {
-  'package.json': '{ "type": "module" }',
-  'types.ts': `export interface Line { at: number; text: string; author: string }
+const TYPES = `export interface Line { at: number; text: string; author: string }
 export type Card = { title: string; body: string };
-export type Note = { title: string; body: string; pinned?: boolean };
+export type Note = { title: string; body: string; pinned?: string };
 export interface Visit { who: string; page: string; count: number }
-export interface Agent { who: string; page: string; agent: string }`,
-  'program.mjs': `const text = (n, c) => Buffer.alloc(n, c).toString(), many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+export interface Agent { who: string; page: string; agent: string }
+export type Outline = { headings: string[] };
+export type Folder = { path: string };
+export type File = { path: string; size: number };`;
+/** What only the first program has in its types. */
+const MADE = `const text = (n, c) => Buffer.alloc(n, c).toString(), many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
 const lines = many(1000, i => ({ at: i + 0.5, text: 'line ' + i, author: 'a' + i }));
 const cards = many(100, i => ({ title: 'card ' + i, body: text(5_000, 'b' + i + ' ') }));
 const visits = many(50, i => ({ who: 'w' + i, page: 'p' + i, count: 3 }));
+const longer = many(40, i => ({ who: 'w' + i, page: 'p' + i, agent: 'g' + i, alpha: 'x' + i }));
+const outlines = many(30, i => ({ headings: ['h' + i] })), paths = many(25, i => ({ path: 'p' + i }));
 const odd = many(20, i => ({ alpha: 'x' + i, beta: 'y' + i }));
 const byKey = Object.fromEntries(many(30, i => ['secret' + i, text(1_000, 'k' + i)]));
-globalThis.see = () => [lines, cards, visits, odd, byKey];`,
-};
+globalThis.see = () => [lines, cards, visits, longer, outlines, paths, odd, byKey];`;
+const TYPED = { 'package.json': '{ "type": "module" }', 'tsconfig.json': '{ "compilerOptions": { "paths": { "~/*": ["./*"] } } }', 'types.ts': TYPES, 'program.ts': `import type * as types from '~/types';\n${MADE.replace('const text', 'const none: types.Line[] = [], text')}` };
+const rowsOf = (t: ByType) => t.rows.map(r => `${r.what} ${r.name || r.fields?.join(' ') || ''} ×${r.n}${r.like ? ' or like it' : ''}`);
 
 test('heap: the same bytes by type, a type only where the fields fit, and no key of data', async () => {
-  const { rec, written } = await run(process.execPath, TYPED), [k] = rec.kept, t = k.types!;
+  // The program runs as TypeScript, and finds its types by a `paths` entry, so they are read although Node does not load them.
+  const hooks = `import { registerHooks } from 'node:module'; registerHooks({ resolve: (s, c, next) => next(s.startsWith('~/') ? new URL(s.slice(2) + '.ts', import.meta.url).href : s, c) }); await import('./program.ts');`;
+  const { rec, written } = await run(process.execPath, { ...TYPED, 'program.mjs': hooks }), [k] = rec.kept, t = k.types!;
   assert.doesNotMatch(written, /secret/);
   assert.equal(t.rows.reduce((s, r) => s + r.bytes, 0) + t.smaller.bytes + t.loose.bytes, k.variables.reduce((s, v) => s + v.bytes, 0) + k.smaller.bytes);
-  const rows = t.rows.map(r => `${r.what} ${r.name || r.fields?.join(' ') || ''} ×${r.n}${r.like ? ' or like it' : ''}`);
-  // One type fits; two fit; `count` is a small whole number, which a snapshot leaves out; no type has these fields; the keys are data.
-  for (const want of ['type Line ×1000', 'type Card ×100 or like it', 'type Visit ×50', 'fields alpha beta ×20', 'other  ×1']) assert.ok(rows.includes(want), `${want} in ${rows}`);
+  const rows = rowsOf(t);
+  // One type fits; two fit, as `pinned` is optional; `count` is a small whole number, which a snapshot leaves out; an object with one field more
+  // than a type has no type; one visible field names a type only when no other fits; the keys are data.
+  for (const want of ['type Line ×1000', 'type Card ×100 or like it', 'type Visit ×50', 'fields who page agent alpha ×40', 'type Outline ×30 or like it', 'fields path ×25', 'fields alpha beta ×20', 'other  ×1']) assert.ok(rows.includes(want), `${want} in ${rows}`);
   assert.ok(t.rows.find(r => r.name === 'Card')!.bytes >= 100 * 5_000, 'the text counts with the object that holds it');
+});
+
+test('heap: a script that loads no TypeScript gets no type name from a file next to it', async () => {
+  const { rec } = await run(process.execPath, { 'package.json': TYPED['package.json'], 'types.ts': TYPES, 'program.mjs': MADE }), t = rec.kept[0].types!;
+  assert.equal(t.typed, false); assert.deepEqual(rowsOf(t).filter(r => r.startsWith('type ')), []);
 });
 
 test('heap: a reader that fails leaves no snapshot, and the recording is whole', async () => {

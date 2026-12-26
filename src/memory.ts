@@ -143,6 +143,7 @@ export type Keeps = { /** How many processes. */ n: number; /** When the first o
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
   /** The bytes of the variables and the smaller ones again, by type. Only when each process has them, and there is a type or a class to name. */ types?: ByType;
+  /** Why a process has none, when its sources were not read. */ untyped?: 'late' | 'failed';
   /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
 /** What is equal by `key` becomes one, with the sum of the counts and the bytes. */
 function together<T extends { n: number; bytes: number }>(list: T[], key: (x: T) => string, join: (had: T, x: T) => void = () => {}): T[] {
@@ -171,7 +172,7 @@ export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
     return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
-      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes), types: typesOf(of) };
+      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes), types: typesOf(of), untyped: of.find(k => k.untyped)?.untyped };
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;
   // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.

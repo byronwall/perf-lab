@@ -113,6 +113,7 @@ export type Kept = {
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perf-lab keeps. */ recorder: number };
   types?: ByType;
+  /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
 };
 /** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
 export type Inside = { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number };
