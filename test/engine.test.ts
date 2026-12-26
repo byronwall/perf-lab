@@ -134,6 +134,15 @@ test('generated worlds: the ledger is the true path, and it obeys the invariants
       // The unchanged replay gives back the recording.
       assert.equal(a.replay([]).of(i).now, R.t1 - R.t0, tag); assert.equal(a.gate(i).off, 0, tag);
     });
+    // The same world, and the recorder worked in the middle third of every second run. Its time comes out of the root's own code and out of nothing else.
+    const rec = { ...r.rec, recorder: r.rec.runs.flatMap((x, k) => { const us = Math.floor((x.t1 - x.t0) / 3); return k % 2 && us ? [{ thread: x.thread, t: x.t1 - us, us }] : []; }) }, b = analyze(rec);
+    r.rec.roots.forEach((R, i) => {
+      const was = a.ledger(i), L = b.ledger(i), tag = `seed ${seed} root ${i} with the recorder`, { run = 0, self = 0, recorder = 0, ...rest } = L.totals, { run: run0 = 0, self: self0 = 0, ...rest0 } = was.totals;
+      let took = 0; for (const s of was.segs) if (['run', 'self'].includes(s.cause) && !s.via) for (const x of rec.recorder) if (x.thread === s.thread) took += Math.max(0, Math.min(x.t, s.t1) - Math.max(x.t - x.us, s.t0));
+      assert.deepEqual([recorder, run + self + recorder, rest], [took, run0 + self0, rest0], tag);
+      L.segs.forEach((s, k) => assert.ok(s.t1 > s.t0 && s.t0 === (k ? L.segs[k - 1].t1 : R.t0), tag)); assert.equal(L.segs[L.segs.length - 1].t1, R.t1, tag);
+      assert.ok(L.cpuOnPath <= L.cpu && L.cpu <= was.cpu, tag); assert.equal(b.replay([]).of(i).now, R.t1 - R.t0, tag);
+    });
     void g;
   }
   assert.ok(roots > 700 && foreign > 60, `${roots} roots, ${foreign} with a wait for another root`);
