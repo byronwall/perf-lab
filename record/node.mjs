@@ -99,16 +99,19 @@ function resource(name, kind, capacity) { return resources.push({ name, kind, ca
 function ask(res) { if (writing || full) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
 function grant(h) { put(GRANT, h, 0, 0, now()); }
 function release(h) { if (h != null && h >= 0) put(RELEASE, h, 0, 0, now()); }
+/** A file was opened for writing, or that failed. The handle of a promise is not known: nothing is attached to it. */
+function opened(s, fd) { if (s < 0) return; if (fd === undefined) delete spans[s].attrs.write; else writers.set(fd, { s, t: now() }); }
 let within = false; // a call of `fs` that is made by another one, such as the open of writeFile
 /** Wraps a call that returns a promise or takes a callback last, and times it as a named part. With no label, the call is not recorded. */
+const writers = new Map(); // by number, each file that is open for writing: its span, and since when
 function timed(owner, method, label) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
   const w = { [method](...a) {
     if (writing || within || (method === 'readFileSync' && /^file:|node_modules/.test(String(a[0])))) return f.apply(this, a);
     const l = label(a, this); if (!l) return f.apply(this, a);
     const s = openSpan(...l), cb = a.at(-1), end = () => closeSpan(s), fs = l[1].io === 'fs';
-    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; within = fs; try { return f.apply(this, a); } finally { within = false; } }
-    const outer = made, mine = made = new WeakMap(); let r; within = fs; try { r = f.apply(this, a); } catch (e) { end(); throw e; } finally { made = outer; within = false; }
+    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); if (l[1].write) opened(s, r[0] ? undefined : r[1]); return cb.apply(this, r); }; within = fs; try { return f.apply(this, a); } finally { within = false; } }
+    const outer = made, mine = made = new WeakMap(); let r; within = fs; try { r = f.apply(this, a); if (l[1].write && typeof r === 'number') opened(s, r); } catch (e) { end(); if (l[1].write) opened(s); throw e; } finally { made = outer; within = false; }
     // Nothing is attached to the program's promise: a handler would hide a failure that it does not catch, or change the order.
     const id = r instanceof Promise ? mine.get(r) : undefined;
     // Settled already, such as a call that was cancelled before it began. A promise that follows another settles again later, so it stays in `ends`.
@@ -123,9 +126,10 @@ function timed(owner, method, label) {
 const cwd = () => { try { return process.cwd(); } catch { return ''; } }, HOME = cwd(), ids = new Map(), objects = new WeakMap(); let others = 0;
 const idOf = k => { const m = k && typeof k === 'object' ? objects : ids; let n = m.get(k); if (n === undefined) m.set(k, n = ++others); return n; };
 const place = (dir = cwd()) => dir === HOME ? {} : { cwd: String(dir) };
-function childAttrs(dir, env) { // env: the texts NAME=value
-  const all = Object.keys(process.env).length, own = env?.filter(p => { const i = p.indexOf('=', 1); return process.env[p.slice(0, i)] !== p.slice(i + 1); });
-  return { io: 'child', ...place(dir ? resolve(String(dir?.href ? fileURLToPath(dir) : dir)) : undefined), ...(own && (own.length || env.length !== all) ? { env: idOf(`${env.length}\n${own.sort().join('\n')}`) } : {}) };
+const pairs = env => Object.entries(env).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`), FIRST = new Set(pairs(process.env));
+function childAttrs(dir, env = pairs(process.env)) { // env: the texts NAME=value. The program can change its own, so each is compared with the first one
+  const own = env.filter(p => !FIRST.has(p));
+  return { io: 'child', ...place(dir ? resolve(String(dir?.href ? fileURLToPath(dir) : dir)) : undefined), ...(own.length || env.length !== FIRST.size ? { env: idOf(`${env.length}\n${own.sort().join('\n')}`) } : {}) };
 }
 
 /** A statement of a database that answers at once. A loop can send one 60,000 times. So the same one sent again, with nothing else in the log
@@ -166,11 +170,15 @@ function hooks() {
   const get = process.getBuiltinModule, fs = get('fs');
   const short = p => { if (typeof p === 'number' || p?.fd !== undefined) return 'an open file'; if (p?.href) try { p = fileURLToPath(p); } catch {} return String(p?.path ?? p).replace(cwd() + '/', ''); };
   // Every call that changes a file, so that a read after it is known to be a new one. What goes through an open file is not seen, only that it was opened for that.
-  const CHANGES = /^(writeFile|appendFile|copyFile|cp|rename|rm|rmdir|unlink|mkdir|mkdtemp|link|symlink|truncate|open|l?utimes|l?chmod|l?chown)(Sync)?$/, opened = f => typeof f === 'number' ? (f & 0xe03) !== 0 : typeof f === 'string' && !/^rs?$/.test(f); // 0xe03: write, create, empty
+  const CHANGES = /^(writeFile|appendFile|copyFile|cp|rename|rm|rmdir|unlink|mkdir|mkdtemp|link|symlink|truncate|open|l?utimes|l?chmod|l?chown)(Sync)?$/, writes = f => typeof f === 'number' ? (f & 0xe03) !== 0 : typeof f === 'string' && !/^rs?$/.test(f); // 0xe03: write, create, empty
   attempt('File names', () => { for (const [o, asks] of [[fs.promises, /^(readFile|readdir|stat|access)$/], [fs, /^(readFile|readdir)(Sync)?$/]]) for (const m of Object.keys(o)) if (asks.test(m) || CHANGES.test(m)) timed(o, m, a => {
-    const write = /^open/.test(m) && opened(a[1]); if (o === fs && /^open/.test(m) && !write) return;
+    const write = /^open/.test(m) && writes(a[1]); if (o === fs && /^open/.test(m) && !write) return;
     return [`${m} ${short(a[0])}`, { io: 'fs', ...place(), ...(write ? { write: 1 } : {}), ...(a[1]?.recursive && /^readdir/.test(m) ? { deep: 1 } : {}) }];
   }); });
+  attempt('Closed files', () => { for (const m of ['close', 'closeSync']) {
+    const f = fs[m], w = { [m](...a) { const o = writers.get(a[0]); if (o && !writing) { writers.delete(a[0]); spans[o.s].attrs.open = Math.round((now() - o.t) * 1000); } return f.apply(this, a); } }[m];
+    Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); fs[m] = w;
+  } });
   attempt('Child processes', () => {
     const C = get('child_process'), P = C.ChildProcess.prototype, spawn = P.spawn;
     P.spawn = function (o) {
@@ -184,7 +192,7 @@ function hooks() {
       const f = C[m], w = { [m](...a) {
         if (writing) return f.apply(this, a);
         const args = Array.isArray(a[1]) ? a[1] : [], o = a.slice(1).find(x => x && typeof x === 'object' && !Array.isArray(x)) ?? {}, shell = m === 'execSync' || o.shell;
-        const s = openSpan([...(shell ? [typeof shell === 'string' ? shell : '/bin/sh', '-c'] : []), a[0], ...args].join(' ').slice(0, 300), { ...childAttrs(o.cwd, o.env && Object.entries(o.env).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`)), ...(o.input != null ? { input: 1 } : {}) });
+        const s = openSpan([...(shell ? [typeof shell === 'string' ? shell : '/bin/sh', '-c'] : []), a[0], ...args].join(' ').slice(0, 300), { ...childAttrs(o.cwd, o.env && pairs(o.env)), ...(o.input != null ? { input: 1 } : {}) });
         let exit = 0; try { const out = f.apply(this, a); if (m === 'spawnSync') exit = out.status ?? 'signal'; return out; } catch (e) { exit = e?.status ?? 'signal'; throw e; } finally { closeSpan(s, { exit }); }
       } }[m];
       Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); C[m] = w;
@@ -360,7 +368,7 @@ function build(end, last) {
   const top = () => stackNow.at(-1);
   // Node goes on with loading modules from native code, with no context. Until the event loop starts, that is still the start of the program.
   const loopAt = performance.nodeTiming.loopStart, starting = t => !ATTACH && (loopAt < 0 || t < loopAt);
-  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top().node, root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
+  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top()?.node ?? (starting(t) ? ran : -1), root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
   for (const [ci, c] of log.entries()) for (let i = 0; i < (ci === log.length - 1 ? at : CHUNK); i += W) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
@@ -396,7 +404,7 @@ function build(end, last) {
         R[a] = { kind: r.kind, name: r.name, t0: us(t), t1: -1, first: n, last: -1, failed: r.failed, attrs: r.attrs, parent: -1 }; break;
       }
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
-      case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
+      case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k >= 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); if (!o) break; o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
       case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
       case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs, stack: parsed(spans[a].stack) };
         const k = S[a].attrs; if (k.times === 1) { delete k.times; delete k.us; } else if (k.times) k.us = Math.round(k.us);

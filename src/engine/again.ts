@@ -29,8 +29,10 @@ export const times = (n: number) => n === 1 ? 'once' : n === 2 ? 'twice' : `${n.
 const count = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 const does = (v: Verb) => v === 'look at' ? 'looks at' : `${v}s`;
 const size = (l: Ask[]) => l.reduce((s, x) => s + x.n, 0);
-/** The same for two recordings of one program: a folder for temporary files has another name each time. */
-export const countKey = (name: string, verb: Verb, what: string) => `${name} ${does(verb)} ${what.replace(/(?:\/private)?(?:\/var\/folders\/[^/\s]+\/[^/\s]+\/T|\/tmp)\/[^/\s]+/g, '(temporary folder)')}`;
+/** The part of a temporary name that a program makes new each time: a UUID, a long number, or the last six characters, as mkdtemp has them. */
+const steady = (n: string) => n.replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d{5,}/gi, '*').replace(/^tmp[a-z0-9_]{8}$/, 'tmp*').replace(/(?=[a-z]*[A-Z\d])[A-Za-z\d]{6}(?=(\.\w+)?$)/, '*');
+/** The same for two recordings of one program: what is in a temporary folder has another name each time. */
+export const countKey = (name: string, verb: Verb, what: string) => `${name} ${does(verb)} ${what.replace(/(?<=^|[\s'"=:])(?:\/private)?(?:\/var\/folders\/[^/\s]+\/[^/\s]+\/T|\/tmp)\/([^/\s]+)/g, (_, n: string) => `(temporary)/${steady(n)}`)}`;
 const NOUNS: Record<Verb, string> = { read: 'files', list: 'folders', 'look at': 'files', run: 'commands', send: 'queries' };
 
 export function again(g: Graph): Asked {
@@ -45,7 +47,7 @@ export function again(g: Graph): Asked {
   const change = (ks: string[], t0: Us, t1: Us, seen = false) => events.push({ t: t0, f: () => { for (const k of ks) { bump(changed, k); if (!seen) bump(open, k); } } }, { t: t1, f: () => { for (const k of ks) { bump(changed, k); if (!seen) bump(open, k, -1); } } });
   const ask = (sp: Span, verb: Verb, what: string, on: string[], own?: string) => events.push({ t: sp.t0, f: () => {
     const { cwd, env, db, deep, input, times: n, us } = sp.attrs, not = own ? [own] : [];
-    asks.push({ sp, verb, what, key: [verb, what, cwd, env, db, deep, sum(changed, on) - sum(changed, not), own && failed.get(own)].join('\n'), wake: `${woke.get(sp.root) ?? 0}.${watch}`,
+    asks.push({ sp, verb, what: cwd ? `${what} in ${cwd}` : what, key: [verb, what, cwd, env, db, deep, sum(changed, on) - sum(changed, not), own && failed.get(own)].join('\n'), wake: `${woke.get(sp.root) ?? 0}.${watch}`,
       dark: !!input || (verb === 'run' && /\s--?(stdin|batch)\b/.test(what)) || sum(open, on) > sum(open, not), n: +(n ?? 1), us: +(us ?? (sp.t1 < 0 ? Infinity : sp.t1) - sp.t0) });
   } });
   for (const sp of spans) {
@@ -54,7 +56,7 @@ export function again(g: Graph): Asked {
       const at = sp.name.indexOf(' '), op = sp.name.slice(0, at), path = sp.name.slice(at + 1), known = path !== 'an open file', p = parts(path), last = p.at(-1) ?? '', verb = READ[op] as Verb | undefined;
       // A path with no folder is in the current one, whatever that is called, so it counts for each folder.
       if (verb) { if (known && !/^\/(dev|proc)\//.test(path)) ask(sp, verb, path, ['tree', 'cmd', 'net', `f:${last}`, `in:${last}`, ...(verb === 'read' ? [] : ['in:']), ...(sp.attrs.deep || !last ? ['fs'] : [])]); }
-      else if (op.startsWith('open')) { if (sp.attrs.write) change(['fs', `f:${last}`, `in:${p.at(-2) ?? ''}`], t0, NEVER); } // nobody sees what goes through it, or when it is closed
+      else if (op.startsWith('open')) { if (sp.attrs.write) change(['fs', `f:${last}`, `in:${p.at(-2) ?? ''}`], t0, sp.attrs.open === undefined ? NEVER : t1 + +sp.attrs.open); } // nobody sees what goes through it, and not always when it is closed
       else change(!known || /^(rename|copyFile|cp|rm|link|symlink)/.test(op) ? ['fs', 'tree'] : ['fs', `f:${last}`, ...(op.startsWith('mkdir') ? ['', ...p] : [p.at(-2) ?? '']).map(x => `in:${x}`)], t0, t1); // the second path is not recorded, and what is in a folder goes with it. mkdir can make each folder of its path
     } else if (io === 'child') {
       const own = `own:${sp.name}`; ask(sp, 'run', sp.name, ['fs', 'cmd', 'net'], own);
@@ -101,9 +103,9 @@ export function again(g: Graph): Asked {
     if (size(row) >= least && size(l) < least) hidden++;
     if (size(l) >= least) add(verb === 'send' ? 'item' : verb === 'run' && (!LOOKS.test(l[0].what) || OUTSIDE.test(l[0].what)) ? 'act' : 'one', l);
     // To look at a file or to list a folder is how a program finds out if an old answer still holds. So only these two, and not in a command.
-    else if ((verb === 'read' || verb === 'run') && size(row) < LEAST && roots[root].kind !== 'command') { const k = `${roots[root].name}\n${pidOf(roots[root].first)}\n${row[0].key}`, o = once.get(k); if (o) o.push(row); else once.set(k, [row]); }
+    else if ((verb === 'read' || verb === 'run') && size(row) < LEAST && l.length === row.length && roots[root].kind !== 'command') { const k = `${roots[root].name}\n${pidOf(roots[root].first)}\n${row[0].key}`, o = once.get(k); if (o) o.push(row); else once.set(k, [row]); }
   }
-  for (const l of once.values()) if (l.length >= LEAST_ROOTS) { const line = lineIn(l.flat()); for (const x of l) add('each', x, line); }
+  for (const l of once.values()) if (new Set(l.map(x => x[0].sp.root)).size >= LEAST_ROOTS) { const line = lineIn(l.flat()); for (const x of l) add('each', x, line); }
 
   const out: Again[] = [];
   for (const [key, x] of groups) {
@@ -117,6 +119,7 @@ export function again(g: Graph): Asked {
     // The title says what the example did, and no other request had more calls for one thing.
     const ex = cost[0], l = x.per.get(ex.root)!.reduce((a, b) => size(b) > size(a) ? b : a), whats = each ? x.whats : new Set(x.per.get(ex.root)!.map(l => l[0].what)), one = whats.size === 1, first = l[0].what, E = roots[ex.root].t1 < 0 ? 0 : roots[ex.root].t1 - roots[ex.root].t0, us = cost.reduce((s, c) => s + c.us, 0);
     const n = each ? [...x.per.values()].flat().reduce((s, l) => s + size(l), 0) - x.whats.size : cost.reduce((s, c) => s + c.n, 0), what = one ? mid(first) : `${whats.size.toLocaleString('en-US')} ${NOUNS[verb]}`;
+    const changes = !each && x.per.get(ex.root)!.length > whats.size; // it changed in between, and was asked for many times after each change
     const title = act ? `Does ${name} need to run ${one ? what : `the same ${what}`} ${one ? '' : 'up to '}${times(ex.most)}${one ? '' : ' each'} in one request?` : each ? `Does ${name} need to ${verb} ${what} each time? ${count(cost.length, 'request')} did.`
       : verb === 'send' ? one ? `${name} sends one query ${times(ex.most)} in one request.` : `${name} sends ${what} up to ${times(ex.most)} each in one request.`
       : `${name} ${does(verb)} ${one ? what : `the same ${what}`} ${one ? '' : 'up to '}${times(ex.most)}${one ? '' : ' each'} in one request.`;
@@ -127,7 +130,7 @@ export function again(g: Graph): Asked {
       how: verb === 'send' ? 'The recorder saw each call. It does not see the values of a query, so the answers can differ.' : `The recorder saw each call. No ${act ? 'recorded write or other command' : verb === 'run' ? 'recorded write' : 'recorded write or command'} came between them that could change the answer.`,
       saving: { us, worst: ex.us, verdict: 'bound', replayed: false, text: each ? `Up to ${ms(us)} over all requests, if an old answer is good enough.` : `${count(ex.n, 'call')} in this request. They were open for ${ms(ex.us)}${E ? ` of its ${ms(E)}` : ''}.` },
       limits: act && OUTSIDE.test(first) ? 'It asks for what other programs change. The recorder does not see that, so each answer can be new.' : act ? 'The recorder does not know this command. If it changes something, or gets other input each time, each run is needed.' : verb === 'send' ? 'A test on this machine makes a query look cheap. Over a network each one waits.' : `The recorder does not see a change by another program${verb === 'run' ? ', or what the command got as input' : ', or one through another name of the file'}. A call's time includes its wait for the loop.`,
-      next: act ? 'If it only gives an answer, run it once in a request, and pass the result on.' : each ? `If it changes rarely, keep the result and ${verb} it again only when it changed.` : verb === 'send' ? 'Send one query for all the items.' : `${verb === 'look at' ? 'Look at' : verb[0].toUpperCase() + verb.slice(1)} ${one ? 'it' : 'each'} once in a request, and pass the result on.`,
+      next: act ? 'If it only gives an answer, run it once in a request, and pass the result on.' : each ? `If it changes rarely, keep the result and ${verb} it again only when it changed.` : verb === 'send' ? 'Send one query for all the items.' : `${verb === 'look at' ? 'Look at' : verb[0].toUpperCase() + verb.slice(1)} ${one ? 'it' : 'each'} once ${changes ? 'after each change' : 'in a request'}, and pass the result on.`,
       roots: cost.map(c => c.root), exemplar: ex.root, at: [l[0].sp.t0, l.at(-1)!.sp.t1], minor: each || act, cost: cost.map(c => ({ root: c.root, us: c.us })), weight: 0, again: n, most: ex.most, name, verb, whats: [...x.whats],
     });
   }
