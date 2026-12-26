@@ -98,6 +98,8 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done; await heapsRead(o.out);
+    // A Pool starts new workers for those that we stopped, for as long as its process still writes. They never got our signal and would stay.
+    if (alone && stopped) try { process.kill(-p.pid!, 'SIGKILL'); } catch {}
     return failed ? 1 : code;
   } finally { process.off('SIGINT', ctrlC); paced(); }
 }
