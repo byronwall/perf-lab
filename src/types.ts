@@ -8,7 +8,7 @@ import { hostOf } from './sources.ts';
 
 /** `open`: the field can be missing from the snapshot. It is optional, or it can be a number: a snapshot leaves out small whole numbers. */
 type Type = { name: string; file: string; line: number; fields: Map<string, /** open */ boolean> };
-export type Match = { name: string; file: string; line: number; /** More than one type fits. */ like: boolean };
+export type Match = { name: string; file: string; line: number; /** Another type can fit too: more than one does, only one field shows, or the program may not use this one. */ like: boolean };
 export type Source = {
   /** Whether the project has object types at all. */ typed: boolean;
   /** The type for an object with these fields. */ match: (fields: string[]) => Match | undefined;
@@ -63,8 +63,8 @@ function resolveIn(host: ts.CompilerHost, options: ts.CompilerOptions) {
  *  its sources are not known, so it reads the whole project. Throws `Late` when that takes more than `most` ms. */
 export function sourceOf(running: string[], most = 20_000): Source {
   const until = performance.now() + most, check = () => { if (performance.now() > until) throw new Late(); };
-  const own = running.filter(f => CODE.test(f) && !f.includes('/node_modules/') && existsSync(f)), roots = new Set(own);
-  if (!own.some(f => TYPED.test(f))) for (const f of own) { const root = rootOf(f); if (root && BUILT.test(f.slice(root.length))) filesOf(root, roots); }
+  const own = running.filter(f => CODE.test(f) && !f.includes('/node_modules/') && existsSync(f)), roots = new Set(own); let whole = false;
+  if (!own.some(f => TYPED.test(f))) for (const f of own) { const root = rootOf(f); if (root && BUILT.test(f.slice(root.length))) { whole = true; filesOf(root, roots); } }
   const options: ts.CompilerOptions = { noEmit: true, allowJs: true, types: [], strict: true, lib: ['lib.es2022.d.ts'], target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true, jsx: ts.JsxEmit.Preserve };
   const host = hostOf(options, check); resolveIn(host, options);
   const program = ts.createProgram([...roots], options, host);
@@ -96,10 +96,10 @@ export function sourceOf(running: string[], most = 20_000): Source {
     visit(source);
   }
 
-  return matcher({ types, names, ran });
+  return matcher({ types, names, ran, whole });
 }
 
-function matcher({ types, names, ran }: { types: Type[]; names: Set<string>; /** The files that ran. */ ran: Set<string> }): Source {
+function matcher({ types, names, ran, whole }: { types: Type[]; names: Set<string>; /** The files that ran. */ ran: Set<string>; /** The types are from the whole folder. */ whole: boolean }): Source {
   const by = new Map<string, Type[]>();
   for (const t of types) for (const f of t.fields.keys()) { const l = by.get(f); if (l) l.push(t); else by.set(f, [t]); }
   const match = (fields: string[]): Match | undefined => {
@@ -112,7 +112,7 @@ function matcher({ types, names, ran }: { types: Type[]; names: Set<string>; /**
     const best = fits[0], several = new Set(fits.map(t => `${t.file}:${t.line}:${t.name}`)).size > 1;
     // One field says little: the object can have numbers that the snapshot leaves out. So it names a type only when no other fits.
     const one = fields.length === 1;
-    return !best || one && several ? undefined : { name: best.name, file: best.file, line: best.line, like: one || several };
+    return !best || one && several ? undefined : { name: best.name, file: best.file, line: best.line, like: one || several || whole };
   };
   return { typed: types.length > 0, match, known: f => names.has(f) };
 }

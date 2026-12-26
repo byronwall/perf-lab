@@ -127,7 +127,7 @@ export type ByType = {
 export type TypeRow = {
   /** A TypeScript type that has the fields of these objects, a class, objects with the same field names, or all other objects. */ what: 'type' | 'class' | 'fields' | 'other';
   /** Of the type or class. Empty when the name of a class is not in the code. */ name: string; file: string; line: number;
-  /** More than one type has these fields. */ like?: boolean;
+  /** Another type can have these fields too. */ like?: boolean;
   /** Field names that are in the code, and how many more there are. */ fields?: string[]; more?: number;
   /** How many objects. */ n: number; /** Their own bytes, and the texts, numbers, lists and tables that they hold. */ bytes: number; inside: Inside[];
 };

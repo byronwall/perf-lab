@@ -59,12 +59,12 @@ const cells = (k: Keeps) => packed(k, k.variables.map(v => ({ t: v.name, note: w
 
 /* ---------- by type ---------- */
 /** One row of the list by type: a row of the recording, or what no object holds. */
-type Typed = { t: string; mono: boolean; count: string; /** More than one type can have these fields. */ like?: boolean; /** Where it is from, when two rows have one name. */ note: string; bytes: number; why: string; inside: Inside[] };
+type Typed = { t: string; mono: boolean; count: string; /** Another type can have these fields too. */ like?: boolean; /** Where it is from, when two rows have one name. */ note: string; bytes: number; why: string; inside: Inside[] };
 const COUNTED = 'Only objects that a variable keeps are counted. Others are in No variable found.';
 const HOLDS = 'Its size is the objects, and the text, numbers, lists and tables that they hold. The other objects that they point to are not in it. What two hold counts for one.';
 const LOOSE = 'What no object with fields holds: a list, a Map or a text that a variable has itself, and what is in it, up to the next object.';
 const typeName = (r: TypeRow) => r.what === 'fields' ? `{ ${r.fields!.slice(0, 3).join(', ')}${r.fields!.length + r.more! > 3 ? ', …' : ''} }` : r.what === 'other' ? 'Other objects' : r.name || 'Objects of a class';
-const whyType = (r: TypeRow) => r.what === 'type' ? `${r.like ? 'More than one type has these fields. One is' : 'This type has these fields:'} ${r.name} in ${placeOf(r)}. A snapshot does not know types.`
+const whyType = (r: TypeRow) => r.what === 'type' ? `${r.like ? 'Another type can have these fields too. One that fits is' : 'This type has these fields:'} ${r.name} in ${placeOf(r)}. A snapshot does not know types.`
   : r.what === 'class' ? `Objects of a class${r.name ? '' : ' whose name is not in its code'}${r.file && !r.file.startsWith('node:') ? `, in ${placeOf({ file: r.file, line: 0 })}` : r.file ? ', of Node' : ''}.`
   : r.what === 'fields' ? `${r.fields!.length + r.more! === 1 ? 'One visible field does not tell the type.' : `No type that the program loads or imports fits these fields.${r.fields!.length + r.more! > 3 ? ` ${r.fields!.join(', ')}${r.more ? ` and ${count(r.more)} more` : ''}.` : ''}`} A snapshot can leave out fields with numbers.`
   : 'Their fields are not all names in the code, or a snapshot shows none. Keys of data stay out of the recording.';
