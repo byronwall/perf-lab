@@ -2,7 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze } from '../src/engine/index.ts';
 import { compare } from '../src/compare.ts';
-import { builder } from './build.ts';
+import { slow } from '../src/text.ts';
+import { builder, ms } from './build.ts';
 
 /** 20 requests of 5 ms code and one query of about `db` ms. */
 function shop(db: number, unit?: number) {
@@ -22,4 +23,18 @@ test('compare: the cause that moved, and no verdict from a different machine pac
   assert.ok(c.range![0] > 0.5 && c.range![1] < 0.65, String(c.range)); // 27 / 47 = 0.57
   assert.equal(compare(shop(40, 1000), shop(40, 1000)).changes[0].verdict, 'no clear difference');
   assert.equal(compare(shop(20, 1000), shop(40, 1400)).changes[0].verdict, 'machine not the same');
+});
+
+test('slow: each function has its own time, and code that ran is not named by the file that it read', () => {
+  const b = builder(), wait = ['loadUser', 'loadCart', 'loadTax', 'loadAds'].map(b.frame);
+  for (let i = 0; i < 60; i++) {
+    // Three events wait 25 ms more in each of four functions, and run 40 ms more after a short read.
+    const late = i % 20 === 19, run = late ? 41 : 1, each = late ? 27 : 2, t = i * 200, r = b.root('GET /split', t, t + run + 4 * each), n = b.entry(r, t); let at = t + run, last = n;
+    b.rec.nodes[n].stack = b.frame('render'); b.run(n, t, at); b.rec.spans.push({ name: 'readFileSync conf.txt', root: r, parent: -1, node: n, t0: ms(t + 0.1), t1: ms(t + 0.2), attrs: { io: 'fs' } });
+    for (const stack of wait) { const x = b.timer(r, at, each, last); b.rec.nodes[x].stack = stack; at += each; b.run(x, at, at); last = x; }
+    Object.assign(b.rec.roots[r], { first: n, last });
+  }
+  const text = slow(analyze(b.done()), 'GET /split');
+  assert.match(text, /\+100 ms  timer: loadUser \(app.js:1\) 25 ms, loadCart \(app.js:1\) 25 ms, loadTax \(app.js:1\) 25 ms, loadAds \(app.js:1\) 25 ms\n/);
+  assert.match(text, /\+40 ms  own code: render \(app.js:1\) 40 ms\n/);
 });

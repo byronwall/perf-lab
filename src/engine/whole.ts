@@ -83,8 +83,8 @@ export function whole(g: Graph): Whole {
       e.open.push([t0, t1]); e.names.add(name); const l = e.from.get(c.from); if (l) l.push([t0, t1]); else e.from.set(c.from, [[t0, t1]]); if (name.length >= LONGEST) e.cut = true;
     };
     for (const n of rec.nodes) if (kind === 'child' && n.type === 'subprocess' && n.io?.done !== undefined && n.io.done >= n.init) put(n.io.detail, n.init, n.io.done, n.root, n.stack, true);
-    // A call that blocks makes no node, so its line is not known.
-    own.forEach((s, i) => put(s.name, s.t0, s.t1, s.root, /^\w+Sync /.test(s.name) ? -1 : stackAt(s, until[i]), false));
+    // In an older recording a call has no stack of its own, and one that blocks makes no node, so its line is not known.
+    own.forEach((s, i) => put(s.name, s.t0, s.t1, s.root, s.stack ?? (/^\w+Sync /.test(s.name) ? -1 : stackAt(s, until[i])), false));
     return [...by.values()].map(({ at, from, open, names, cut, ...e }) => {
       const { us, overlap } = union(open);
       return { ...place(at, new Map([...from].map(([k, l]) => [k, union(l).us])), us), ...e, calls: open.length, ...(cut ? {} : { different: names.size }), overlap, us, share: us / (end || 1) };

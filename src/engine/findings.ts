@@ -286,21 +286,22 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   // An I/O call that began and ended inside one run of a loop is synchronous (readFileSync, a DatabaseSync statement): the run did
   // not give the loop back, so all that was ready waited behind the call itself.
   const syncs = rec.spans.flatMap(sp => {
-    if (!sp.attrs?.io || sp.t1 - sp.t0 < 5000) return [];
+    const busy = +(sp.attrs?.us ?? sp.t1 - sp.t0); // a loop of one statement is one span, with the code between them
+    if (!sp.attrs?.io || busy < 5000) return [];
     const r = runHolding(g, sp.node, sp.t0);
-    return r >= 0 && runs[r].t0 <= sp.t0 && sp.t1 <= runs[r].t1 && rec.threads[runs[r].thread]?.loop !== false ? [{ thread: runs[r].thread, t0: sp.t0, t1: sp.t1, name: sp.name, node: sp.node }] : [];
+    return r >= 0 && runs[r].t0 <= sp.t0 && sp.t1 <= runs[r].t1 && rec.threads[runs[r].thread]?.loop !== false ? [{ thread: runs[r].thread, t0: sp.t0, t1: sp.t1, name: sp.name, node: sp.node, io: sp.attrs.io, part: busy / (sp.t1 - sp.t0), n: +(sp.attrs.times ?? 1) }] : [];
   }).sort((a, b) => a.t0 - b.t0);
   /** The synchronous call that takes the most of these waits on a thread: its name, the time in the waits, and the number of calls. */
   const syncIn = (thread: Id, wins: number[][]) => {
     if (!syncs.length) return undefined;
-    const m = new Map<string, { name: string; us: Us; n: number; node: Id; t0: Us; t1: Us }>();
+    const m = new Map<string, { name: string; us: Us; n: number; node: Id; t0: Us; t1: Us; io: string | number }>();
     for (const c of syncs) {
       if (c.thread !== thread) continue;
       let us = 0;
-      for (const w of wins) if (w[0] === thread) us += Math.max(0, Math.min(c.t1, w[2]) - Math.max(c.t0, w[1]));
+      for (const w of wins) if (w[0] === thread) us += c.part * Math.max(0, Math.min(c.t1, w[2]) - Math.max(c.t0, w[1]));
       if (!us) continue;
       const v = m.get(c.name);
-      if (v) { v.us += us; v.n++; } else m.set(c.name, { name: c.name, us, n: 1, node: c.node, t0: c.t0, t1: c.t1 });
+      if (v) { v.us += us; v.n += c.n; } else m.set(c.name, { name: c.name, us, n: c.n, node: c.node, t0: c.t0, t1: c.t1, io: c.io });
     }
     return [...m.values()].sort((a, b) => b.us - a.us)[0];
   };
@@ -387,7 +388,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.change = [...[...x.set].map(root => ({ away: { root } })), ...[...x.codes].map(code => ({ away: { code } }))];
         f.saving.text = `${ms(top.us)} on this request, if that code leaves the loop.`;
         if (gcTop) ev(`Garbage collection is the largest part: ${ms(mx.gc)} of the ${ms(mx.total)}. Code that allocates less is the fix, more than code that runs elsewhere.`);
-        f.next = sync && sync.us >= 0.5 * top.us ? `Use the asynchronous form of ${sync.name.split(' ')[0]}, or move the call to a worker thread.`
+        f.next = sync && sync.us >= 0.5 * top.us ? `${sync.io === 'db' ? 'Make the statement faster, such as with an index' : sync.io === 'child' ? 'Start the command with a call that does not wait for it' : `Use the asynchronous form of ${sync.name.split(' ')[0]}`}, or move the call to a worker thread.`
           : gcTop ? `Make ${who < 0 ? 'that code' : roots[who].name} allocate less: most of its time on the loop is garbage collection.`
           : `Move ${fn ? fnName(rec, fn.frame) : who < 0 ? 'that code' : `the code of ${roots[who].name}`} off the loop: a worker thread, or smaller pieces.`;
         break;

@@ -9,7 +9,7 @@ import { analyze } from './engine/index.ts';
 import { writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compareText } from './compare.ts';
-import { overview, root } from './text.ts';
+import { overview, root, slow } from './text.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
 
@@ -27,6 +27,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perfly root DIR N                     Prints where the time of request N went, step by step.
+  perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
   perfly compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, the findings that are gone or new.
 `;
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
@@ -41,7 +42,7 @@ const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/
 
 function explain(dir: string) {
   const a = analyze(load(dir));
-  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), findings: a.findings(), kept: a.rec.kept }, null, 1));
+  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept }, null, 1));
   else say(overview(a, o.all ? Infinity : 6));
   return a;
 }
@@ -79,6 +80,7 @@ try {
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
+  else if (verb === 'slow' && pos[1]) { const a = analyze(load(pos[0])), name = pos.slice(1).join(' '), text = slow(a, name); say(o.json ? JSON.stringify({ ...a.cohort(name), left: a.left(name) }, null, 1) : text); }
   else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
   else { say(HELP); process.exitCode = 2; }
 } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exitCode ||= 1; }
