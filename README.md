@@ -26,6 +26,7 @@ perf-lab attach :3000 --seconds 10                               # a Node server
 - `page.html` opens on the timeline of all events: requests, clicks and jobs, or the steps of one command. Drag on it to zoom. A small copy stays on top: drag its window to move in time, click it to go back. Click an event to see where its time went, then click a part of it to read the cause, the code and the fix on the right. The fixes are listed there too, for the part of the time in view.
 - `perf-lab root DIR N` prints where the time of one request went.
 - Memory is a lane of the timeline and of each event. Click it to open it: what the heap held, what stayed, and the large allocations with the likely function. The list Memory says what each event allocated, what collections took, and which functions make the objects.
+- For Node, the list Memory also says what is on the heap at the end, exactly: a map and a list of the variables with their file and line. Click one to see its size, its entries, who else holds the same data, what goes when it lets go, and the lines that fill it. This is from one heap snapshot at the end of the recording. `--no-heap` takes none.
 - `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two. `perf-lab page AFTER --before BEFORE` shows the same as a page.
 - `perf-lab explain DIR --json` is for a program or an agent.
 
@@ -53,6 +54,14 @@ With facts, the page can say "the slow 5% are the cache misses".
 - Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
 - A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
 - Memory: Node and Chrome give the heap, the collections and what allocates. Python gives only the RAM of the process. In Node, the heap and the buffers leave out what the recorder keeps, but RAM includes it. What an event allocated is an estimate: the heap is read between steps, at most once a millisecond. A recording from before memory was added must be made again.
+- The heap snapshot: each main process of Node takes one when it ends, or when `attach` stops. The program waits for the write only. Another process reads it and stores sums: names of variables and types, places, counts and sizes, and no data of the program. The snapshot file has no name while it is written and read, so nothing is left when a process is killed. If the reading fails, the recording is whole and says so.
+
+  | Program (M3 Pro) | On the heap | The program waits | Then the reading | RAM of the reader |
+  |---|---|---|---|---|
+  | Small | a few MB | 0.05 s | 0.07 s | |
+  | A large server | 162 MB | 0.9 s | 0.8 s | up to about 560 MB |
+
+  There is none with `--light`, for a heap over 1 GB, for a child process that lived less than a second, for worker threads and for Chrome. A program that waits for a recorded child waits for its snapshot too.
 - Not seen: who holds Python's GIL, time in the kernel before a server reads a request (unless the caller is recorded too), other languages, and services on other machines.
 
 ## How it is built
