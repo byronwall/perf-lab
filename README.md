@@ -54,14 +54,19 @@ With facts, the page can say "the slow 5% are the cache misses".
 - Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
 - A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
 - Memory: Node and Chrome give the heap, the collections and what allocates. Python gives only the RAM of the process. In Node, the heap and the buffers leave out what the recorder keeps, but RAM includes it. What an event allocated is an estimate: the heap is read between steps, at most once a millisecond. A recording from before memory was added must be made again.
-- The heap snapshot: each main process of Node takes one when it ends, or when `attach` stops. The program waits for the write only. Another process reads it and stores sums: names of variables and types, places, counts and sizes, and no data of the program. The snapshot file has no name while it is written and read, so nothing is left when a process is killed. If the reading fails, the recording is whole and says so.
+- The heap snapshot: each main process of Node takes one when it ends, or when `attach` stops. The program waits for the write only. Another process reads it and stores sums: names of variables and types, places, counts and sizes, and no data of the program. Data that a CommonJS module exports under keys that are not in its code is listed as `module.exports`, without the keys. The snapshot file has no name while it is written and read, so nothing is left when a process is killed. If the reading fails, the recording is whole and says so.
 
   | Program (M3 Pro) | On the heap | The program waits | Then the reading | RAM of the reader |
   |---|---|---|---|---|
-  | Small | a few MB | 0.05 s | 0.07 s | |
-  | A large server | 162 MB | 0.9 s | 0.8 s | up to about 560 MB |
+  | Small | a few MB | 0.17 s | 0.07 s | |
+  | A large server, much of it long texts | 162 MB | 0.9 s | 0.8 s | up to about 560 MB |
+  | Many small objects | about 150 MB | 4.4 to 4.8 s | 3.5 s | 1.47 GB |
 
-  There is none with `--light`, for a heap over 1 GB, for a child process that lived less than a second, for worker threads and for Chrome. A program that waits for a recorded child waits for its snapshot too.
+  The number of objects sets the cost, more than their size. Almost all of the wait is V8, which makes the snapshot.
+
+  There is none with `--light`, for a heap over 1 GB, for a child process that lived less than a second (also one of `spawnSync`), for worker threads and for Chrome. A program that waits for a recorded child waits for its snapshot too. A process that ended before the recording did is listed on its own, at its own end.
+- A variable has a line only when its file is the code that ran. With tsx, Vite and other tools that change the code, it has its name and no line.
+- What stays on the heap is drawn only where full collections ran. Between two that are more than a quarter of the recording apart there is no line, and the trend needs three in the middle half.
 - Not seen: who holds Python's GIL, time in the kernel before a server reads a request (unless the caller is recorded too), other languages, and services on other machines.
 
 ## How it is built
