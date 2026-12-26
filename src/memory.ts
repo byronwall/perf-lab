@@ -168,7 +168,7 @@ export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
  *  started does count: the wrapper ends later only because it waits for the server's snapshot. */
 export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const { end } = rec.meta, ranAfter = (k: Kept) => rec.runs.reduce((s, r) => s + (r.t1 > k.end && rec.threads[r.thread].pid !== k.pid ? r.t1 - Math.max(r.t0, k.end) : 0), 0);
-  const earlier = (k: Kept) => !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
+  const earlier = (k: Kept) => !k.walk?.stopped && !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
     return { n: of.length, pids: of.map(k => k.pid), at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },

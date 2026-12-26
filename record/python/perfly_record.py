@@ -2583,7 +2583,8 @@ def dump():
     first = FIRST and os.getpid() == PID
     try:
         stop_sampler()
-        walks = VARS and (first or ending())
+        stopped = ending()
+        walks = VARS and (first or stopped)
         if walks:
             perfly_vars.announce(OUT)
         end = write(VARS and not walks)
@@ -2592,7 +2593,7 @@ def dump():
         return
     if walks:
         walking[0] = not first
-        perfly_vars.write(OUT, end)  # after the recording is safe: a second signal can end the first process in the walk
+        perfly_vars.write(OUT, end, stopped)  # after the recording is safe: a second signal can end the first process in the walk
         walking[0] = False
 
 

@@ -117,8 +117,9 @@ export type Kept = {
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
   types?: ByType;
   /** Python: the sizes are what `sys.getsizeof` says of all that the module variables reach, and not the whole heap. The rests are
-   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit. */
-  walk?: { took: Us; cut: boolean };
+   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit.
+   *  `stopped`: perfly ended the program, so this process lived to the end of it. */
+  walk?: { took: Us; cut: boolean; stopped: boolean };
   /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
 };
 /** What a variable or a type is made of: how many of each kind of thing, and their bytes. */

@@ -375,7 +375,7 @@ def reach(values, shut, over):
     return mine, added, False
 
 
-def kept(limit, t):
+def kept(limit, t, stopped=False):
     """What the variables hold, or None when the program has none. `limit`: seconds of processor time of this thread. `t`: the time of the last look."""
     from collections import Counter
     began = clock()
@@ -457,7 +457,7 @@ def kept(limit, t):
         'pid': os.getpid(), 'total': total, 'outside': 0, 'variables': out,
         'smaller': {'n': len(rest), 'bytes': sum(groups[k]['bytes'] for k in rest)},
         'rest': {'unnamed': 0, 'code': 0, 'node': 0, 'recorder': 0},
-        'walk': {'took': round((clock() - began) * 1e6), 'cut': cut},
+        'walk': {'took': round((clock() - began) * 1e6), 'cut': cut, 'stopped': stopped},
     }
 
 
@@ -471,7 +471,7 @@ def announce(out):
         pass
 
 
-def write(out, t):
+def write(out, t, stopped):
     """Writes heap-<pid>.json beside the recording. It never raises: the program must end as it would."""
     enabled = gc.isenabled()
     gc.disable()  # a collection would run finalizers of the program in the middle of the walk
@@ -485,7 +485,7 @@ def write(out, t):
         pass  # no such signal here, or not the main thread
     try:
         try:
-            found = kept(float(os.environ.get('PERFLY_WALK_MS') or 2000) / 1000, t)
+            found = kept(float(os.environ.get('PERFLY_WALK_MS') or 2000) / 1000, t, stopped)
             result = {'kept': found} if found else {'nothing': True}
         except BaseException as e:
             result = {'failed': type(e).__name__}  # the message of an error can have data in it
