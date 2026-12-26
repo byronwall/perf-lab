@@ -1,4 +1,4 @@
-"""What the module variables of the program hold at the end, and how long its lists and dicts are while it runs.
+"""What the module variables of the program hold at the end, how long its lists and dicts are while it runs, and which run made them longer.
 
 No code of the program runs here: no __getattr__, __repr__, __eq__, __hash__, __len__, __sizeof__ or property of its classes. A size is
 what `sys.getsizeof` says. No text and no key of the data leaves this file: only names that are in the code, counts, sizes and places.
@@ -7,7 +7,10 @@ An object counts once, for the variable that reaches the most. The result has th
 """
 import _ast
 import _collections
+import _thread
 import gc
+import itertools
+import operator
 import os
 import signal
 import sys
@@ -130,34 +133,330 @@ def own_modules():
 
 # ---------------------------------------------------------------- lengths over time
 
-series = {}  # (id of the module's variables, name) -> [(t, length)], only where it changed
+series = {}  # (id of the module's variables or of the class, name) -> [(t, length)], only where it changed
 looked = [0.0, 0]  # not before this time, and when it last looked
 SIZED = (dict, list, set, deque)
+classes = [0.0, 0, []]  # when to look for classes again, the number of modules then, and [(id, attributes)]
+
+
+def owners():
+    """What holds the variables: (id, dict) of each module and class of the program."""
+    files, found = {}, []
+    for d, file, module in own_modules():
+        files[module] = file
+        found.append((id(d), d))
+    a = clock()
+    if a >= classes[0] or len(files) != classes[1]:
+        classes[1:] = len(files), [(id(c), d) for c, d, _, _ in own_classes(files) if any(issubclass(type(v), SIZED) for v in list(d.values()))]
+        b = clock()
+        classes[0] = b + max(.25, (b - a) * 200)  # to go through all classes takes long in a large program
+    return found + classes[2]
 
 
 def look(t):
-    """Reads how long each list, dict, set and deque of a module is, about each 50 ms. `t`: now, in the recorder's microseconds."""
+    """Reads how long each list, dict, set and deque of a module or class is, about each 50 ms. `t`: now, in the recorder's microseconds."""
     a = clock()
-    if a < looked[0]:
+    if a < looked[0] or not looking.acquire(False):
         return
-    for d, _, _ in own_modules():
+    try:
+        _look(t, a)
+    finally:
+        looking.release()
+
+
+def _look(t, a):
+    now = {}
+    for of, d in owners():
         for name, v in list(d.items()):
             kind = type(v)
             if type(name) is not str or name.startswith('__') or not issubclass(kind, SIZED):
                 continue
-            n, s = length(v), series.setdefault((id(d), name), [])
+            n, s = length(v), series.setdefault((of, name), [])
             if not s or s[-1][1] != n:
                 s.append((t, n))
                 if len(s) > POINTS:
                     del s[1:-1:2]
+            now[of, name] = d, next(base for base in SIZED if issubclass(kind, base))
+    watch(now)
     b = clock()
     looked[0], looked[1] = a + min(.5, max(.05, (b - a) * 50)), t  # where a look takes long, they come less often
 
 
 def forget():
+    global held, looking
     series.clear()
     modules.clear()
     looked[0], looked[1] = 0.0, 0
+    classes[:] = 0.0, 0, []
+    held, looking = _thread.RLock(), _thread.allocate_lock()  # another thread can have them at a fork
+    active.clear()
+    slots.clear()
+    groups.clear()
+    on[0] = crediting[0] = strange[0] = narrow[0] = False
+    edges[:] = 0, 0.0, 0.0
+
+
+# ---------------------------------------------------------------- which run made it longer
+#
+# The recorder says when a step of the program starts and stops to run on a thread: `enter`. At each of these edges the lengths are read
+# again. What changed since the edge before was done by the only thread that was active, or it is not known who did it. A thread that is
+# active and not in a run, such as one of a library, has the step BETWEEN.
+
+BETWEEN, BOTH, UNREAD = -1, -2, -3  # in place of a step: no run, two threads or more, and not read to keep the cost low
+MOST_WATCHED = 32
+BUDGET, START = .01, .01  # of the processor time of the program, and seconds that are free: one time, and too little to see
+held = _thread.RLock()  # one edge at a time. A signal handler can enter again on the same thread
+looking = _thread.allocate_lock()
+active = {}  # thread -> the step that it runs
+slots = {}  # as in `series` -> Slot
+groups = []  # [length of the type, what gives the values, the dict, their names, their Slots, their lengths], one for each dict and type
+on, crediting, strange, narrow = [False], [False], [False], [False]  # strange: a thread was seen that the recorder does not know. narrow: watch only what grew
+failed = [None]  # why the lengths are not read any more
+edges = [0, 0.0, 0.0]  # since the last look, seconds of one, seconds of all so far
+
+LENGTH = dict(LENGTHS)
+ATOMS = frozenset(id(t) for t in (str, bytes, int, float, complex, bool, type(None)))  # by id: the hash of a class can be code of the program
+PARTS = {id(t): t for t in (dict, list, set, deque, tuple, frozenset)}
+NEAR = 16  # parts of one list that are looked at when it comes in
+MANY = 20_000  # entries of one variable that are looked into
+
+
+class Slot:
+    """One variable. `order`, `values` and `inner` are sums over its entries. They say at the end whether all are still the same. None: not known."""
+    __slots__ = ('id', 'base', 'before', 'n', 'steps', 'grew', 'order', 'values', 'inner', 'last')
+
+    def __init__(self, o, base, grew=False):
+        self.id, self.base, self.steps, self.grew, self.n = id(o), base, {}, grew, 0
+        self.last, self.order, self.values, self.inner = 0, 0, 0, 0
+        if LENGTH[base](o) > 1000:
+            self.order = None
+        self.became(o)
+        self.before = self.n
+
+    def became(self, o):
+        """Takes the length that it has now, and returns the change."""
+        size, had = LENGTH[self.base], self.n
+        keys = values = ()
+        for _ in range(3):  # another thread can change it between two of these lines
+            self.n = n = size(o)
+            d = n - had
+            if d < 0 or self.base is set:
+                self.order = None  # a set does not say which entries are new
+            if self.order is None or not d:
+                return d
+            try:
+                keys, values = newest(o, self.base, d)
+            except (RuntimeError, StopIteration):
+                continue
+            if len(keys) == len(values) == d and size(o) == n:
+                break
+        else:
+            self.order = None
+            return d
+        # Entries that did not come to the end make the sums wrong. Then the end says "not known".
+        self.last = id(keys[0])
+        if d == 1:
+            self.order += n * self.last
+            self.values += n * id(values[0])
+        else:
+            places = range(n, n - d, -1)
+            self.order += sum(map(operator.mul, places, map(id, keys)))
+            self.values += sum(map(operator.mul, places, map(id, values)))
+        if self.inner is not None:
+            inner = within(values, False) if d <= 2000 and n <= MANY else None
+            self.inner = None if inner is None else self.inner + inner
+        return d
+
+    def same(self, o):
+        """Whether each entry is one that was seen to come in, and whether nothing in the entries changed after that."""
+        if id(o) != self.id or self.order is None or self.base is set:
+            return False, False
+        try:
+            keys, values = newest(o, self.base, self.n + 1)
+            places = range(len(keys), 0, -1)
+            same = len(keys) == self.n and sum(map(operator.mul, places, map(id, keys))) == self.order
+            return same, same and self.inner is not None and sum(map(operator.mul, places, map(id, values))) == self.values and within(values, True) == self.inner
+        except RuntimeError:
+            return False, False
+
+
+def newest(o, base, n):
+    """The last `n` entries, the newest first: keys, and values."""
+    if n == 1:
+        if base is not dict:
+            x = (next(base.__reversed__(o)),)
+            return x, x
+        return (next(dict.__reversed__(o)),), (next(reversed(dict.values(o))),)
+    if base is not dict:
+        x = list(itertools.islice(base.__reversed__(o), n))
+        return x, x
+    return list(itertools.islice(dict.__reversed__(o), n)), list(itertools.islice(reversed(dict.values(o)), n))
+
+
+def within(values, whole):
+    """A sum over each list, dict and so on inside some entries: which one it is, its length and its first parts. None: there is something
+    else in them, such as an object of a class, or too much. `whole`: also see that there is only plain data after the first parts."""
+    todo, left, sum_ = list(values), 2_000_000 if whole else len(values) * 20 + 200, 0
+    while todo:
+        o = todo.pop()
+        i = id(type(o))
+        if i in ATOMS:
+            continue
+        base = PARTS.get(i)
+        left -= 1
+        if base is None or not left:
+            return None
+        n, parts = len(o), dict.values(o) if base is dict else o
+        first = tuple(parts) if n <= NEAR else tuple(itertools.islice(parts, NEAR))
+        sum_ += id(o) * (n + 1) + hash(tuple(map(id, first)))
+        if not ATOMS.issuperset(map(id, map(type, first))):
+            todo += first
+        if whole and n > NEAR and not ATOMS.issuperset(map(id, map(type, parts))):
+            return None
+    return sum_
+
+
+def enter(thread, step):
+    """This thread runs a step from now on. None: it runs no code of the program."""
+    if on[0]:
+        with held:
+            edges[0] += 1
+            try:
+                catch_up()
+            except Exception as e:  # such as no memory or a full stack. The program must not see it
+                on[0], strange[0], failed[0] = False, True, type(e).__name__
+            if step is None:
+                active.pop(thread, None)
+            else:
+                active[thread] = step
+    elif step is None:
+        active.pop(thread, None)
+    else:
+        active[thread] = step
+
+
+def catch_up():
+    for g in groups:
+        try:
+            # The length of the built-in type: for another object it raises, and runs no code of it.
+            if tuple(map(g[0], g[1](g[2]))) == g[5]:
+                continue
+        except (KeyError, TypeError):
+            pass
+        credit(g)
+
+
+def credit(g):
+    if crediting[0]:
+        return  # a signal handler came in the middle of this
+    crediting[0] = True
+    a = clock()
+    try:
+        size, _, d, names, its, had = g
+        who = list(active.values())
+        who = BOTH if strange[0] or len(who) > 1 else who[0] if who else BETWEEN
+        now = list(had)
+        for i, slot in enumerate(its):
+            o = d.get(names[i])
+            if not issubclass(type(o), slot.base):
+                slot.id = 0
+                continue
+            n = size(o)
+            if n == had[i]:
+                continue
+            if id(o) != slot.id:
+                slot.__init__(o, slot.base, True)  # the entries of the one before are not in the variable
+            else:
+                count(slot, o, who)
+            now[i] = slot.n
+        now[len(its):] = now[:len(now) - len(its)]
+        g[5] = tuple(now)
+    finally:
+        crediting[0] = False
+        edges[2] += clock() - a
+
+
+def count(slot, o, who):
+    d = slot.became(o)
+    if d:
+        slot.steps.setdefault(who, [0, 0])[d < 0] += abs(d)
+        slot.grew = True
+
+
+def watch(now):
+    """After each look: what is new, what got another container, and whether the cost lets us go on. `now`: key -> (dict, type)."""
+    cpu = time.process_time()
+    with held:
+        was = on[0]
+        if was:
+            catch_up()
+        watched = {id(s) for g in groups for s in g[4]} if was else ()
+        for key in slots.keys() - now.keys():
+            del slots[key]
+        for key, (d, base) in now.items():
+            o, slot = d.get(key[1]), slots.get(key)
+            if not issubclass(type(o), base):
+                continue
+            if slot is None or slot.id != id(o) or slot.base is not base:
+                if slot is None:
+                    slots[key] = Slot(o, base)
+                else:
+                    slot.__init__(o, base, True)
+                continue
+            n = LENGTH[base](o)
+            if n != slot.n:
+                if id(slot) not in watched:
+                    count(slot, o, UNREAD)
+            elif slot.order is not None and slot.last:
+                last = newest(o, base, 2)[0] if n else ()
+                if last and id(last[0]) != slot.last and LENGTH[base](o) == n:
+                    slot.order = None  # one came and one went inside one run
+        edges[2] += edges[0] * edges[1]
+        edges[0] = 0
+        on[0] = failed[0] is None and edges[2] <= START + BUDGET * cpu
+        if not on[0] or len(slots) > MOST_WATCHED:
+            narrow[0] = True
+        if on[0]:
+            pick = [(key, s) for key, s in slots.items() if s.grew or not narrow[0]]
+            pick = sorted(pick, key=lambda x: -x[1].n)[:MOST_WATCHED]
+            by = {}
+            for key, s in pick:
+                d = now[key][0]
+                by.setdefault((key[0], s.base), (d, []))[1].append((key[1], s))
+            groups[:] = [[LENGTH[base], operator.itemgetter(*(names := [n for n, _ in its]), *names[:len(names) == 1]), d, names, [s for _, s in its], None]
+                         for (_, base), (d, its) in by.items()]
+            for g in groups:
+                had = tuple(s.n for s in g[4])
+                g[5] = had + had[:len(had) == 1]
+            edges[1] = cost()
+
+
+def cost():
+    """The seconds that one edge takes, about."""
+    best = 1.0
+    for _ in range(3):
+        a = clock()
+        for g in groups:
+            tuple(map(g[0], g[1](g[2]))) == g[5]
+        best = min(best, clock() - a)
+    return best + 1.2e-7
+
+
+def counts(at):
+    """For the recording: what each variable had at first, and what each step added and took away. `at`: step -> its place in the file."""
+    with held:
+        if on[0]:
+            catch_up()
+        on[0] = False
+        out = []
+        for s in slots.values():
+            steps = {}
+            for step, (added, removed) in s.steps.items():
+                x = steps.setdefault(at.get(step, BETWEEN) if step >= 0 else step, [0, 0])
+                x[0] += added
+                x[1] += removed
+            out.append({'before': s.before, 'steps': [[k, *x] for k, x in steps.items()]})
+        return out
 
 
 # ---------------------------------------------------------------- the code
@@ -261,7 +560,7 @@ def local_names(fn):
 # ---------------------------------------------------------------- the walk
 
 def own_classes(files):
-    """The classes of the program's own files, also those in a function or in another class. `files`: the name of a module -> its file."""
+    """(The class, its attributes, its name, its file) for the classes of the program's own files, also those in a function or in another class. `files`: the name of a module -> its file."""
     todo, seen = [object], set()
     while todo:
         c = todo.pop()
@@ -272,7 +571,7 @@ def own_classes(files):
         d, name = CLASS_DICT(c), QUALNAME(c)
         module = d.get('__module__')
         if type(module) is str and module in files and type(name) is str:
-            yield d, name, files[module]
+            yield c, d, name, files[module]
 
 
 def variables(over):
@@ -317,12 +616,12 @@ def variables(over):
             if v is None or type(v) is bool or not fact(type(v))[1]:
                 continue
             if named and code and name in code.words:
-                put(file, name, code.bound.get(name, 0), v, code.adds.get(name, ()), id(d))
+                put(file, name, code.bound.get(name, 0), v, code.adds.get(name, ()), (id(d), name))
             else:
                 put(file, DYNAMIC, 0, v, (), 0)
 
     attrs = set().union(*(code.attrs for code in read_.values() if code))
-    for d, place, file in own_classes(files):
+    for c, d, place, file in own_classes(files):
         code, own = read_[file], place.rpartition('.')[2]
         lines = code.classes.get(place)
         if lines is None:
@@ -331,6 +630,7 @@ def variables(over):
         for name, v in list(d.items()):
             if type(name) is not str or name.startswith('__') and name.endswith('__') or issubclass(type(v), PLAIN):
                 continue
+            key = id(c), name
             for wrapper, inner in WRAPPERS:
                 if issubclass(type(v), wrapper):
                     v = inner(v)  # what is in it can be a function with a cache
@@ -339,7 +639,7 @@ def variables(over):
             if name.startswith(private + '__'):
                 name = name[len(private):]
             if name in lines or name in attrs:
-                put(file, f'{place}.{name}', lines.get(name) or code.sets.get((own, name), 0), v, (), id(d))
+                put(file, f'{place}.{name}', lines.get(name) or code.sets.get((own, name), 0), v, (), key)
             else:
                 put(file, f'vars({place})[…]', 0, v, (), 0)
     return list(found.values()), words, cut
@@ -441,12 +741,15 @@ def kept(limit, t, stopped=False):
             'also': [{'name': groups[j]['name'], 'file': groups[j]['file'], 'line': groups[j]['line'], 'bytes': b}
                      for j, b in sorted(also[k].items(), key=lambda x: -x[1])[:5] if b * 50 >= g['bytes']],
         }
-        s = series.get((g['of'][big], g['name']))  # of the same one: a file that is loaded two times has two
+        s = series.get(g['of'][big])  # of the same one: a file that is loaded two times has two
         if s:
             last = s[-1][1]
             out['lengths'] = s + [(looked[1], last)] if looked[1] > s[-1][0] else s[:]
             if n is not None and n != last:
                 out['lengths'].append((t, n))
+        if g['of'][big] in slots and not over():
+            same, whole = slots[g['of'][big]].same(value)
+            out['counts'] = {'at': list(slots).index(g['of'][big]), 'same': same, 'whole': whole}
         return out
 
     out = [one(k) for k in top]

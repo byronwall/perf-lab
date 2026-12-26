@@ -348,6 +348,7 @@ def flush(ts):
 def begin(ts, n, root, t):
     flush(ts)
     ts.node, ts.root, ts.t0, ts.running = n, root, t, True
+    enter(ts.tid, n)
 
 
 def stop(ts, t):
@@ -387,6 +388,9 @@ class Root:
 
 
 def open_root(kind, name, t0, first, parent=None):
+    if VARS and not roots:
+        perfly_vars.looked[0] = 0  # the first event: what is in the variables before it is not its work
+        attempt('variables', perfly_vars.look, now())
     r = Root(kind, name, t0, first)
     with lock:
         i = len(roots)
@@ -438,6 +442,76 @@ def end_root(ts, i, root=CMD, failed=False):
         before = ts.node
         stop(ts, t)
         begin(ts, node(TICK, 'after the request', t, before, -1, root, -1), root, t)
+
+
+# ---------------------------------------------------------------- which run made a list longer
+
+enter = perfly_vars.enter if VARS else lambda thread, step: None  # each edge of a run. `begin` calls it, and so does what ends a run without it
+IDLE, NO_RUN = None, perfly_vars.BETWEEN
+
+
+def parked(fn):
+    """A call in C that blocks its thread. Until it returns, no code of the program runs on that thread, so what changes is the work of another one."""
+    if not VARS:
+        return fn
+
+    def call(*a, **k):
+        try:
+            tid = tls.state.tid
+        except AttributeError:
+            return fn(*a, **k)
+        step = perfly_vars.active.get(tid, IDLE)
+        if step is IDLE:  # such as an event loop between its callbacks
+            return fn(*a, **k)
+        enter(tid, IDLE)
+        try:
+            return fn(*a, **k)
+        finally:
+            enter(tid, step)
+    return call
+
+
+puts = {}  # id of a thing in a queue -> [the root that put it there, how often]. The same thing, such as a number, can be there two times
+takers = set()  # nodes that took a thing of another root: from then on they can work for that one
+
+
+@safe
+def put_by(item):
+    if VARS:
+        root = here()
+        had = puts.setdefault(id(item), [root, 0])
+        had[1] += 1
+        if had[0] != root:
+            had[0] = None
+
+
+@safe
+def taken(item, pool=False):
+    had = puts.get(id(item))
+    if had is not None:
+        had[1] -= 1
+        if not had[1]:
+            puts.pop(id(item), None)
+        if had[0] != CMD and had[0] != here() and not pool:
+            takers.add(state().node)
+
+
+def hook_queue(m):
+    def put(orig):
+        def put(self, item, *a, **k):
+            put_by(item)
+            return orig(self, item, *a, **k)
+        return put
+
+    def get(orig):
+        def get(self, *a, **k):
+            item = orig(self, *a, **k)
+            taken(item)
+            return item
+        return get
+    if VARS:
+        patch('queue', m.Queue, 'put', put)
+        patch('queue', m.Queue, 'get', get)
 
 
 # ---------------------------------------------------------------- blocking calls
@@ -661,7 +735,7 @@ class Lock(metaclass=LockMeta):
         hidden, ts.hide = ts.hide, True
         ok = False
         try:
-            ok = self._l.acquire(True, timeout)
+            ok = parked(self._l.acquire)(True, timeout)
         finally:
             ts.hide = hidden
             self._waiters.remove(token)
@@ -803,7 +877,7 @@ def hook_threading():
             return orig(self, n)
         return notify
     T.Condition()._waiters
-    patch(h, T.Condition, 'wait', wait)
+    patch(h, T.Condition, 'wait', lambda orig: wait(parked(orig)))
     patch(h, T.Condition, 'notify', notify)
 
     @safe
@@ -884,15 +958,20 @@ def hook_threading():
         def _bootstrap_inner(self):
             info = note_of(self)
             ts = state()
-            if not first_node(self, ts, info):
-                return orig(self)
+            # A worker of a pool runs code of the program only in its jobs and in `named_pool`.
+            enter(ts.tid, IDLE if getattr(getattr(self, '_target', None), '__module__', '') == 'concurrent.futures.thread' else NO_RUN)
             try:
-                return orig(self)
+                if not first_node(self, ts, info):
+                    return orig(self)
+                try:
+                    return orig(self)
+                finally:
+                    t = now()
+                    info[4], info[5] = t, ts.node
+                    stop(ts, t)
+                    ts.node = -1
             finally:
-                t = now()
-                info[4], info[5] = t, ts.node
-                stop(ts, t)
-                ts.node = -1
+                enter(ts.tid, IDLE)
         return _bootstrap_inner
 
     def join(orig):
@@ -914,8 +993,8 @@ def hook_threading():
         return join
     patch(h, T.Thread, 'start', start)
     patch(h, T.Thread, '_bootstrap_inner', bootstrap)
-    patch(h, T.Thread, 'join', join)
-    patch(h, T, '_shutdown', blocking('other', 'threading._shutdown', lambda a, k: 'threads that are still alive at exit'))
+    patch(h, T.Thread, 'join', lambda orig: join(parked(orig)))
+    patch(h, T, '_shutdown', lambda orig: blocking('other', 'threading._shutdown', lambda a, k: 'threads that are still alive at exit')(parked(orig)))
 
 
 # ---------------------------------------------------------------- asyncio
@@ -1036,7 +1115,12 @@ def hook_asyncio(asyncio):
         def _run(self):
             e = pend.get(id(self))
             if e is None:
-                return orig(self)
+                tid = state().tid
+                enter(tid, NO_RUN)
+                try:
+                    return orig(self)
+                finally:
+                    enter(tid, IDLE)
             n, root, settled, info, reader = e
             ts = state()
             if ts.linger is not None:
@@ -1044,11 +1128,13 @@ def hook_asyncio(asyncio):
             if ts.settles:
                 ts.settles = {}
             ts.node, ts.root, ts.settled, ts.io, ts.running = n, root, settled, reader is not None, True
+            enter(ts.tid, n)
             ts.t0 = (clock() + OFF) // 1000
             try:
                 return orig(self)
             finally:
                 t1 = (clock() + OFF) // 1000
+                enter(ts.tid, IDLE)
                 runs.extend((ts.node, ts.tid, ts.t0, t1, ts.turn))
                 ts.last, ts.end = ts.node, t1
                 ts.running = ts.io = False
@@ -1171,11 +1257,13 @@ def in_loop(ts, fn, args, type_):
     ts.loop += 1
     ts.isloop = True
     ts.end = ts.poll = 0
+    enter(ts.tid, IDLE if type_ == 'asyncio event loop' else NO_RUN)  # another loop runs code that is not seen
     try:
         return fn(*args)
     finally:
         ts.loop -= 1
         ts.node = -1
+        enter(ts.tid, NO_RUN)
         if outer:
             after_loop(ts, t0, type_, outer, sys._getframe(2))
 
@@ -1308,6 +1396,7 @@ def hook_locks(locks, queues):
             p = note_of(self)
             if p and p[1] is not None:
                 took(self, p, item)
+            taken(item, bool(p and p[0]))
             return item
         return get_nowait
 
@@ -1316,6 +1405,7 @@ def hook_locks(locks, queues):
             p = note_of(self)
             if p and p[1]:
                 gave(self, p, item)
+            put_by(item)
             return orig(self, item)
         return put_nowait
     Q = queues.Queue
@@ -1658,8 +1748,23 @@ def executor(self, f, kind):
 
 
 def named_pool(kind):
+    def first(fn):
+        """The initializer of a pool of threads: code of the program that is in no job."""
+        def initializer(*a):
+            tid = state().tid
+            enter(tid, NO_RUN)
+            try:
+                return fn(*a)
+            finally:
+                enter(tid, IDLE)
+        return initializer
+
     def make(orig):
         def __init__(self, *a, **k):
+            if VARS and kind == 'threads' and k.get('initializer'):
+                k['initializer'] = first(k['initializer'])
+            elif VARS and kind == 'threads' and len(a) > 2 and a[2]:
+                a = (*a[:2], first(a[2]), *a[3:])
             orig(self, *a, **k)
             try:
                 executor(self, sys._getframe(1), kind)
@@ -1723,6 +1828,23 @@ def hook_thread_pool(m):
                 gap(f'ThreadPoolExecutor: {e!r}')
             return orig(self, fn, *a, **k)
         return submit
+
+    telling = set()
+
+    def settled(orig):
+        def _invoke_callbacks(self):
+            ts = state()
+            if ts.linger is None or ts.tid in telling:
+                return orig(self)
+            telling.add(ts.tid)
+            try:
+                return orig(self)
+            finally:  # the job on this thread is over, and what waited for it was told
+                telling.discard(ts.tid)
+                enter(ts.tid, IDLE)
+        return _invoke_callbacks
+    from concurrent.futures import Future
+    patch(m.__name__, Future, '_invoke_callbacks', settled)
     patch(m.__name__, m.ThreadPoolExecutor, '__init__', named_pool('threads'))
     patch(m.__name__, m.ThreadPoolExecutor, 'submit', submit)
 
@@ -1797,6 +1919,7 @@ def hook_process_pool(m):
             finally:
                 stop(ts, now())
                 ts.node = -1
+                enter(ts.tid, NO_RUN)
         setattr(future, name, set_it)
 
     def submit(orig):
@@ -1956,7 +2079,7 @@ def hook_socket(m):
 
     def only_blocking(type_, detail):
         def make(orig):
-            slow = blocking('net', type_, detail)(orig)
+            slow = blocking('net', type_, detail)(parked(orig))
 
             def call(self, *a):
                 return orig(self, *a) if self.gettimeout() == 0 else slow(self, *a)
@@ -1982,11 +2105,11 @@ def hook_selectors(m):
     for name in ('SelectSelector', 'PollSelector', 'EpollSelector', 'KqueueSelector', 'DevpollSelector'):
         cls = getattr(m, name, None)
         if cls is not None and 'select' in cls.__dict__:
-            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
+            patch('selectors', cls, 'select', lambda orig: blocking('other', 'select', lambda a, k: 'whichever socket is ready first')(parked(orig)))
 
 
 def hook_select(m):
-    patch('select', m, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
+    patch('select', m, 'select', lambda orig: blocking('other', 'select', lambda a, k: 'whichever socket is ready first')(parked(orig)))
 
 
 def is_local(host):
@@ -2184,8 +2307,12 @@ def hook_anyio(m):
     patch('anyio', L, 'release_on_behalf_of', release)
 
 
-def not_seen(line):
-    return lambda m: gap(line)
+def not_seen(line, mixes=False):
+    """`mixes`: it switches between events inside one run, so nobody can say what a run did."""
+    def hook(m):
+        gap(line)
+        perfly_vars.strange[0] |= mixes
+    return hook
 
 
 HOOKS = {
@@ -2196,6 +2323,7 @@ HOOKS = {
     'multiprocessing.queues': hook_mp_queues,
     'multiprocessing.connection': hook_mp_connection,
     'multiprocessing.pool': not_seen('Jobs of a multiprocessing.Pool are not linked to the code that asked for them.'),
+    'queue': hook_queue,
     'subprocess': hook_subprocess,
     'socket': hook_socket,
     'ssl': hook_ssl,
@@ -2217,14 +2345,16 @@ HOOKS = {
     'django.core.handlers.wsgi': hook_wsgi_class('WSGIHandler'),
     'gunicorn.app.base': hook_gunicorn,
     'aiohttp.web': not_seen('Requests to an aiohttp server are not roots.'),
-    'gevent': not_seen('gevent switches greenlets inside one thread: their waits are not seen.'),
-    'trio': not_seen('The tasks of trio are not seen.'),
-    'nest_asyncio': not_seen('nest_asyncio runs a loop inside a callback: the times of the outer callback are wrong.'),
+    'gevent': not_seen('gevent switches greenlets inside one thread: their waits are not seen.', True),
+    'trio': not_seen('The tasks of trio are not seen.', True),
+    'nest_asyncio': not_seen('nest_asyncio runs a loop inside a callback: the times of the outer callback are wrong.', True),
 }
 
 
 def hook_time():
     def sleep(orig):
+        orig = parked(orig)
+
         def sleep(seconds, /):
             try:
                 ts = tls.state
@@ -2245,7 +2375,7 @@ def hook_time():
 
 def hook_os():
     def waitpid(orig):
-        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[0], ('a child process',))[0])(orig)
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[0], ('a child process',))[0])(parked(orig))
 
         def waitpid(pid, options, /):
             return slow(pid, options) if options == 0 else orig(pid, options)
@@ -2253,7 +2383,7 @@ def hook_os():
     patch('os.waitpid', os, 'waitpid', waitpid)
 
     def waitid(orig):  # asyncio uses it from 3.15 on
-        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[1], ('a child process',))[0])(orig)
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[1], ('a child process',))[0])(parked(orig))
 
         def waitid(idtype, id, options, /):
             return orig(idtype, id, options) if options & os.WNOHANG else slow(idtype, id, options)
@@ -2356,7 +2486,7 @@ def sampler(wake, gone):
         except Exception as e:
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
-        lengths = VARS
+        lengths, unknown = VARS, set()
         while not wake.acquire(True, SAMPLE_S):
             if rss:
                 readings.extend((now(), rss()))
@@ -2367,6 +2497,9 @@ def sampler(wake, gone):
                     lengths = False
                     gap(f'The lengths of variables are not read any more: {type(e).__name__}')
             frames = sys._current_frames()
+            unknown, had = {i for i in frames if i not in live and i != me}, unknown
+            if unknown & had:  # not only one that starts now
+                perfly_vars.strange[0] = True
             for ident, f in frames.items():
                 ts = live.get(ident)
                 if ts is None or ident == me:
@@ -2453,6 +2586,8 @@ def after_fork():
     for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
     perfly_vars.forget()
+    puts.clear()
+    takers.clear()
     for d in (open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -2696,6 +2831,8 @@ def write(unread):
     for pid, (line, is_python) in children.items():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
+    if perfly_vars.failed[0]:
+        gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
     out = {
         'pid': os.getpid(), 'ppid': PARENT, 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
@@ -2712,7 +2849,7 @@ def write(unread):
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
-        **({'unread': True} if unread else {}),
+        **({'unread': True} if unread else {'counts': perfly_vars.counts(at), 'takers': [at[n] for n in takers if n in at]} if VARS else {}),
     }
     for s in out['spans']:
         if 'hold' in s['attrs']:
