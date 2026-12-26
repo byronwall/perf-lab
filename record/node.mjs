@@ -9,16 +9,17 @@ import { errorMonitor } from 'node:events';
 import { closeSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
 import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
+import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
 
 const OUT = process.env.PERFLY_OUT;
 const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
 const LIGHT = process.env.PERFLY_MODE === 'light'; // no stack for each await
-const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
+const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, MOST_STATEMENTS = 20_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -92,26 +93,54 @@ const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
 function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
 function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
-function openSpan(name, attrs = {}) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
+function openSpan(name, attrs = {}, line = true) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: line ? stack(openSpan) : -1 }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
 function ask(res) { if (writing || full) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
 function grant(h) { put(GRANT, h, 0, 0, now()); }
 function release(h) { if (h != null && h >= 0) put(RELEASE, h, 0, 0, now()); }
-/** Wraps a call that returns a promise or takes a callback last, and times it as a named part. */
+let within = false; // a call of `fs` that is made by another one, such as the open of writeFile
+/** Wraps a call that returns a promise or takes a callback last, and times it as a named part. With no label, the call is not recorded. */
 function timed(owner, method, label) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
   const w = { [method](...a) {
-    if (writing || (method === 'readFileSync' && /^file:|node_modules/.test(String(a[0])))) return f.apply(this, a);
-    const s = openSpan(...label(a, this)), cb = a.at(-1), end = () => closeSpan(s);
-    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; return f.apply(this, a); }
-    const outer = made, mine = made = new WeakMap(); let r; try { r = f.apply(this, a); } catch (e) { end(); throw e; } finally { made = outer; }
+    if (writing || within || (method === 'readFileSync' && /^file:|node_modules/.test(String(a[0])))) return f.apply(this, a);
+    const l = label(a, this); if (!l) return f.apply(this, a);
+    const s = openSpan(...l), cb = a.at(-1), end = () => closeSpan(s), fs = l[1].io === 'fs';
+    if (typeof cb === 'function') { a[a.length - 1] = function (...r) { end(); return cb.apply(this, r); }; within = fs; try { return f.apply(this, a); } finally { within = false; } }
+    const outer = made, mine = made = new WeakMap(); let r; within = fs; try { r = f.apply(this, a); } catch (e) { end(); throw e; } finally { made = outer; within = false; }
     // Nothing is attached to the program's promise: a handler would hide a failure that it does not catch, or change the order.
     const id = r instanceof Promise ? mine.get(r) : undefined;
     // Settled already, such as a call that was cancelled before it began. A promise that follows another settles again later, so it stays in `ends`.
     if (id === undefined || settled.has(id)) end(); if (id !== undefined) ends.set(id, s);
     if (!made) settled.clear();
     return r;
+  } }[method];
+  Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
+}
+
+// What tells two calls with one name apart: the folder when it is not the first one, and a number for each other environment and database.
+const cwd = () => { try { return process.cwd(); } catch { return ''; } }, HOME = cwd(), ids = new Map(), objects = new WeakMap(); let others = 0;
+const idOf = k => { const m = k && typeof k === 'object' ? objects : ids; let n = m.get(k); if (n === undefined) m.set(k, n = ++others); return n; };
+const place = (dir = cwd()) => dir === HOME ? {} : { cwd: String(dir) };
+function childAttrs(dir, env) { // env: the texts NAME=value
+  const all = Object.keys(process.env).length, own = env?.filter(p => { const i = p.indexOf('=', 1); return process.env[p.slice(0, i)] !== p.slice(i + 1); });
+  return { io: 'child', ...place(dir ? resolve(String(dir?.href ? fileURLToPath(dir) : dir)) : undefined), ...(own && (own.length || env.length !== all) ? { env: idOf(`${env.length}\n${own.sort().join('\n')}`) } : {}) };
+}
+
+/** A statement of a database that answers at once. A loop can send one 60,000 times. So the same one sent again, with nothing else in the log
+ *  since then, is one span: `times` it was sent, and `us` in the calls. */
+let sent = {}, statements = 0;
+function query(owner, method, of) {
+  const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
+  const w = { [method](...a) {
+    if (writing) return f.apply(this, a);
+    const [text, db] = of(this, a), more = sent.mark === count && sent.text === text && sent.db === db, t = now();
+    if (!more) sent = { text, db, mark: -1, s: openSpan(text, { io: 'db', db: idOf(db), times: 0, us: 0 }, ++statements <= MOST_STATEMENTS) };
+    const x = sent;
+    try { return f.apply(this, a); } finally {
+      if (x.s >= 0 && !writing) { const e = now(), k = spans[x.s].attrs; k.times++; k.us += (e - t) * 1000; if (more && x.mark === count) cur[at - 1] = e; else put(SPANEND, x.s, 0, 0, e); x.mark = count; }
+    }
   } }[method];
   Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
 }
@@ -134,24 +163,50 @@ function hooks() {
   subscribe('http.client.request.start', ({ request: q }) => begin(q, `${q.method} ${q.host}${url(q.path)}`));
   subscribe('http.client.response.finish', ({ request: q }) => end(q));
 
-  const get = process.getBuiltinModule, fs = get('fs'), short = p => String(p?.path ?? p).replace(process.cwd() + '/', '');
-  attempt('File names', () => { for (const [o, l] of [[fs.promises, ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'open', 'mkdir', 'rm', 'rename', 'copyFile', 'access']], [fs, ['readFile', 'writeFile', 'appendFile', 'readdir', 'readFileSync', 'writeFileSync', 'readdirSync']]]) for (const m of l) timed(o, m, a => [`${m} ${short(a[0])}`, { io: 'fs' }]); });
+  const get = process.getBuiltinModule, fs = get('fs');
+  const short = p => { if (typeof p === 'number' || p?.fd !== undefined) return 'an open file'; if (p?.href) try { p = fileURLToPath(p); } catch {} return String(p?.path ?? p).replace(cwd() + '/', ''); };
+  // Every call that changes a file, so that a read after it is known to be a new one. What goes through an open file is not seen, only that it was opened for that.
+  const CHANGES = /^(writeFile|appendFile|copyFile|cp|rename|rm|rmdir|unlink|mkdir|mkdtemp|link|symlink|truncate|open|l?utimes|l?chmod|l?chown)(Sync)?$/, opened = f => typeof f === 'number' ? (f & 0xe03) !== 0 : typeof f === 'string' && !/^rs?$/.test(f); // 0xe03: write, create, empty
+  attempt('File names', () => { for (const [o, asks] of [[fs.promises, /^(readFile|readdir|stat|access)$/], [fs, /^(readFile|readdir)(Sync)?$/]]) for (const m of Object.keys(o)) if (asks.test(m) || CHANGES.test(m)) timed(o, m, a => {
+    const write = /^open/.test(m) && opened(a[1]); if (o === fs && /^open/.test(m) && !write) return;
+    return [`${m} ${short(a[0])}`, { io: 'fs', ...place(), ...(write ? { write: 1 } : {}), ...(a[1]?.recursive && /^readdir/.test(m) ? { deep: 1 } : {}) }];
+  }); });
   attempt('Child processes', () => {
-    const P = get('child_process').ChildProcess.prototype, spawn = P.spawn;
+    const C = get('child_process'), P = C.ChildProcess.prototype, spawn = P.spawn;
     P.spawn = function (o) {
       if (writing) return spawn.call(this, o);
-      const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), { io: 'child' }), r = ref();
+      const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), childAttrs(o.cwd, o.envPairs)), r = ref();
       if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERFLY_ROOT=${r}`);
       this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once(errorMonitor, () => closeSpan(s));
-      return spawn.call(this, o);
+      const out = spawn.call(this, o); if (s >= 0 && this.pid) spans[s].attrs.pid = this.pid; return out;
     };
+    for (const m of ['execSync', 'execFileSync', 'spawnSync']) {
+      const f = C[m], w = { [m](...a) {
+        if (writing) return f.apply(this, a);
+        const args = Array.isArray(a[1]) ? a[1] : [], o = a.slice(1).find(x => x && typeof x === 'object' && !Array.isArray(x)) ?? {}, shell = m === 'execSync' || o.shell;
+        const s = openSpan([...(shell ? [typeof shell === 'string' ? shell : '/bin/sh', '-c'] : []), a[0], ...args].join(' ').slice(0, 300), { ...childAttrs(o.cwd, o.env && Object.entries(o.env).filter(([, v]) => v !== undefined).map(([k, v]) => `${k}=${v}`)), ...(o.input != null ? { input: 1 } : {}) });
+        let exit = 0; try { const out = f.apply(this, a); if (m === 'spawnSync') exit = out.status ?? 'signal'; return out; } catch (e) { exit = e?.status ?? 'signal'; throw e; } finally { closeSpan(s, { exit }); }
+      } }[m];
+      Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); C[m] = w;
+    }
   });
-  attempt('SQLite statements', () => { const q = get('sqlite'); if (q) { const sql = new WeakMap(), D = q.DatabaseSync.prototype, prep = D.prepare; D.prepare = function (t, ...a) { const s = prep.call(this, t, ...a); sql.set(s, t); return s; }; timed(D, 'exec', a => [a[0], { io: 'db' }]); for (const m of ['all', 'get', 'run']) timed(q.StatementSync.prototype, m, (_, s) => [sql.get(s) ?? 'statement', { io: 'db' }]); } });
+  attempt('SQLite statements', () => {
+    // Some versions of Node warn when it is loaded. We load it for every program, so the warning waits until the program uses it.
+    const warn = process.emitWarning, held = [], late = () => { for (const a of held.splice(0)) process.emitWarning(...a); };
+    let q; process.emitWarning = (...a) => { held.push(a); }; try { q = get('node:sqlite'); } finally { process.emitWarning = warn; }
+    if (!q) return;
+    const sql = new WeakMap(), D = q.DatabaseSync.prototype, prep = D.prepare, store = D.createTagStore; let tags = false;
+    D.prepare = function (t, ...a) { late(); const s = prep.call(this, t, ...a); sql.set(s, [t, this]); return s; };
+    query(D, 'exec', (d, a) => { late(); return [String(a[0]), d]; });
+    for (const m of ['applyChangeset', 'deserialize']) query(D, m, d => [m, d]);
+    for (const m of ['all', 'get', 'run', 'iterate']) query(q.StatementSync.prototype, m, s => sql.get(s) ?? ['statement', q]);
+    if (store) D.createTagStore = function (...a) { const s = store.apply(this, a); if (!tags) { tags = true; for (const m of ['all', 'get', 'run', 'iterate']) query(Object.getPrototypeOf(s), m, (x, a) => [a[0]?.join?.('?') ?? 'statement', x]); } return s; };
+  });
   syncBuiltinESMExports();
 
   const known = {
-    'better-sqlite3'(D) { const S = new D(':memory:').prepare('select 1').constructor.prototype; for (const m of ['all', 'get', 'run']) timed(S, m, (_, s) => [s.source, { io: 'db' }]); },
-    pg(pg) { timed(pg.Client.prototype, 'query', a => [String(a[0]?.text ?? a[0]), { io: 'db' }]); },
+    'better-sqlite3'(D) { const S = new D(':memory:').prepare('select 1').constructor.prototype; for (const m of ['all', 'get', 'run', 'iterate']) query(S, m, s => [s.source, s.database]); query(D.prototype, 'exec', (d, a) => [String(a[0]), d]); },
+    pg(pg) { timed(pg.Client.prototype, 'query', (a, c) => [String(a[0]?.text ?? a[0]), { io: 'db', db: idOf(`${c.host}:${c.port}/${c.database}`) }]); },
     'pg-pool'(P) {
       const C = P.prototype.connect, pools = new WeakMap();
       P.prototype.connect = function (cb) {
@@ -281,16 +336,16 @@ function compact(nodes, runs, roots, spans) {
 
 function build(end, last) {
   const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
-  const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
+  const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url, folder = u => new URL(u, home).href.replace('file://', ''), OURS = folder('.'), SDK = folder('../sdk/'), mine = f => frames[f].file.startsWith(OURS);
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
-    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perfly\/sdk\//.test(file) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
+    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perfly\/sdk\//.test(file) || file.startsWith(SDK) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
     return f;
   };
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
   const parsed = i => {
     if (i < 0) return -1; const t = textOf(errors[i]); if (text.has(t)) return text.get(t);
-    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
+    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(?:async )?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
     const s = l.length ? stackOf(l) : -1; text.set(t, s); return s;
   };
   const make = (kind, type, t, creator, root, io) => nodes.push({ kind, type, init: us(t), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...(io ? { io: { kind: io, detail: '' } } : {}) }) - 1;
@@ -343,7 +398,8 @@ function build(end, last) {
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
       case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
       case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
-      case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
+      case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs, stack: parsed(spans[a].stack) };
+        const k = S[a].attrs; if (k.times === 1) { delete k.times; delete k.us; } else if (k.times) k.us = Math.round(k.us);
         // Node makes the handles of a child just before it starts it.
         if (spans[a].attrs.io === 'child') for (let k = nodes.length - 1; k >= 0 && nodes[k].creator === S[a].node; k--) if (nodes[k].io?.kind === 'child' && !nodes[k].io.detail) nodes[k].io.detail = spans[a].name;
         break;
@@ -356,6 +412,7 @@ function build(end, last) {
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
   if (errors.length >= MOST_AWAITS) gaps.push(`The program made very many async steps. After the first ${MOST_AWAITS.toLocaleString('en')}, an await has no source line.`);
+  if (statements > MOST_STATEMENTS) gaps.push(`The program sent very many statements to a database. After the first ${MOST_STATEMENTS.toLocaleString('en')}, a statement has no source line.`);
   const lastNode = top()?.node ?? runs.at(-1)?.node ?? boot; close(end);
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
@@ -372,7 +429,7 @@ function build(end, last) {
     // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perfly/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(mine); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
   const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
@@ -381,7 +438,7 @@ function build(end, last) {
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that `w` passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perfly/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
   return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
