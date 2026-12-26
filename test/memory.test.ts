@@ -85,7 +85,7 @@ test('memory: what stays is what the full collections left', () => {
 test('memory: the snapshots at the end are the last points of what stays, and say if it grows', () => {
   const gc = (thread: number) => ([t, mb, small]: number[]) => ({ kind: 'gc', detail: small ? 'minor' : 'major', thread, t0: t - 1, t1: t, before: 91e6, after: mb * 1e6 });
   const snapshot = (pid: number, mb: number, end: number) => ({ pid, end, total: (mb + 5 + 2) * 1e6, outside: 5e6, variables: [], smaller: { n: 0, bytes: 0 }, rest: { unnamed: mb * 1e6, code: 5e6, node: 0, recorder: 2e6 } });
-  const E = 1e6, make = (left: number[][], page: number[][], kept: object[], began = 0) => { const rec = { ...blank, meta: { end: E }, roots: [{ t0: began }], threads: [{ pid: 7, name: 'main' }, { pid: 8, name: 'page' }], memory: [0, 1].flatMap(thread => [0, E].map(t => ({ t, thread, heap: thread ? 30e6 : 90e6, rss: -1, buffers: 0 }))), pauses: [...left.map(gc(0)), ...page.map(gc(1))], kept } as unknown as Recording, m = memory(rec); return { m, k: keeps(rec, m)! }; };
+  const E = 1e6, make = (left: number[][], page: number[][], kept: object[], began = 0, runs: object[] = []) => { const rec = { ...blank, meta: { end: E }, roots: [{ t0: began }], runs, threads: [{ pid: 7, name: 'main' }, { pid: 8, name: 'page' }], memory: [0, 1].flatMap(thread => [0, E].map(t => ({ t, thread, heap: thread ? 30e6 : 90e6, rss: -1, buffers: 0 }))), pauses: [...left.map(gc(0)), ...page.map(gc(1))], kept } as unknown as Recording, m = memory(rec); return { m, k: keeps(rec, m)! }; };
   const mid = (mb: number[]) => mb.map((v, i) => [3e5 + i * 1e5, v]);
   const trend = (left: number[][], page: number[][] = []) => make([...left, [8e5, 40]], page, [snapshot(7, 40, E)]).k.trend;
   assert.deepEqual([trend(mid([10, 15, 20, 25])), trend(mid([39, 41, 40, 40])), trend(mid([80, 80, 80, 80, 80])), trend([[5e5, 39]])], ['grows', 'level', 'falls', undefined]);
@@ -98,5 +98,8 @@ test('memory: the snapshots at the end are the last points of what stays, and sa
   // A process that ended before another began an event does not count for the end. A server does whose wrapper only waited for its snapshot.
   const two = make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)], 5e5).k; assert.deepEqual([two.total, two.earlier!.total, two.earlier!.ended], [45e6, 35e6, true]);
   assert.equal(make([], [], [snapshot(7, 40, E), snapshot(8, 30, 9e5)], 5e5).k.total, 80e6);
+  // A build that works on after its child has no new event. A wrapper that waits runs almost nothing.
+  const after = (ms: number) => make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)], 0, [{ thread: 0, t0: 0, t1: 3e5 + ms * 1e3 }]).k.total;
+  assert.deepEqual([after(500), after(20)], [45e6, 80e6]);
   assert.equal(make([], [], [snapshot(7, 40, 2e5), snapshot(8, 30, 3e5)], 5e5).k.total, 80e6);
 });

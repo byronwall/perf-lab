@@ -145,10 +145,12 @@ export type Keeps = { /** How many processes. */ n: number; /** When the first o
   /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
 /** Whether a time is the end of the recording. */
 export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
-/** What the snapshots of all processes say together. A process that ended before another one began an event is from another time, so it does not
- *  count for the end. A server that a wrapper started does count: the wrapper ends later only because it waits for the server's snapshot. */
+/** What the snapshots of all processes say together. A process is from another time, and does not count for the end, when
+ *  another one began an event after it ended, or when the others ran for more than a quarter of the time that was left. A server that a wrapper
+ *  started does count: the wrapper ends later only because it waits for the server's snapshot. */
 export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
-  const { end } = rec.meta, earlier = (k: Kept) => !atEnd(rec, k.end) && rec.roots.some(r => r.t0 > k.end), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
+  const { end } = rec.meta, ranAfter = (k: Kept) => rec.runs.reduce((s, r) => s + (r.t1 > k.end && rec.threads[r.thread].pid !== k.pid ? r.t1 - Math.max(r.t0, k.end) : 0), 0);
+  const earlier = (k: Kept) => !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
     return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
