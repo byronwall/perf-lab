@@ -41,7 +41,8 @@ export function draw(dir: string, o: { finding?: string; before?: string }): { f
       const out = join(dir, `picture-${b ? 'change' : f!.id}-${theme}`), data = JSON.stringify({ ...what, ...more, theme } satisfies Picture).replaceAll('<', '\\u003c');
       writeFileSync(html, template.replace('__PERFLY_DATA__', () => `picture:${data}`));
       const svg = /<svg[^>]*id="picture"[\s\S]*?<\/svg>/.exec(run('--dump-dom'))?.[0]; if (!svg) throw new Error('Chrome did not draw the picture');
-      writeFileSync(`${out}.svg`, svg.replace(' id="picture"', '')); run('--force-device-scale-factor=2', `--screenshot=${resolve(out)}.png`); files.push(`${out}.png`, `${out}.svg`);
+      writeFileSync(`${out}.svg`, svg.replace(' id="picture"', '').replaceAll('&nbsp;', '&#160;')); // Chrome writes HTML, and XML has no name for this space
+      run('--force-device-scale-factor=2', `--screenshot=${resolve(out)}.png`); files.push(`${out}.png`, `${out}.svg`);
     }
   } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
   return { files, link: pathToFileURL(resolve(page)).href + hash, says: b ? headline(compare(b, a)).title : f!.title };
