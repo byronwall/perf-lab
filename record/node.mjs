@@ -187,19 +187,20 @@ function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) re
 /** Who makes objects, in slices, so that each allocation has a time range. V8 ends a slice with one full collection. It is ours, not the
  *  program's: the recording says when we held the thread, and its readers never blame the program for that time. What the collection left is a
  *  real reading of the heap.
- *  Cost: a slice begins only when its likely cost and that of all before it are at most SHARE of the time so far. The first has nothing to go
- *  by, so it counts 5 ms and 0.6 ms for each MB on the heap: the most that a large heap took on a busy M3 Pro. Later ones go by the last two.
+ *  Cost: a slice begins only when its likely cost and that of all before it are at most 1.5% of the time so far, so that one that takes longer
+ *  still stays under 2% in nearly all recordings. A busy machine can make one take three times as long. Then the next ones wait, and only a recording that ends soon after it is over 2%.
+ *  The first has nothing to go by, so it counts 5 ms and 0.2 ms for each MB on the heap, our own part included. What costs time is what stays. So later ones go by what the last one left and an eighth of the rest. Their rate is one and a half times the middle one of the last three: one slow one says little, and what it took is counted anyway.
  *  The gap also grows with the time so far, so that an hour has a few hundred slices.
- *  When it is due, it waits half a second for an idle loop with no open event, then for an idle loop. A program that is never idle gets its
- *  slice after two seconds, between two callbacks. */
-const FIRST = 1000, GAP = 500, SHARE = 0.02, slices = [], rates = [];
+ *  When it is due, it waits a quarter of a second for an idle loop with no open event, then for an idle loop. A program that is never idle gets its
+ *  slice after one second, between two callbacks. */
+const FIRST = 1000, GAP = 500, SHARE = 0.015, slices = [], rates = [];
 const sample = () => post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-let sliceAt = 0, spent = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, ranAt = 0;
+let sliceAt = 0, spent = 0, stays = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, ranAt = 0;
 /** The least on the heap in this half second and in the one before. The time of a collection goes by what lives, and garbage can be most of the heap. */
 let low = [Infinity, Infinity], lowAt = -Infinity;
 /** The earliest time for the next slice. */
 function due(t) {
-  const mb = Math.min(process.memoryUsage().heapUsed, ...low) / 1e6, cost = rates.length ? 1 + mb * 1.25 * Math.max(...rates) : 5 + mb * 0.6, past = t - START;
+  const mb = Math.min(process.memoryUsage().heapUsed, ...low) / 1e6, cost = rates.length ? 1 + (stays + Math.max(0, mb - stays) / 8) * 1.5 * [...rates].sort((x, y) => x - y)[rates.length - 1 >> 1] : 5 + mb * 0.2, past = t - START;
   // While the program did nothing at all, there is little to tell.
   return Math.max(START + FIRST, sliceAt + Math.max(GAP, past / (count === seen ? 10 : 40)), START + (spent + cost) / SHARE);
 }
@@ -209,19 +210,19 @@ function arm(ms) { arming = true; try { timer = later(look, ms).unref(); } final
 function look() {
   if (writing || full) return;
   const t = now(), quiet = t - lookAt < 300 && ran - ranAt < 2; lookAt = t; ranAt = ran; // Node's own idle time is wrong here: the signals of the CPU sampler cut it
-  const at = due(t); if (t < at) { dueAt = -1; late = at + 2500; return arm(Math.min(at - t, 250)); }
+  const at = due(t); if (t < at) { dueAt = -1; late = at + 1200; return arm(Math.min(at - t, 250)); }
   if (dueAt < 0) dueAt = t;
-  const waited = t - dueAt; if (quiet && (!openRoots || waited > 500) || waited > 2000) { slice(t); if (late === Infinity) return; }
+  const waited = t - dueAt; if (quiet && (!openRoots || waited > 250) || waited > 1000) { slice(t); if (late === Infinity) return; }
   arm(15);
 }
 function slice(t) {
-  const at = due(t); late = at + 2500; if (t < at) return;
+  const at = due(t); late = at + 1200; if (t < at) return;
   try {
     const m = process.memoryUsage(), a = now(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, a);
     const head = pack(post('HeapProfiler.stopSampling').profile.head); sample();
     const heap = process.memoryUsage().heapUsed, end = now(); // with what the answer of the profiler left on it
     slices.push({ t0: sliceAt, t1: a, end, heap, before: m.heapUsed, head }); buffers += head.byteLength;
-    spent += end - a; rates.unshift((end - a) / (Math.min(m.heapUsed, ...low) / 1e6)); rates.length = Math.min(2, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
+    spent += end - a; stays = heap / 1e6; rates.unshift((end - a) / stays); rates.length = Math.min(3, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
   } catch (e) { late = Infinity; gaps.push(`What makes objects is recorded only until ${Math.round(t - START)} ms: ${e.message}`); }
 }
 
