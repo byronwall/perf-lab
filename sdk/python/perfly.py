@@ -1,9 +1,9 @@
 """Names what only you know. Without a recorder every call runs your code and does nothing else, so it can stay in the program.
 
-    with perf_lab.root('nightly totals', shop=4):     one thing somebody waits for that is not an HTTP request
-        with perf_lab.span('render page'):            a named part: its time, waits and saving show under this name
-            perf_lab.note(cache='miss', rows=1204)    facts that explain why the slow ones differ
-    perf_lab.named(threading.Lock(), 'price cache')   a name for a lock, semaphore or pool
+    with perfly.root('nightly totals', shop=4):     one thing somebody waits for that is not an HTTP request
+        with perfly.span('render page'):            a named part: its time, waits and saving show under this name
+            perfly.note(cache='miss', rows=1204)    facts that explain why the slow ones differ
+    perfly.named(threading.Lock(), 'price cache')   a name for a lock, semaphore or pool
 
 `root` and `span` are also decorators, and work across an `await`.
 """
@@ -15,7 +15,7 @@ __all__ = ['span', 'root', 'note', 'usable', 'named', 'handoff', 'recording']
 
 
 def _recorder():
-    r = sys.modules.get('perf_lab_record')
+    r = sys.modules.get('perfly_record')
     return r if r and r.installed[0] else None
 
 

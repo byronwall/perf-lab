@@ -70,7 +70,7 @@ const short = (t: string) => { if (!calls.size || !t.includes(' ')) return t; co
 export const callName = (io?: { detail: string }) => io ? calls.get(io.detail) ?? io.detail : '';
 
 /* ---------- places in the code ---------- */
-const RECORDER = /\/perf-lab\/record\//;
+const RECORDER = /\/perfly\/record\//;
 export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) && !f.file.startsWith('async node:');
 /** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };

@@ -28,9 +28,9 @@ console.log('done'); process.exitCode = 3;
 
 /** Runs it with the recorder. A reader that fails must change nothing for the program. */
 async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }, main = 'program.mjs') {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab kept-')), file = join(out, main); for (const name in more) writeFileSync(join(out, name), more[name]);
+  const out = mkdtempSync(join(tmpdir(), 'perfly kept-')), file = join(out, main); for (const name in more) writeFileSync(join(out, name), more[name]);
   try {
-    let code = 0, said = ''; try { execFileSync(process.execPath, [file], { env: { ...recorderEnv(out), PERF_LAB_HEAP: reader }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { ({ status: code, stdout: said } = e as { status: number; stdout: string }); }
+    let code = 0, said = ''; try { execFileSync(process.execPath, [file], { env: { ...recorderEnv(out), PERFLY_HEAP: reader }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { ({ status: code, stdout: said } = e as { status: number; stdout: string }); }
     await heapsRead(out); const files = readdirSync(out).sort().map(f => f.replace(/\d+/, 'N')), heap = readdirSync(out).find(f => f.startsWith('heap-'));
     return { code, said, files, rec: load(out), written: heap ? readFileSync(join(out, heap), 'utf8') : '' };
   } finally { rmSync(out, { recursive: true, force: true }); }

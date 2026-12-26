@@ -17,7 +17,7 @@ async function record(s: Scenario, side: 'before' | 'after', n: number): Promise
   const out = join(here, 'out', s.name, `${side}-${n}`), said = join(out, 'stdout.txt');
   if (!o.keep || !existsSync(said)) {
     empty(out);
-    const cmd = [s.file.endsWith('.py') ? process.env.PERF_LAB_PYTHON ?? 'python3' : process.execPath, join(here, 'programs', s.file), ...s[side].map(String)];
+    const cmd = [s.file.endsWith('.py') ? process.env.PERFLY_PYTHON ?? 'python3' : process.execPath, join(here, 'programs', s.file), ...s[side].map(String)];
     const paced = pace(out, { title: s.name, command: cmd.join(' ') });
     let text = '';
     const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(out), stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000 });

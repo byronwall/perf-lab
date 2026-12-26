@@ -70,10 +70,10 @@ const changed = ({ rec }: Analysis) => [...new Set([...rec.frames.filter(f => f.
 
 /** Writes `page.html` into the folder of a recording and returns its path. `before`: a folder to compare it with; the page then holds both. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir)), before?: string): string {
-  if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
+  if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perfly folder.');
   const b = before === undefined ? undefined : analyze(load(before)), all = b && compare(b, a), slim = (f: Finding): Finding => ({ ...f, change: undefined, evidence: [], roots: [], cost: [{ root: -1, us: f.cost.reduce((s, c) => s + c.us, 0) }] });
   const both: PageData['compare'] = all && { result: { ...all, gone: all.gone.map(f => slim(f)), fresh: all.fresh.map(f => slim(f)), still: all.still.map(([x, y]) => [slim(x), slim(y)]) }, before: about(b!, before!), after: about(a, dir) };
-  const out = join(dir, 'page.html'), page = readFileSync(TEMPLATE, 'utf8').replace('__PERF_LAB_DATA__', () => payload(a, dir, both));
+  const out = join(dir, 'page.html'), page = readFileSync(TEMPLATE, 'utf8').replace('__PERFLY_DATA__', () => payload(a, dir, both));
   writeFileSync(out, b ? page.replace('<script id="recording"', () => `<script id="before" type="text/plain">${payload(b, before!, both)}</script>\n<script id="recording"`) : page);
   return out;
 }
