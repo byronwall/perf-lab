@@ -505,3 +505,11 @@ test('broken links: the engine ends on any recording, and each ledger still tile
     a.blame(); a.stalls(); a.deep(0); a.cohort(rec.roots[0].name); a.findings({ replays: 2 }); a.replay([{ speed: { root: 0 }, k: 2 }]).of(0);
   }
 });
+
+test('findings: a sample with no stack (only the frames of the recorder) counts as time, and does not stop the analysis', () => {
+  const b = builder(), r = b.root('GET /x', 0, 40), k = b.entry(r, 0), st = b.frame('work');
+  b.run(k, 0, 40); Object.assign(b.rec.roots[r], { first: k, last: k });
+  for (let t = 10; t <= 40; t += 10) b.rec.samples.push({ thread: 0, t: t * 1000, us: 10_000, stack: t === 20 ? -1 : st });
+  const f = analyze(b.done()).findings().find(f => f.kind === 'own-code');
+  assert.ok(f && f.saving.us > 0);
+});
