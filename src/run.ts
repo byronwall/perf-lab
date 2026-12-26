@@ -57,7 +57,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
-  const native = o.native ? nativeEnv() : undefined, began = Date.now() * 1000;
+  const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
   const p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone });
   let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
@@ -87,11 +87,10 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done; await heapsRead(o.out);
-    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...native });
+    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? { texts: await native.end() } : native) });
     return failed ? 1 : code;
   } finally {
     process.off('SIGINT', ctrlC); paced();
-    // Each file of the sampler has a size of up to 4 GB with few blocks. To unlink one is safe while a program still writes to it.
-    if (native && 'dir' in native) try { rmSync(native.dir, { recursive: true, force: true }); } catch (e) { console.error(`perfly: the folder of the samples is still there (${(e as Error).message})`); }
+    if (native && 'end' in native) { await native.end(); native.close(); }
   }
 }

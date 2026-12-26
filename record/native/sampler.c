@@ -1,7 +1,7 @@
 /* A stack sampler for any arm64 macOS program. It runs inside the program it measures. It samples every thread, also one that waits:
    src/native.ts turns the samples with no CPU into waits, and builds and loads this file. From the perfly skill (stacksampler.c).
 
-   Use:    DYLD_INSERT_LIBRARIES=<library> STACKS_OUT=<folder> [STACKS_US=1000] <command>
+   Use:    DYLD_INSERT_LIBRARIES=<library> PERFLY_SAMPLES=<name of keeper.c> [STACKS_US=1000] <command>
 
    Why inside: macOS lets only root read another process, and py-spy, Instruments and `sample` either need that or
    see no Python names. Child processes inherit both variables, so workers are measured too; a forked child starts
@@ -14,8 +14,8 @@
    The program must run as it does without the sampler. So the sampler holds no file descriptor, takes no signal, holds no lock during a fork, keeps errno,
    reads other stacks only where memory is mapped, and ends when it is the last thread.
 
-   Output: <folder>/<pid>.txt, or <pid>-<n>.txt after an exec, one line per record. All times are CLOCK_UPTIME_RAW nanoseconds. V8 uses
-   the same clock, so its samples line up. The file is larger than its text: the text ends at the first zero byte.
+   Output: the shared memory <name>-<n>, a new one for each process and after each exec, one line per record. All times are CLOCK_UPTIME_RAW nanoseconds. V8 uses
+   the same clock, so its samples line up. The memory is larger than its text: the text ends at the first zero byte.
      P <time> <pid> <parent pid> <program>     the sampler started
      I <load address, hex> <path>              a loaded image, to name addresses later
      C <id> <first line> <name>\t<file>        a Python code object
@@ -29,13 +29,11 @@
                                                x1: that register. In pthread_join it is an address in the pthread of the thread that it waits for
                                                until: the last tick that found the thread with the same stack and no more CPU
      M                                         more than MAX_THREADS threads lived at once, and some were not sampled
-     F                                         the file is full, and the sampler stopped
+     F                                         the memory is full, and the sampler stopped
      W                                         the program is not arm64, and nothing was sampled */
 #include <errno.h>
 #include <stdint.h>
 #include <sys/mman.h>
-#include <sys/mount.h>
-#include <sys/resource.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -51,16 +49,34 @@
 #include <time.h>
 #include <unistd.h>
 
-/* A file for this program. After an exec the pid is the same, so the next free name. Never an existing file: another program can still write to it. */
-static int new_file(const char *dir) {
-    char name[1200];
-    int fd = -1;
-    for (int i = 0; i < 1000 && fd < 0; i++) {
-        snprintf(name, sizeof name, i ? "%s/%d-%d.txt" : "%s/%d.txt", dir, getpid(), i);
-        fd = open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd < 0 && errno != EEXIST) return -1;
+/* ---- Output: shared memory ----
+   The sampler must not write to a descriptor: the program can close every number above 2 and open its own file, which then gets the
+   same number, also between a check and the write. So the memory is opened, mapped and closed before the code of the program runs (in the
+   constructor, or in a forked child while it has one thread). From then on a write is a store to memory that is ours.
+   keeper.c made the memory <name>, which counts the processes. Each one makes its own piece. Memory takes no space until it is written. */
+#define CLOSED (1u << 30) /* the keeper has removed the names */
+static char *map;
+static const size_t size = 4ull << 30;
+
+static int map_samples(const char *name) {
+    char own[64];
+    map = NULL;
+    int fd = shm_open(name, O_RDWR);
+    if (fd < 0) return 0;
+    _Atomic unsigned *count = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (count == MAP_FAILED) return 0;
+    unsigned n = atomic_fetch_add(count, 1);
+    snprintf(own, sizeof own, "%s-%u", name, n);
+    fd = n < CLOSED ? shm_open(own, O_RDWR | O_CREAT | O_EXCL, 0600) : -1;
+    if (fd >= 0) {
+        void *at = ftruncate(fd, (off_t)size) ? MAP_FAILED : mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (at != MAP_FAILED) map = at;
+        close(fd);
+        if (atomic_load(count) >= CLOSED) shm_unlink(own); /* the keeper came between the two and did not see it */
     }
-    return fd;
+    munmap(count, 4096);
+    return map != NULL;
 }
 
 #ifdef __arm64__
@@ -77,12 +93,6 @@ static mach_port_t me;
 
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-/* ---- Output: a file mapped into memory ----
-   The sampler must not write to a descriptor: the program can close every number above 2 and open its own file, which then gets the
-   same number, also between a check and the write. So the file is opened, mapped and closed before the code of the program runs (in the
-   constructor, or in a forked child while it has one thread). From then on a write is a store to memory that is ours. */
-static char *map;
-static size_t size;
 static _Atomic size_t end;
 static pid_t owner; /* a child made with vfork or a bare system call shares or copies this memory, and must not write */
 
@@ -99,32 +109,6 @@ static char line[8192]; /* of the sampler thread, and of begin() before that thr
 static size_t used;
 #define PUT(...) do { if (used < sizeof line) used += (size_t)snprintf(line + used, sizeof line - used, __VA_ARGS__); } while (0)
 static char *send_line(void) { char *at = used < sizeof line ? emit(line, used) : NULL; used = 0; return at; }
-
-static int map_file(const char *dir) {
-    struct statfs fs;
-    struct rlimit most;
-    map = NULL;
-    int fd = new_file(dir);
-    if (fd < 0) return 0;
-    /* APFS gives a file its blocks when they are written, so a large size costs nothing. Other file systems can write it all. */
-    size = 64u << 20;
-    if (!fstatfs(fd, &fs)) {
-        uint64_t half = (uint64_t)fs.f_bavail * fs.f_bsize / 2;
-        if (!strcmp(fs.f_fstypename, "apfs")) size = 4ull << 30;
-        if (half < size) size = (size_t)half;
-    }
-    /* A file over the limit of the program would send it SIGXFSZ. */
-    if (!getrlimit(RLIMIT_FSIZE, &most) && most.rlim_cur < size) size = (size_t)most.rlim_cur;
-    size &= ~(size_t)0xffff;
-    if (size && !ftruncate(fd, (off_t)size)) {
-        void *at = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (at != MAP_FAILED) map = at;
-    }
-    close(fd);
-    owner = getpid();
-    atomic_store(&end, 0);
-    return map != NULL;
-}
 
 /* ---- CPython's frame list ---- */
 /* The part of _Py_DebugOffsets used here, by its place in pycore_debug_offsets.h; each entry is one uint64. The order
@@ -400,14 +384,16 @@ static void before_fork(void) { pthread_mutex_lock(&ticking); __asm__(""); } /* 
 static void parent_forked(void) { pthread_mutex_unlock(&ticking); }
 
 static void begin(void) {
-    const char *dir = getenv("STACKS_OUT");
+    const char *name = getenv("PERFLY_SAMPLES");
     map = NULL;
-    if (!dir || !map_file(dir)) return;
+    if (!name || !map_samples(name)) return;
+    owner = getpid();
+    atomic_store(&end, 0);
     if (getenv("STACKS_US")) tick_us = (useconds_t)atoi(getenv("STACKS_US"));
     used = 0;
     many = 0;
     memset(last, 0, sizeof last);
-    memset(named, 0, sizeof named); /* a forked child has a file of its own, which needs the names again */
+    memset(named, 0, sizeof named); /* a forked child has memory of its own, which needs the names again */
     PUT("P %llu %d %d %s\n", now(), getpid(), getppid(), getprogname());
     PUT("E %llu %llu\n", now(), clock_gettime_nsec_np(CLOCK_REALTIME) / 1000);
     uint64_t id = 0;
@@ -427,7 +413,7 @@ static void begin(void) {
 static void after_fork(void) {
     int e = errno;
     pthread_mutex_init(&ticking, NULL);
-    if (map) munmap(map, size); /* the file of the parent, which still writes to it */
+    if (map) munmap(map, size); /* the memory of the parent, which still writes to it */
     code_count = 0;
     memset(codes, 0, sizeof codes);
     begin();
@@ -448,17 +434,9 @@ __attribute__((constructor)) static void start(void) {
 #else
 /* An Intel program stops at its start when it cannot load an inserted library. So this file is also built for Intel, where it only leaves a note. */
 __attribute__((constructor)) static void start(void) {
-    const char *dir = getenv("STACKS_OUT");
+    const char *name = getenv("PERFLY_SAMPLES");
     int e = errno;
-    int fd = dir ? new_file(dir) : -1;
-    if (fd >= 0) {
-        char l[1200];
-        struct rlimit most;
-        int n = snprintf(l, sizeof l, "P %llu %d %d %s\nW\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), getpid(), getppid(), getprogname());
-        /* More than the limit of the program would send it SIGXFSZ. Then the file stays empty. */
-        if (n < (int)sizeof l && !getrlimit(RLIMIT_FSIZE, &most) && most.rlim_cur >= (rlim_t)n) (void)!write(fd, l, (size_t)n);
-        close(fd);
-    }
+    if (name && map_samples(name)) snprintf(map, 2000, "P %llu %d %d %s\nW\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), getpid(), getppid(), getprogname());
     errno = e;
 }
 #endif

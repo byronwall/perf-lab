@@ -7,32 +7,46 @@
  *  wait for a thread to end.
  *  What a wait is comes from the name of the system function. Where that name does not decide it (a `read` can be a file, a pipe or
  *  a socket), the detail carries the tag `inferred`. */
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { Frame, Id, IoKind, Node, ProcessFile, Run, Sample } from './recording.ts';
 
-const SOURCE = resolve(import.meta.dirname, '../record/native/sampler.c');
-/** The library, and its files: <pid>.txt, and <pid>-<n>.txt for the program that took its place with an exec. */
-const SAMPLER = /\/native-sampler-\w+\.dylib$/, FILE = /^(\d+)(?:-(\d+))?\.txt$/;
+const NATIVE = resolve(import.meta.dirname, '../record/native'), SAMPLER = /\/native-sampler-\w+\.dylib$/;
 
-/** The environment that loads the sampler and the folder for its files, or why it cannot. The library is built once, with the compiler of the Mac.
- *  The folder is new and only ours, so that the caller can remove it whole. It is not in the temporary folder, which the program can list or empty. */
-export function nativeEnv(): { env: NodeJS.ProcessEnv; dir: string } | { failed: string } {
+/** Builds a C file once, with the compiler of the Mac. Two versions of perfly can share one Mac, so the name says which source it is. A rename puts it there whole. */
+function built(source: string, name: string, args: string[]) {
+  const from = join(NATIVE, source), to = join(homedir(), `.cache/perfly/${name.replace('#', createHash('sha256').update(readFileSync(from)).digest('hex').slice(0, 12))}`);
+  if (existsSync(to)) return to;
+  mkdirSync(join(to, '..'), { recursive: true });
+  execFileSync('cc', ['-O2', ...args, '-o', `${to}.${process.pid}`, from], { stdio: ['ignore', 'ignore', 'pipe'] });
+  renameSync(`${to}.${process.pid}`, to); return to;
+}
+
+/** The text of one process, or of one program of it: a part of an open file. */
+export type Text = { fd: number; at: number };
+/** `end`: after the program ended, the texts in the order in which their programs began. A second call gives the same. `close` comes last. */
+export type Sampler = { env: NodeJS.ProcessEnv; end: () => Promise<Text[]>; close: () => void };
+
+/** The environment that loads the sampler, or why it cannot. While the program runs, the samples are in shared memory, which no search of files finds.
+ *  Then the keeper (record/native/keeper.c) writes them to a file in `out` that has had no name since before the program began. So nothing is left when we are killed. */
+export async function nativeEnv(out: string): Promise<Sampler | { failed: string }> {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { failed: 'the native recorder needs macOS on Apple silicon' };
-  // Two versions of perfly can share one Mac, so the name says which source it is. A rename puts it there whole.
-  const lib = join(homedir(), `.cache/perfly/native-sampler-${createHash('sha256').update(readFileSync(SOURCE)).digest('hex').slice(0, 12)}.dylib`);
-  try {
-    if (!existsSync(lib)) {
-      mkdirSync(join(lib, '..'), { recursive: true });
-      execFileSync('cc', ['-O2', '-dynamiclib', '-arch', 'arm64', '-arch', 'x86_64', '-o', `${lib}.${process.pid}`, SOURCE], { stdio: ['ignore', 'ignore', 'pipe'] });
-      renameSync(`${lib}.${process.pid}`, lib);
-    }
+  let lib, keeper; try {
+    lib = built('sampler.c', 'native-sampler-#.dylib', ['-dynamiclib', '-arch', 'arm64', '-arch', 'x86_64']); keeper = built('keeper.c', 'native-keeper-#', []);
   } catch (e) { return { failed: `the sampler did not build (${String((e as Error).message).split('\n')[0]}). It needs the command line tools: xcode-select --install` }; }
-  let dir; try { dir = mkdtempSync(join(resolve(lib, '..'), 'samples-')); } catch (e) { return { failed: `there is no folder for the sampler (${(e as Error).message})` }; }
-  return { dir, env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), STACKS_OUT: dir } };
+  const name = `/perfly-${randomBytes(6).toString('hex')}`, file = join(out, name), fd = openSync(file, 'wx+', 0o600); unlinkSync(file);
+  // Its own session: Ctrl-C is for the program, and the keeper ends when its input does.
+  const k = spawn(keeper, [name], { stdio: ['pipe', 'pipe', 'pipe', fd], detached: true }); let said = '', wrong = '';
+  const over = new Promise<void>(ok => { k.once('close', () => ok()); k.once('error', e => { wrong += e.message; ok(); }); });
+  k.stdin!.on('error', () => {}); k.stderr!.on('data', d => wrong += d);
+  await Promise.race([over, new Promise<void>(ok => k.stdout!.on('data', d => { said += d; ok(); }))]);
+  if (!said) { closeSync(fd); return { failed: `there is no memory for the samples (${wrong.trim() || 'the keeper ended'})` }; }
+  const texts = over.then(() => { if (k.exitCode !== 0) console.error(`perfly: samples are missing: ${wrong.trim() || 'their keeper was stopped'}`); return said.split('\n').slice(1, -1).map(at => ({ fd, at: +at })); });
+  return { env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), PERFLY_SAMPLES: name }, close: () => closeSync(fd),
+    end: () => { k.stdin!.end(); return texts; } };
 }
 
 type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The register x1, and when it was first seen so. */ x1: number; since: number };
@@ -70,27 +84,25 @@ const RULES: Rule[] = [
   [/^mach_msg2?(_overwrite)?_trap$/, undefined, io('other', 'waits for a message from another process (mach_msg)', false)],
 ];
 
-/** The lines of a file of the sampler, in pieces: it can be longer than the longest string. The text ends at the first zero byte, and
+/** The lines of a text of the sampler, in pieces: it can be longer than the longest string. The text ends at the first zero byte, and
  *  a line with no end was cut off when the program was killed. */
-function* lines(file: string) {
-  const fd = openSync(file, 'r'), buf = Buffer.alloc(1 << 20); let rest = Buffer.alloc(0);
-  try {
-    for (;;) {
-      const n = readSync(fd, buf, 0, buf.length, null), z = buf.subarray(0, n).indexOf(0), part = Buffer.concat([rest, buf.subarray(0, z < 0 ? n : z)]), cut = part.lastIndexOf(10);
-      if (cut >= 0) yield* part.toString('utf8', 0, cut).split('\n');
-      rest = part.subarray(cut + 1);
-      if (!n || z >= 0) return;
-    }
-  } finally { closeSync(fd); }
+function* lines({ fd, at }: Text) {
+  const buf = Buffer.alloc(1 << 20); let rest = Buffer.alloc(0);
+  for (;;) {
+    const n = readSync(fd, buf, 0, buf.length, at), z = buf.subarray(0, n).indexOf(0), part = Buffer.concat([rest, buf.subarray(0, z < 0 ? n : z)]), cut = part.lastIndexOf(10);
+    if (cut >= 0) yield* part.toString('utf8', 0, cut).split('\n');
+    rest = part.subarray(cut + 1); at += n;
+    if (!n || z >= 0) return;
+  }
 }
 
 type From = { /** The program before the exec began at this time. */ first?: number; failed: boolean; /** Not the command itself but a process that it started. */ child: boolean; /** When the process ended, if we saw it. */ over?: number };
 type Life = { thread: number; at: number; made: number; born: number; end?: number };
-/** Reads one file of the sampler. A text: why there is nothing to show. */
-function convert(file: string, from: From): ProcessFile | string {
+/** Reads one text of the sampler. A string: why there is nothing to show. */
+function convert(text: Text, from: From): ProcessFile | string {
   const images = new Map<number, string>(), names = new Map<number, string>(), byThread = new Map<string, Raw[]>(), lives = new Map<string, Life>(), made = new Map<string, number>(), known = new Map<string, number[]>();
   const gone: string[] = []; let first = '', pid = 0, prog = '', startNs = 0, offset = 0, many = false, full = false; // offset: uptime ns to epoch us
-  for (const l of lines(file)) {
+  for (const l of lines(text)) {
     const c = l[0];
     if (c === 'S') {
       const [, t, until, tid, cpu, waits, x1, rest] = l.split(' '); if (!rest) continue;
@@ -112,7 +124,7 @@ function convert(file: string, from: From): ProcessFile | string {
     else if (c === 'M') many = true; else if (c === 'F') full = true;
     else if (c === 'W') return 'the sampler was in a program for Intel, and it reads only programs for Apple silicon';
   }
-  if (!startNs) return 'the sampler could not write its file';
+  if (!startNs) return 'the sampler wrote nothing';
   if (![...byThread.values()].some(l => l.length)) return 'the sampler has no sample of it. The first one comes after about a millisecond';
   const us = (ns: number) => Math.round(ns / 1000 + offset);
 
@@ -211,7 +223,7 @@ function convert(file: string, from: From): ProcessFile | string {
   else if (stop - seen > 5000) gaps.push(`The last ${Math.round((stop - seen) / 1000)} ms of ${basename(prog)} have no sample, so what it did then is not known.`);
   if (from.first) gaps.push(`The program replaced itself with ${basename(prog)} (exec) after ${Math.round((startNs - from.first) / 1e6)} ms. What it did before that is not shown.`);
   if (many) gaps.push('More than 1,024 threads lived at one time. Some of them were not sampled, so their waits and their CPU are missing.');
-  if (full) gaps.push(`The file of the sampler was full after ${Math.round((lastNs - startNs) / 1e9)} s.`);
+  if (full) gaps.push(`The memory of the sampler was full after ${Math.round((lastNs - startNs) / 1e9)} s.`);
   if (guessed) gaps.push(`${guessed} waits carry the tag [inferred]: the name of the system function does not decide what it waited for.`);
   if (stripped) gaps.push('The program has no symbols (stripped), so its own functions show as addresses.');
   return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots: [{ kind: 'command', name: basename(prog) || 'command', t0: begin, t1: stop, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }],
@@ -220,20 +232,18 @@ function convert(file: string, from: From): ProcessFile | string {
 
 /** After the program ended: writes proc-<pid>.json for each process that the sampler was in and that has no recorder of its own.
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
-export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** The folder of nativeEnv. */ dir?: string; /** Why there is no sampler. */ failed?: string }) {
-  const { dir } = p, last = new Map<number, number>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
-  let why = p.failed ?? 'the sampler left no file. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop the sampler', files: string[] = [];
-  // The program can delete this folder too. Then the detail is gone, and the length and the exit code are still known.
-  try { if (dir) files = readdirSync(dir); } catch (e) { why = `the folder of the samples could not be read (${(e as Error).message})`; }
-  for (const f of files) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
-  for (const [pid, n] of last) {
+export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** From nativeEnv, in the order in which the programs began. */ texts?: Text[]; /** Why there is no sampler. */ failed?: string }) {
+  const byPid = new Map<number, { from: number; text: Text }[]>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
+  let why = p.failed ?? 'the sampler left no samples. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop the sampler';
+  // A process has one more text for each program that took its place with an exec. The last one is shown.
+  for (const text of p.texts ?? []) for (const l of lines(text)) { const [, from, pid] = l.split(' '); byPid.set(+pid, [...byPid.get(+pid) ?? [], { from: +from, text }]); break; }
+  for (const [pid, all] of byPid) {
     if (has(pid)) continue; // Node and Python have their own recorder
-    const path = (k: number) => join(dir!, k ? `${pid}-${k}.txt` : `${pid}.txt`); let file: ProcessFile | string;
+    const first = all.length > 1 ? all[0].from : undefined; let file: ProcessFile | string;
     try {
-      let first: number | undefined; if (n) for (const l of lines(path(0))) if (l[0] === 'P') { first = +l.split(' ')[1]; break; }
-      file = convert(path(n), pid === p.pid ? { first, failed: p.bad, child: false, over: p.end } : { first, failed: false, child: true });
+      file = convert(all.at(-1)!.text, pid === p.pid ? { first, failed: p.bad, child: false, over: p.end } : { first, failed: false, child: true });
       if (typeof file !== 'string') writeFileSync(join(out, `proc-${pid}.json`), JSON.stringify(file));
-    } catch (e) { file = `the file of the sampler could not be read (${(e as Error).message})`; }
+    } catch (e) { file = `the samples could not be read (${(e as Error).message})`; }
     if (typeof file === 'string' && pid === p.pid) why = file;
   }
   if (has(p.pid)) return; // the command itself is there. What its children recorded does not say how long it took, or how it ended

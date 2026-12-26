@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
 import { analyze } from '../src/engine/index.ts';
@@ -49,15 +49,15 @@ test('a wait for a thread goes on through the thread that ended, not through an 
   assert.doesNotMatch(path, /timer|network/);
 });
 
-test('the samples are not in the temporary folder of the program', { skip: !mac }, () => {
-  const tmp = join(dir, 'tmp'); mkdirSync(tmp);
-  assert.doesNotMatch(why('tmp', ['/bin/ls', '-A', tmp], { TMPDIR: tmp }).p.stdout, /^(perfly-sampler|samples)-/m);
+test('a program that lists the cache and its temporary folder sees no samples', { skip: !mac }, () => {
+  const tmp = join(dir, 'tmp'), ls = ['/bin/ls', '-A', tmp, join(homedir(), '.cache/perfly')]; mkdirSync(tmp);
+  assert.ok(why('tmp', ls, { TMPDIR: tmp }).p.stdout.startsWith(execFileSync(ls[0], ls.slice(1), { encoding: 'utf8' })));
 });
 
-test('a program that deletes the folder of the samples keeps its exit code, and the recording says what is missing', { skip: !mac }, () => {
-  const r = why('gone', ['/bin/sh', '-c', 'rm -r "$STACKS_OUT"; exit 3']);
-  assert.equal(r.p.status, 3, r.p.stderr);
-  assert.match(load(r.out).meta.gaps.join('\n'), /Native detail is missing: the folder of the samples could not be read/);
+test('a cache that can only be read is enough when the sampler is in it', { skip: !mac }, () => {
+  const HOME = join(dir, 'home'), cache = join(HOME, '.cache/perfly'); mkdirSync(HOME); why('warm', ['/bin/echo'], { HOME }); chmodSync(cache, 0o555);
+  const r = why('cold', [build('cancel')], { HOME }); chmodSync(cache, 0o755);
+  assert.doesNotMatch(load(r.out).meta.gaps.join('\n'), /Native detail is missing/);
 });
 
 test('a join that is cancelled did not end through the thread that it waited for', { skip: !mac }, () => {
