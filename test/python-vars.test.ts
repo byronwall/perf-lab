@@ -166,7 +166,7 @@ subprocess.Popen([sys.executable, 'worker.py']).wait()
 });
 
 // Each count is known from the source: 60 rounds, and in each one all events run at the same time.
-const EVENTS = `import asyncio, collections, signal, threading
+const EVENTS = `import asyncio, collections, multiprocessing, signal, threading
 import perfly
 NOTES, ROOMS, CACHE, SWAP, STARTED = {}, {}, {}, {}, {}
 ITEMS, WORK, DIRECT, PLAIN, LATE, SIGNALS, EMPTY = [], [], [], [], [], [], collections.deque()

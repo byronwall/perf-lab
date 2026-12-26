@@ -165,7 +165,8 @@ SIZED = (dict, list, set, deque)
 
 def owners():
     """What holds the variables: (id, dict) of each module of the program, and of each class that is in it or in such a class."""
-    todo, seen = [(d, d, module) for d, _, module in own_modules()], set()
+    # The main module can have a second name, when multiprocessing is loaded. Its classes know the first one, so that one comes out first.
+    todo, seen = [(d, d, module) for d, _, module in own_modules()][::-1], set()
     while todo:
         of, d, module = todo.pop()
         if id(of) in seen:
