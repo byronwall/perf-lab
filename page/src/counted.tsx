@@ -14,7 +14,7 @@ const WHY = 'perfly read the length where an event began and ended, and where a 
 export const countedAgent = (v: Holder) => { const c = tells() && counted(data.rec, v); return c ? [countedLine(v, c)] : []; };
 
 export function CountedBy(p: { v: Holder }) {
-  const c = counted(data.rec, p.v), Row = (q: { t: string; x: { added: number; removed: number } }) => <Show when={any(q.x)}><div class="line"><span class="sub">{q.t}</span><span class="grow" /><span class="num">{change(q.x)}</span></div></Show>;
+  const c = counted(data.rec, p.v), Row = (q: { t: string; x: { added: number; removed: number } }) => <Show when={any(q.x)}><div class="line"><span class="sub wrap">{q.t}</span><span class="grow" /><span class="num">{change(q.x)}</span></div></Show>;
   return <Show when={tells()}><div class="head"><h2>Filled by</h2><Show when={c && (c.of.length || any(c.other))}><Tag k="measured" why={WHY} /></Show></div>
     <Show when={c} fallback={<p class="sub">Not known. perfly counts only the entries of a list, dict, set or deque.</p>}>{c => <>
       <For each={c().of}>{x => <div class="line"><button class="link cut" onClick={() => show(x)}>{x.name}</button><span class="grow" /><span class="num">{change(x)}</span></div>}</For>
