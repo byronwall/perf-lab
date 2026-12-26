@@ -74,7 +74,7 @@ export function KeptList(p: { k: Keeps; keep: string }) {
     <MapOf k={k} />
     <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top} pick={() => pick(v)} />}</Some>
     <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top} /><Still t="No variable found" why={NO_NAME} bytes={k.unnamed} top={top} /><Still t="Code and the like" why={CODE} bytes={k.code} top={top} />
-    <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={`${e().n === 1 ? '1 process' : `${count(e().n)} processes`} kept ${size(e().total)}, not counted above`} /><Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some></>}</Show></div>;
+    <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={e().n === 1 ? '1 process' : `${count(e().n)} processes`} /><p class="sub">Kept {size(e().total)}, {e().n === 1 ? 'at its own end' : 'each at its own end'}. That is not in the numbers above.</p><Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some></>}</Show></div>;
 }
 
 /* ---------- one variable ---------- */

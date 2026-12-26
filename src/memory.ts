@@ -96,14 +96,14 @@ export function memory(rec: Recording) {
   const left = heaps.map((h, th) => {
     const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1), k = rec.kept.find(k => mainOf(rec, k) === th), t = l.map(g => g.t1), v = calm(l.map(g => g.after));
     if (k && h.t.length) { t.push(h.t.at(-1)!); v.push(onHeap(k)); }
-    return { t, v };
+    return { t, v, ran: l.length > 0 };
   });
   /** What stays of one thread at a time: on the line between the full collections around it. Two that are more than a quarter of the recording
    *  apart, or one that is so far away, say nothing about the time between. Before its first one, a thread counts what that one left, so that the
-   *  sum does not jump there. Never more than there is then. */
+   *  sum does not jump there. A snapshot alone says nothing about the time before it. Never more than there is then. */
   const far = rec.meta.end / 4, leftOf = (th: Id, t: Us) => {
     const l = left[th]; if (!l.t.length) return; const i = before(l.t, t), j = i + 1, a = l.t[i] ?? t, b = l.t[j] ?? t;
-    if (a !== t && b - a > far) return;
+    if (a !== t && b - a > far || i < 0 && !l.ran) return;
     return Math.min(last(heaps[th], t), i < 0 ? l.v[0] : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - a) / (b - a || 1) : l.v[i]);
   };
   /** For Python, which tells no heap: the lowest RAM of each process from each reading on. */
