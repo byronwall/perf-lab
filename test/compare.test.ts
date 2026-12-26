@@ -1,17 +1,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze } from '../src/engine/index.ts';
-import { compare } from '../src/compare.ts';
+import { compare, compareSides, type Side } from '../src/compare.ts';
 import { builder } from './build.ts';
 
 /** 20 requests of `code` ms code and one query of about `db` ms. The machine took `unit` for its fixed piece of work, and 1,000 when it was quiet. */
-function shop(db: number, unit?: number, { code = 5, n = 20, extra = 0 } = {}) {
+function shop(db: number, unit?: number, { code = 5, n = 20, extra = 0, inside = true } = {}) {
   const b = builder();
   for (let i = 0; i < n; i++) {
     const t = i * 200, wait = db + i % 5, r = b.root('GET /shop', t, t + code + wait), k = b.entry(r, t), q = b.io(r, 'db', t + 3, t + 3 + wait, k);
     b.run(k, t, t + 3); b.run(q, t + 3 + wait, t + code + wait); Object.assign(b.rec.roots[r], { first: k, last: q });
   }
-  for (let i = 0; i < extra; i++) { const t = i * 20 + 150, r = b.root('GET /price', t, t + 2), k = b.entry(r, t); b.run(k, t, t + 2); Object.assign(b.rec.roots[r], { first: k, last: k }); }
+  for (let i = 0; i < extra; i++) { const t = i * 20 + 150, r = b.root('GET /price', t, t + 2), k = b.entry(r, t); b.run(k, t, t + 2); Object.assign(b.rec.roots[r], { first: k, last: k, ...(inside && { parent: 0 }) }); }
   if (unit) b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 2 ? 1000 : unit]);
   return analyze(b.done());
 }
@@ -44,4 +44,14 @@ test('compare: a kind that hardly runs any more, and what cost time in it', () =
   assert.deepEqual([price.verdict, price.count], ['runs less often', [100, 5]]);
   assert.deepEqual(c.lost.filter(x => x.key === 'own|GET /price').map(x => x.ran), [{ name: 'GET /price', count: [100, 5] }]);
   assert.equal(c.lost.find(x => x.key === 'wait|GET /shop')!.verdict, 'no clear difference');
+  // The same counts from outside are another load. That says nothing about the code.
+  const d = compare(shop(40, 1000, { extra: 100, inside: false }), shop(40, 1000, { extra: 5, inside: false }));
+  assert.notEqual(d.changes.find(x => x.name === 'GET /price')!.verdict, 'runs less often');
+  assert.deepEqual([...new Set(d.lost.map(x => x.verdict))], ['the load differs']);
+});
+
+test('compare: what is lost in a queue gets a verdict only when the machine was calm', () => {
+  const side = (unit: number, queued: number): Side => ({ pace: Array.from({ length: 10 }, (_, i) => i < 2 ? 1000 : unit), found: [{ key: 'queue|GET /shop', id: 'F1', title: '', us: queued }], roots: Array.from({ length: 40 }, (_, i) => ({ name: 'GET /shop', t: i * 1000, us: 10_000 + queued, outer: true, totals: { run: 10_000, queued }, out: 0, parts: { 'queue|GET /shop': queued } })) });
+  assert.equal(compareSides(side(1000, 1000), side(1300, 90_000)).lost[0].verdict, 'the machine can explain it');
+  assert.equal(compareSides(side(1000, 1000), side(1000, 90_000)).lost[0].verdict, 'slower');
 });
