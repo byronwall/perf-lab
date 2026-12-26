@@ -110,9 +110,10 @@ def script(d):
 def spawned(d):
     """The variables of the main file in a process that multiprocessing started. It runs the file, and then makes the module `d` from a copy of the
     variables. The functions use the first ones: what they set with `global`, such as in the initializer of a Pool, is not in `d`."""
-    todo = list(d.values())
+    todo, seen = list(d.values()), set()
     for v in todo:  # it grows
-        if issubclass(type(v), type):
+        if issubclass(type(v), type) and id(v) not in seen:
+            seen.add(id(v))
             own = CLASS_DICT(v)
             if own.get('__module__') == '__mp_main__':
                 todo.extend(own.values())

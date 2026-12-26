@@ -192,7 +192,7 @@ while worker.poll() is None:
 
 test('a program that waits for a worker that reads its variables is not ended before that', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'parent.py'), out = join(dir, 'out');
-  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = [{'id': i} for i in range(400_000)]\ntime.sleep(60)\n");
+  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = [{'id': i} for i in range(900_000)]\ntime.sleep(60)\n");
   writeFileSync(file, "import signal, subprocess, sys\nsignal.signal(signal.SIGTERM, lambda *a: None)\nsubprocess.Popen([sys.executable, 'worker.py']).wait()\n");
   await record(['/bin/sh', '-c', `cd '${dir}' && exec '${python}' parent.py`], { out, seconds: 1.5, patience: 500 });
   const rec = load(out), took = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!.walk!.took;
@@ -231,4 +231,23 @@ if __name__ == '__main__':
   const worker = load(out).kept.find(k => k.variables.some(v => v.name === 'TABLE'))!;
   rmSync(dir, { recursive: true });
   assert.deepEqual(worker.variables.map(v => [v.name, v.line, v.times, v.largest.entries]), [['Store.rows', 4, 1, 1], ['TABLE', 2, 1, 100]]);
+});
+
+test('a Pool that starts new workers while perfly stops the program leaves none behind', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), pids = join(dir, 'pids');
+  writeFileSync(file, `import multiprocessing as mp, os, time
+ROWS = [{'id': i} for i in range(300_000)] if __name__ == '__main__' else []
+def init():
+    with open(${JSON.stringify(pids)}, 'a') as f: f.write(f'{os.getpid()}\\n')
+if __name__ == '__main__':
+    with mp.get_context('fork').Pool(2, init) as p:
+        time.sleep(60)
+`);
+  await record([python, file], { out: join(dir, 'out'), seconds: 1.5 });
+  const started = readFileSync(pids, 'utf8').trim().split('\n').map(Number), left = () => started.filter(p => { try { process.kill(p, 0); return true; } catch { return false; } });
+  rmSync(dir, { recursive: true });
+  for (let i = 0; i < 50 && left().length; i++) await new Promise(ok => setTimeout(ok, 20)); // a process that was killed takes a moment to go
+  const stay = left(); for (const p of stay) process.kill(p, 'SIGKILL'); // else the test itself would wait for them
+  assert.ok(started.length > 2, 'it started new ones');
+  assert.deepEqual(stay, []);
 });
