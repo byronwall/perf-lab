@@ -4,6 +4,7 @@ import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
+import { hot, parts, start } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
 
@@ -420,7 +421,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.change = [{ speed: { fn: fr }, k: 10 / 9 }];
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-          f.next = `Profile ${fname}. CPU is the path here.`;
+          f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
           break;
         }
         // One stretch of code, also when GC or a new callback cuts it into pieces.
@@ -433,7 +434,12 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.change = rootIds.map(root => ({ speed: { root }, k: 10 / 9 }));
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-        f.next = fn && fn.us >= 0.5 * (b - a) ? `Profile ${fnName(rec, fn.frame)}. CPU is the path here.` : 'Take a CPU profile of this request. CPU is the path here.';
+        // The recording has the samples of a CPU profile. A command is its whole recording; a request is its longest stretch of code.
+        const whole = roots[ex].kind === 'command', h = hot(g, whole ? undefined : { thread: s.thread, t0: a, t1: b }), at = start(h), big = at ? [] : parts(h);
+        const of = whole ? 'of the recording' : 'of that stretch', list = (l: typeof big) => l.map(r => `${r.where} ${Math.round(100 * r.share)}%`).join(', ');
+        if (at) ev(`Samples put ${Math.round(100 * at.share)}% of the CPU time ${of} in ${at.where}${at.pack ? `, in ${at.pack}` : ''}.`);
+        else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
+        f.next = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : at ? `Start in ${at.where}.${whole ? ' The list of CPU time says what it calls.' : ''}` : big.length ? `Start in ${big[0].where}.${whole ? ' The list of CPU time has the rest.' : ''}` : 'Take a CPU profile of this request. CPU is the path here.';
         break;
       }
       case 'serial-awaits': {

@@ -2,7 +2,7 @@
 // patients/truth.json, and from a second run of a generated world. None come from the engine's own output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, ledger, cohort, type Seg, type Change } from '../src/engine/index.ts';
+import { analyze, ledger, cohort, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
@@ -517,4 +517,29 @@ test('findings: a sample with no stack (only the frames of the recorder) counts 
   for (let t = 10; t <= 40; t += 10) b.rec.samples.push({ thread: 0, t: t * 1000, us: 10_000, stack: t === 20 ? -1 : st });
   const f = analyze(b.done()).findings().find(f => f.kind === 'own-code');
   assert.ok(f && f.saving.us > 0);
+});
+
+test('CPU time: every kind of code has a row, a chain is one row, and the parts add up to the samples', () => {
+  const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
+  const rec: Recording = {
+    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
+    roots: [{ kind: 'command', name: 'job', t0: 0, t1: 1000, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
+    nodes: [{ kind: 'entry', type: '', init: 0, creator: -1, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }], runs: [{ node: 0, thread: 0, t0: 0, t1: 10, turn: 0 }], resources: [], holds: [], pauses: [], spans: [],
+    // 0 main, 1 wrap (all of main goes through it), 2 parse of a library, 3 its inner loop, 4 print, 5 the collector, 6 a wait, 7 the recorder, 8 Node
+    frames: [f('main', '/app/a.mjs'), f('wrap', '/app/a.mjs'), f('parse', '/app/node_modules/@x/lib/p.js', 'lib'), f('scan', '/app/node_modules/@x/lib/p.js', 'lib'), f('print', '/app/a.mjs'),
+      f('(garbage collector)', '', 'sys'), f('(off CPU)', '', 'sys'), f('init', '/x/record/node.mjs'), f('readFileSync', 'node:fs', 'sys')],
+    stacks: [[0, 1, 2, 3], [0, 1, 2], [0, 1, 4], [5], [0, 6], [0, 1, 7, 8], [0, 1, 7, 4]],
+    // scan 60, parse itself 10, print 20, the collector 10. Not CPU of the program: a wait of 700, and 9 of the recorder's own work.
+    // The last one is `print` that the recorder passes a call on to: 5 more for print.
+    samples: [{ thread: 0, t: 100, us: 60, stack: 0 }, { thread: 0, t: 200, us: 10, stack: 1 }, { thread: 0, t: 300, us: 20, stack: 2 }, { thread: 0, t: 400, us: 10, stack: 3 }, { thread: 0, t: 900, us: 700, stack: 4 }, { thread: 0, t: 910, us: 9, stack: 5 }, { thread: 0, t: 920, us: 5, stack: 6 }],
+    memory: [], allocs: [], kept: [],
+  };
+  const h = analyze(rec).hot();
+  assert.deepEqual([h.sampled, h.gc, h.runtime], [105, 10, 0]);
+  // main and wrap have the same 95, so they are one row with the name of the deeper one. scan has 60 of the 70 of parse, so they are one row too.
+  assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us, r.pack]), [[0, 'wrap (a.mjs:1)', 95, ''], [1, 'scan (p.js:1)', 60, '@x/lib'], [1, 'print (a.mjs:1)', 25, '']]);
+  assert.equal(start(h)?.where, 'scan (p.js:1)'); // the deepest row with half of the 105
+  assert.deepEqual(h.self.map(x => [x.where, x.us, x.from]), [['scan (p.js:1)', 60, 'parse (p.js:1)'], ['print (a.mjs:1)', 25, 'wrap (a.mjs:1)'], ['parse (p.js:1)', 10, 'wrap (a.mjs:1)']]);
+  assert.deepEqual(h.packs.map(x => [x.name, x.us]), [['@x/lib', 70], ['', 25]]);
+  assert.equal(h.rows.filter(r => r.depth === 0).reduce((a, r) => a + r.us, 0) + h.gc + h.runtime, h.sampled);
 });

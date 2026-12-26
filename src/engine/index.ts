@@ -6,6 +6,7 @@ import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem, type Sets } from './cohort.ts';
 import { whole, type Whole } from './whole.ts';
+import { hot, type Hot } from './hot.ts';
 import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
 import { mix, stalls, type Stall } from './stalls.ts';
 import { again, type Asked } from './again.ts';
@@ -20,6 +21,8 @@ export { blame } from './blame.ts';
 export type { Blame, BlameRow, BlameGroup, How } from './blame.ts';
 export { cohort } from './cohort.ts';
 export type { Whole, Place, Calls } from './whole.ts';
+export type { Hot, HotRow, HotSelf } from './hot.ts';
+export { start } from './hot.ts';
 export type { Cohort, CohortRow, CohortItem, Sets } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';
 export type { Finding, Evidence, Kind } from './findings.ts';
@@ -37,7 +40,7 @@ export type Analysis = ReturnType<typeof analyze>;
 export function analyze(rec: Recording) {
   const g = graph(rec), kept: Ledger[] = [], R = replayer(rec, i => of(i));
   const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= ledger(rec, i) : ledger(rec, i, end);
-  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined, ag: Asked | undefined, wh: Whole | undefined;
+  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined, ag: Asked | undefined, wh: Whole | undefined, ho: Hot | undefined;
   const ledgers = () => all ??= rec.roots.map((_, i) => of(i));
   /** Who or what a segment blames, in words: a root's name, a resource, a call, a place in the code. */
   const culprit = (s: Seg): string => {
@@ -149,6 +152,8 @@ export function analyze(rec: Recording) {
     deep: (i: Id): Deep[] => deep(of(i), r => of(r), [], g),
     /** Where the time of the whole recording is: code by CPU, and calls for files and commands. */
     whole: (): Whole => wh ??= whole(g),
+    /** Where the CPU time of the whole recording is, in every kind of code. */
+    hot: (): Hot => ho ??= hot(g),
     blame: () => bl ??= blame(g, ledgers()),
     /** Each stretch in which one culprit held a thread while others were ready, by time waited. Their sum is the loop part of `blame()`. */
     stalls: (): Stall[] => st ??= stalls(g, ledgers()),

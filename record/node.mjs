@@ -305,7 +305,7 @@ function hooks() {
       };
     },
   };
-  attempt('Database libraries', () => { const load = Module._load; Module._load = function (name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; }; });
+  attempt('Database libraries', () => { const load = Module._load; Module._load = function perflyLoad(name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; }; });
 }
 
 // ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
@@ -517,7 +517,11 @@ function build(end, last) {
     // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(mine); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
+    // A sample is the recorder's own work when its innermost frame of the recorder does more than pass the call on. Two frames pass it on: the wrapper
+    // of Module._load, which is under all code that a CommonJS program runs while it loads, and `w`, the wrapper of a call such as readFileSync,
+    // when the call itself is the next frame. Their samples stay, without the recorder's frames.
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = [], names = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') { l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); names.unshift(f.functionName); } }
+      const i = l.findLastIndex(mine), passes = i >= 0 && (names[i] === 'perflyLoad' || (names[i] === 'w' && i + 1 < l.length)); const s = i < 0 ? stackOf(l) : passes ? stackOf(l.filter(f => !mine(f))) : -1; memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
   const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
