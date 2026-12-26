@@ -126,7 +126,7 @@ function timed(owner, method, label) {
 
 // ---- what a file call or a command is about. It is decided once, at the call, and never again from the name. ----
 // The recorder must not run code of the program: a getter, a proxy or a toString can count, throw, or give another value the next time.
-const UNKNOWN = Symbol(), MAC = process.platform === 'darwin', look = statSync, read = readFileSync, real = realpathSync.native, QUIET = { throwIfNoEntry: false };
+const UNKNOWN = Symbol(), MAC = process.platform === 'darwin', look = statSync, read = readFileSync, clock = Date.now, real = realpathSync.native, QUIET = { throwIfNoEntry: false };
 /** What an object of the program has under a name, or UNKNOWN when only its own code can tell. */
 function field(o, k) { for (; o !== null && (typeof o === 'object' || typeof o === 'function'); o = Object.getPrototypeOf(o)) { if (isProxy(o)) return UNKNOWN; const d = Object.getOwnPropertyDescriptor(o, k); if (d) return 'value' in d ? d.value : UNKNOWN; } }
 const textIn = b => { const t = b.toString(); return Buffer.from(t).equals(b) ? t : undefined; }; // a path can be bytes that are no text
@@ -151,7 +151,7 @@ function version(path, name) {
   try {
     const x = look(path, QUIET); if (x && !(x.isDirectory() || x.isFile() && (MAC || x.size))) return;
     let v = versions.get(name); if (!v) versions.set(name, v = { n: 0, ino: -1, dev: 0, size: 0, mode: 0, m: 0, c: 0, text: undefined });
-    const ino = x ? x.ino : 0, dev = x ? x.dev : 0, size = x ? x.size : 0, mode = x ? x.mode : 0, m = x ? x.mtimeMs : 0, c = x ? x.ctimeMs : 0, step = c % 1 === 0 ? 2100 : MAC ? 0 : 20, young = x && step && Date.now() - c < step; let text;
+    const ino = x ? x.ino : 0, dev = x ? x.dev : 0, size = x ? x.size : 0, mode = x ? x.mode : 0, m = x ? x.mtimeMs : 0, c = x ? x.ctimeMs : 0, step = c % 1 === 0 ? 2100 : MAC ? 0 : 20, young = x && step && clock() - c < step; let text;
     if (young || v.text !== undefined) { text = !x ? undefined : x.isFile() && size < 1e5 ? read(path, 'utf8') : '\ufffd'; if (text?.includes('\ufffd')) { v.ino = -1; v.text = undefined; return; } } // bytes that are no text can not be compared as text
     if (v.ino !== ino || v.c !== c || v.size !== size || v.mode !== mode || v.m !== m || v.dev !== dev || v.text !== undefined && v.text !== text) { v.n++; v.ino = ino; v.dev = dev; v.size = size; v.mode = mode; v.m = m; v.c = c; }
     v.text = young ? text : undefined; return v.n;
@@ -167,7 +167,7 @@ const environment = pairs => idOf(pairs.slice().sort().join('\0')), own = () => 
 function command(o) {
   const [file, args, dir, env, uid, gid] = ['file', 'args', 'cwd', 'envPairs', 'uid', 'gid'].map(k => field(o, k));
   const list = l => Array.isArray(l) && !isProxy(l) ? Array.from({ length: l.length }, (_, i) => field(l, i)) : undefined, A = args == null ? [] : list(args), E = env == null ? own() : list(env);
-  const word = x => typeof x === 'string' ? x : '?', text = [word(file), ...(A ?? []).slice(1).map(word)].join(' '), attrs = { io: 'child' };
+  const word = x => typeof x === 'string' ? x : '?', text = [typeof file === 'string' && file ? file : 'a command', ...(A ?? []).slice(1).map(word)].join(' '), attrs = { io: 'child' };
   if (text.length > 300) attrs.cut = 1;
   let key; try {
     const at = real(dir == null ? folder() : pathOf(dir)), name = nameOf(at); if (name !== '.') attrs.cwd = name;
@@ -185,7 +185,7 @@ function keyOf({ key }, stdio) {
 /** A statement of a database that answers at once. A loop can send one 60,000 times. So the same one sent again, with nothing else in the log
  *  since then, is one span: `times` it was sent, and `us` in the calls. */
 let sent = {}, statements = 0;
-const sqlOf = q => { const t = typeof q === 'string' ? q : field(q, 'text'); return typeof t === 'string' ? t : 'a statement'; };
+const sqlOf = q => { const t = typeof q === 'string' ? q : field(q, 'text'); return typeof t === 'string' && t.trim() ? t : 'a statement'; };
 function query(owner, method, of) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
   const w = { [method](...a) {
