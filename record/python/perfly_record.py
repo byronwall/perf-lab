@@ -32,6 +32,11 @@ OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into 
 START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
+# The process that no recorded process started. Node and Python name a root to their child, and Python leaves its pid too, for the
+# children that get no root. After an exec the pid is the same, and so is the program.
+PID = os.getpid()
+PARENT = os.getppid()  # now, because it can end first
+FIRST = not os.environ.get('PERFLY_ROOT') and os.environ.setdefault('PERFLY_FIRST', str(PID)) == str(PID)
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
@@ -2439,7 +2444,8 @@ def before_fork():
 @safe
 def after_fork():
     """A new process: forget what the parent recorded."""
-    global lock, dumped, START, tls
+    global lock, dumped, START, tls, PARENT
+    PARENT = os.getppid()
     lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
     tls = _thread._local()
     dumped = False
@@ -2470,6 +2476,8 @@ def hook_signals():
     S = signal.SIGTERM
 
     def on_term(signum, frame):
+        if walking[0]:
+            return  # perfly told all processes to stop, and then the parent told this one. It ends after the walk
         dump()
         real(S, signal.SIG_DFL)
         os.kill(os.getpid(), S)
@@ -2555,6 +2563,14 @@ def site_name(entry):
     return f'{fallback} ({where})'
 
 
+walking = [False]
+
+
+def ending():
+    """Whether perfly is ending the program: it makes this file before it sends the signal."""
+    return os.path.exists(os.path.join(OUT, 'stopping'))
+
+
 def dump():
     """Write the file once. Later events are lost, which only a signal or os._exit can cause."""
     global dumped
@@ -2563,17 +2579,25 @@ def dump():
     if cmd['name'] is None and any('multiprocessing.forkserver' in a for a in sys.orig_argv):
         return  # it only starts the other processes
     dumped = True
+    # Another process can wait for the end of this one, and a walk would make it wait longer. So a child walks only when perfly ends all.
+    first = FIRST and os.getpid() == PID
     try:
         stop_sampler()
-        end = write()
+        stopped = ending()
+        walks = VARS and (first or stopped)
+        if walks:
+            perfly_vars.announce(OUT)
+        end = write(VARS and not walks)
     except Exception as e:
         sys.stderr.write(f'perfly: no recording of process {os.getpid()}: {e!r}\n')
         return
-    if VARS:
-        perfly_vars.write(OUT, end)  # after the recording is safe: a second signal can end the process in the walk
+    if walks:
+        walking[0] = not first
+        perfly_vars.write(OUT, end, stopped)  # after the recording is safe: a second signal can end the first process in the walk
+        walking[0] = False
 
 
-def write():
+def write(unread):
     import json
     end = now()
     if VARS and ram[0]:
@@ -2673,7 +2697,7 @@ def write():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     out = {
-        'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'ppid': PARENT, 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
@@ -2688,6 +2712,7 @@ def write():
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
+        **({'unread': True} if unread else {}),
     }
     for s in out['spans']:
         if 'hold' in s['attrs']:

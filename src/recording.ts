@@ -37,6 +37,8 @@ export type Meta = {
   machine: string;
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** How many Python processes did not read what their module variables hold: a child that ends by itself does not, because its parent can wait for it. */
+  unread?: number;
   /** How long one fixed piece of work took at each time, in microseconds. Longer means that the machine was busy or slow. */
   pace?: [Us, number][];
 };
@@ -118,8 +120,9 @@ export type Kept = {
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
   types?: ByType;
   /** Python: the sizes are what `sys.getsizeof` says of all that the module variables reach, and not the whole heap. The rests are
-   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit. */
-  walk?: { took: Us; cut: boolean };
+   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit.
+   *  `stopped`: perfly ended the program, so this process lived to the end of it. */
+  walk?: { took: Us; cut: boolean; stopped: boolean };
   /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
 };
 /** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
@@ -166,7 +169,7 @@ export type Place = {
 export type Places = { places: Place[]; /** The file exports the variable, or hands it on. So other code can add to it, and no list of places is whole. */ outside: boolean; /** The function that has the variable, when it is not at the top level. */ around?: Place };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
-export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
+export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
@@ -175,5 +178,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+  /** Python: the process that started it. */ ppid?: number;
+  /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

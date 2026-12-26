@@ -2,17 +2,17 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
-import { recorderEnv } from '../src/run.ts';
+import { record, recorderEnv } from '../src/run.ts';
 
 const want = process.env.PERFLY_PYTHON ?? 'python3';
 const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
 
 // The hooks of the class would print, so a walk that runs code of the program changes the output.
-const PROGRAM = `import sys, time, threading
+const PROGRAM = `import functools, sys, time, threading
 size = sys.getsizeof
 KEY = 'made-up-' + 'secret-key'
 ONE = 'x' * 300_000
@@ -35,6 +35,27 @@ class Box:
     def __hash__(self):
         print('__hash__ ran'); return 1
 box = Box()
+class Tells:
+    def __get__(self, obj, cls):
+        print('__get__ ran'); return 'x'
+class Registry:
+    items = {}
+    tells = Tells()
+    class Inner:
+        __cache = ['i' * 35_000]
+    @functools.lru_cache(maxsize=None)
+    def page(self, i):
+        return str(i) * 30_000
+Registry.items['k'] = 'r' * 80_000
+Registry.late = ['l' * 45_000]
+setattr(Registry, 'attr_' + 'hunter2', 'h' * 50_000)
+Registry().page(1)
+@functools.lru_cache(maxsize=None)
+def load(i):
+    return str(i) * 55_000
+load(1)
+made = type('Class' + 'hunter2', (), {'held': 'n' * 10_000})()
+made.data = 'm' * 65_000
 SECRETS = {KEY: 'v' * 40_000}
 globals()['dyn_' + 'hunter2'] = 'd' * 60_000
 deep = []
@@ -83,7 +104,13 @@ test('each module variable counts what only it, or it first, reaches, and nothin
   assert.equal(v('box').largest.what, 'Box');
   assert.ok(v('deep').bytes > 100_000 * 56, 'a deep list');
   assert.ok(v('globals()[…]').bytes > 60_000 && v('globals()[…]').line === 0, 'a name that is data');
-  assert.equal(v('ONE').line, PROGRAM.split('\n').findIndex(l => l.startsWith('ONE =')) + 1);
+  assert.equal(v('made').largest.what, 'object', 'the name of a class that is made at run time is data');
+  const lineOf = (s: string) => PROGRAM.split('\n').findIndex(l => l.includes(s)) + 1;
+  assert.equal(v('ONE').line, lineOf('ONE ='));
+  for (const [name, bytes, line] of [['Registry.items', 80_000, lineOf('items = {}')], ['Registry.Inner.__cache', 35_000, lineOf('__cache =')], ['Registry.page', 30_000, lineOf('def page')], ['Registry.late', 45_000, lineOf('Registry.late =')], ['vars(Registry)[…]', 50_000, 0], ['load', 55_000, lineOf('def load')]] as const) {
+    assert.ok(v(name)?.bytes > bytes && v(name).bytes < bytes + 2000, `${name}: ${v(name)?.bytes}`);
+    assert.equal(v(name).line, line, name);
+  }
   assert.deepEqual([v('queue').largest.entries, v('queue').adds], [40, [PROGRAM.split('\n').findIndex(l => l.includes('queue.append')) + 1]]);
   const lengths = v('queue').lengths!;
   assert.ok(lengths.length >= 2 && lengths[0][1] < 40 && lengths.at(-1)![1] === 40, JSON.stringify(lengths));
@@ -106,4 +133,33 @@ test('an exception at the end stays as it was, and a walk that takes too long sa
   assert.deepEqual(recorded, bare);
   assert.equal(recorded.code, 1);
   assert.equal(rec.kept[0].walk!.cut, true);
+});
+
+test('a file that is loaded two times shows the length of the one that is filled', () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'perfly-vars-'))), file = join(dir, 'app.py'), out = join(dir, 'out');
+  writeFileSync(file, "import time\nCACHE = {}\nif __name__ == '__main__':\n    import app\n    for i in range(30):\n        app.CACHE[i] = 'x' * 1000\n        time.sleep(.01)\n");
+  execFileSync(python, [file], { env: recorderEnv(out, false, true) });
+  const [v] = load(out).kept[0].variables, n = v.lengths!.map(p => p[1]);
+  rmSync(dir, { recursive: true });
+  assert.deepEqual([v.name, v.times, v.largest.entries, n.at(-1)], ['CACHE', 2, 30, 30]);
+  assert.ok(n.length > 3 && n.every((x, i) => !i || x >= n[i - 1]), `it grows step by step: ${n}`);
+});
+
+test('a child that ends by itself does not read its variables, and one that perfly stops does, without that time in its parent', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'parent.py'), out = join(dir, 'out');
+  const child = (name: string, then: string) => writeFileSync(join(dir, name), `ROWS = [{'id': i} for i in range(200_000)]\n${then}\n`);
+  child('quick.py', ''); child('worker.py', 'import time\ntime.sleep(60)');
+  writeFileSync(file, `import signal, subprocess, sys
+signal.signal(signal.SIGTERM, lambda *a: None)
+TOP = ['t' * 1000]
+subprocess.run([sys.executable, 'quick.py'])
+subprocess.Popen([sys.executable, 'worker.py']).wait()
+`);
+  const code = await record(['/bin/sh', '-c', `cd '${dir}' && exec '${python}' parent.py`], { out, seconds: 2.5 }), rec = load(out);
+  rmSync(dir, { recursive: true });
+  assert.equal(code, 0);
+  assert.deepEqual(rec.kept.map(k => k.variables[0].name).sort(), ['ROWS', 'TOP']);
+  assert.equal(rec.meta.unread, 1);
+  const worker = rec.kept.find(k => k.variables[0].name === 'ROWS')!;
+  assert.ok(rec.meta.end - worker.end < worker.walk!.took, `the walk of ${worker.walk!.took} is not in the recording`);
 });
