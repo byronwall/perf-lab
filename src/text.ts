@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, ms, type Again, type Analysis, type Cause, type Cohort, type Finding } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -21,14 +21,45 @@ export function overview(a: Analysis, most = 8): string {
   const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : ''));
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
-  if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);
+  if (fs.length > most) out.push(`${fs.length - most} more findings: --all`, '');
+  out.push(...asked(a, most));
   const pace = (rec.meta.pace ?? []).map(p => p[1]).sort((x, y) => x - y), slow = pace.reduce((s, x) => s + x, 0) / pace.length / pace[Math.floor(pace.length / 10)];
   if (slow > 1.25) out.push(`The machine was busy: a fixed piece of work took ${slow.toFixed(2)} times as long as it does when the machine is quiet. Shares hold, but times are too long.`, '');
   if (rec.meta.gaps.length) out.push('Not seen by the recorder:', ...rec.meta.gaps.map(g => `  ${g}`));
   return out.join('\n');
 }
 
-export function finding(a: Analysis, f: Finding): string {
+/** What was asked for many times, and what of it a recording cannot show. */
+function asked(a: Analysis, most: number): string[] {
+  const { asks, queries, findings: fs } = a.again(), n = Math.min(fs.length, Math.max(3, most / 2)), none = a.rec.threads.some(t => t.runtime === 'node') ? queries ? '' : 'Queries of node:sqlite are never recorded today, so they are not in this list.' : 'Only the recorder for Node sees files, commands and queries.';
+  if (!fs.length) return [`Asked again: ${asks ? `nothing, in ${asks.toLocaleString('en')} recorded reads, commands and queries` : 'not known, since no read, command or query was recorded'}. ${none}`.trim(), ''];
+  return [`Asked again, by the number of calls. ${none}`.trim(), '', ...fs.slice(0, n).flatMap(f => [finding(a, f), '']), ...(fs.length > n ? [`${fs.length - n} more: --all`, ''] : [])];
+}
+
+/** Why the slow ones of a kind are slow. */
+export function slow(a: Analysis, name: string): string {
+  const names = a.groups().map(g => g.name); if (!names.includes(name)) throw new Error(`no event has the name "${name}". There are: ${names.slice(0, 20).join(', ')}${names.length > 20 ? `, and ${names.length - 20} more` : ''}`);
+  const c = a.cohort(name), left = a.left(name), out: string[] = [], some = (l: string[]) => l.filter(Boolean).join(', ');
+  const gone = some([left.failed ? `${left.failed} failed` : '', left.open ? `${left.open} did not end` : '', left.nested ? `${left.nested} ran inside another ${name}` : '']);
+  out.push(`${name}: ${c.n.toLocaleString('en')} event${c.n === 1 ? '' : 's'}${gone ? `. Not counted: ${gone}` : ''}`, '');
+  const rank = () => { out.push('The slowest:'); c.slowest.forEach((i, k) => out.push(`${num(String(k + 1), 4)}${num(ms(a.rec.roots[i].t1 - a.rec.roots[i].t0), 12)}  ${pad(`root ${i}`, 12)}${mix(a.ledger(i).totals as Record<string, number>)}`)); };
+  if (c.verdict === 'few') { out.push(`No comparison. ${c.why}`, ''); if (c.n) rank(); return out.join('\n').trimEnd(); }
+  out.push(...sets(c, `The slowest ${c.picked.length} (5%)`));
+  if (c.next) out.push('', ...sets(c.next, `The next ${c.next.picked.length} (10%)`));
+  out.push(''); if (c.lift.length) out.push('What they share:', ...c.lift.slice(0, 5).map(l => `    ${l.attr}=${l.value}: ${l.count} of these ${c.picked.length}, and ${Math.round(l.all * 100)}% of all`), '');
+  rank(); return out.join('\n');
+}
+function sets(c: Cohort, who: string): string[] {
+  const head = `${who} took ${ms(c.pickedMean)} on average. The middle ${c.base.length} took ${ms(c.baseMean)}.`, clear = c.rows.filter(r => r.clear);
+  if (c.verdict === 'none') return [head, 'No difference in cause. They are the slow end of the ordinary spread: no cause has more than its share.'];
+  const row = (r: Cohort['rows'][number]) => {
+    const by = r.culprits.find(k => k.culprit && k.diff * r.diff > 0 && Math.abs(k.diff) >= 0.2 * Math.abs(r.diff)), into = r.inside.find(k => k.diff * r.diff > 0 && Math.abs(k.diff) >= 0.2 * Math.abs(r.diff));
+    return `${num(`${r.diff < 0 ? '−' : '+'}${ms(Math.abs(r.diff))}`, 14)}  ${CAUSE_TEXT[r.cause as Cause] ?? r.cause}${by ? `, ${by.culprit}` : ''}${into ? `. Inside ${into.who}: ${CAUSE_TEXT[into.cause as Cause] ?? into.cause} ${ms(into.diff)}` : ''}`;
+  }, rest = c.gap - clear.reduce((s, r) => s + r.diff, 0);
+  return [head, `The difference is ${ms(c.gap)}:`, ...clear.map(row), ...(Math.abs(rest) >= 0.01 * Math.abs(c.gap) ? [`${num(`${rest < 0 ? '−' : '+'}${ms(Math.abs(rest))}`, 14)}  other causes, none clear`] : [])];
+}
+
+export function finding(a: Analysis, f: Finding | Again): string {
   const line = (k: string, s: string) => s ? `    ${k.padEnd(10)} ${s}` : '';
   return [`${f.id}  ${f.title}`, ...f.evidence.map((e, i) => line(i ? '' : 'Evidence', e.text)), line('Known', `${f.known}. ${f.how}`), line('Saving', f.saving.text), line('Limit', f.limits), line('Next', f.next),
     line('Open', f.exemplar < 0 ? '' : `root ${f.exemplar}${f.roots.length > 1 ? `, and ${f.roots.length - 1} more` : ''}`)].filter(Boolean).join('\n');
