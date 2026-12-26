@@ -31,7 +31,7 @@ export function overview(a: Analysis, most = 8): string {
 
 /** What was asked for many times, and what of it a recording cannot show. */
 function asked(a: Analysis, most: number): string[] {
-  const { asks, queries, findings: fs } = a.again(), n = Math.min(fs.length, Math.max(3, most / 2)), none = a.rec.threads.some(t => t.runtime === 'node') ? queries ? '' : 'Queries of node:sqlite are never recorded today, so they are not in this list.' : 'Only the recorder for Node sees files, commands and queries.';
+  const { asks, findings: fs, hidden } = a.again(), n = Math.min(fs.length, Math.max(3, most / 2)), none = a.rec.threads.some(t => t.runtime === 'node') ? hidden ? `Not listed: ${hidden.toLocaleString('en')} more, asked for while a command ran or a file was open for writing. The recorder does not see what those change.` : '' : 'Only the recorder for Node sees files, commands and queries.';
   if (!fs.length) return [`Asked again: ${asks ? `nothing, in ${asks.toLocaleString('en')} recorded reads, commands and queries` : 'not known, since no read, command or query was recorded'}. ${none}`.trim(), ''];
   return [`Asked again, by the number of calls. ${none}`.trim(), '', ...fs.slice(0, n).flatMap(f => [finding(a, f), '']), ...(fs.length > n ? [`${fs.length - n} more: --all`, ''] : [])];
 }
@@ -53,8 +53,10 @@ function sets(c: Cohort, who: string): string[] {
   const head = `${who} took ${ms(c.pickedMean)} on average. The middle ${c.base.length} took ${ms(c.baseMean)}.`, clear = c.rows.filter(r => r.clear);
   if (c.verdict === 'none') return [head, 'No difference in cause. They are the slow end of the ordinary spread: no cause has more than its share.'];
   const row = (r: Cohort['rows'][number]) => {
-    const by = r.culprits.find(k => k.culprit && k.diff * r.diff > 0 && Math.abs(k.diff) >= 0.2 * Math.abs(r.diff)), into = r.inside.find(k => k.diff * r.diff > 0 && Math.abs(k.diff) >= 0.2 * Math.abs(r.diff));
-    return `${num(`${r.diff < 0 ? '−' : '+'}${ms(Math.abs(r.diff))}`, 14)}  ${CAUSE_TEXT[r.cause as Cause] ?? r.cause}${by ? `, ${by.culprit}` : ''}${into ? `. Inside ${into.who}: ${CAUSE_TEXT[into.cause as Cause] ?? into.cause} ${ms(into.diff)}` : ''}`;
+    const big = (d: number) => d * r.diff > 0 && Math.abs(d) >= 0.2 * Math.abs(r.diff), sign = (d: number) => `${d < 0 ? '−' : ''}${ms(Math.abs(d))}`;
+    // Each function with its own time. What the ones with a name do not explain is said too.
+    const by = r.culprits.filter(k => k.culprit && big(k.diff)), left = r.diff - by.reduce((s, k) => s + k.diff, 0), into = r.inside.find(k => big(k.diff));
+    return `${num(`${r.diff < 0 ? '−' : '+'}${ms(Math.abs(r.diff))}`, 14)}  ${CAUSE_TEXT[r.cause as Cause] ?? r.cause}${by.length ? `: ${by.map(k => `${k.culprit} ${sign(k.diff)}`).join(', ')}${big(left) ? `, others ${sign(left)}` : ''}` : r.culprits.length > 1 ? `, in ${r.culprits.length} places with less than 20% each` : ''}${into ? `. Inside ${into.who}: ${CAUSE_TEXT[into.cause as Cause] ?? into.cause} ${sign(into.diff)}` : ''}`;
   }, rest = c.gap - clear.reduce((s, r) => s + r.diff, 0);
   return [head, `The difference is ${ms(c.gap)}:`, ...clear.map(row), ...(Math.abs(rest) >= 0.01 * Math.abs(c.gap) ? [`${num(`${rest < 0 ? '−' : '+'}${ms(Math.abs(rest))}`, 14)}  other causes, none clear`] : [])];
 }

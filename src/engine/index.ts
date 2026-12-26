@@ -6,7 +6,7 @@ import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem, type Sets } from './cohort.ts';
 import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
-import { stalls, type Stall } from './stalls.ts';
+import { mix, stalls, type Stall } from './stalls.ts';
 import { again, type Asked } from './again.ts';
 
 export { graph, site, frameText, fnName, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
@@ -44,6 +44,8 @@ export function analyze(rec: Recording) {
     if (s.via) return rec.roots[s.via.root].name;
     if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no request' : 'nothing recorded';
     if (s.inside !== undefined) return rec.roots[s.inside].name;
+    // Code that ran is the function that the samples name, or the place where it was made: not the call that it made or waited for.
+    if (s.cause === 'run') return (s.t1 - s.t0 >= 1000 && s.thread >= 0 && mix(g, s.thread, [[s.t0, s.t1]]).name?.text) || where(g, s.node);
     // Never a type name of the runtime (TCPWRAP): the cause says as much in plain words.
     return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) && nd.type !== nd.kind ? nd.type : '');
   };
