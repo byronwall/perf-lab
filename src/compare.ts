@@ -74,7 +74,7 @@ function thing(a: Analysis, name: string, s: Seg): string {
   if (s.via) return `other|${roots[s.via.root].name}`;
   if (s.cause === 'queued') return `queue|${s.by.root >= 0 ? roots[s.by.root].name : ''}`;
   if (s.cause === 'gc' || s.cause === 'threadpool') return s.cause;
-  return `${s.cause === 'run' || s.cause === 'self' ? 'own' : s.cause === 'unknown' ? 'unknown' : 'wait'}|${name}`;
+  return `${s.cause === 'run' || s.cause === 'self' ? 'own' : s.cause === 'unknown' || s.cause === 'recorder' ? s.cause : 'wait'}|${name}`;
 }
 const about = (a: Analysis, f: Finding): string | undefined => {
   const name = a.rec.roots[f.exemplar]?.name ?? '', rest = f.key.slice(f.key.indexOf('|') + 1);
@@ -91,7 +91,7 @@ const about = (a: Analysis, f: Finding): string | undefined => {
     default: return undefined; // time before a request began, or beside its path: no ledger has it, so the two sides cannot be compared
   }
 };
-const CAUSE: Record<string, Cause> = { process: 'process', lock: 'lock', pool: 'pool', other: 'shared', queue: 'queued', gc: 'gc', threadpool: 'threadpool', own: 'run', unknown: 'unknown', wait: 'net' };
+const CAUSE: Record<string, Cause> = { process: 'process', lock: 'lock', pool: 'pool', other: 'shared', queue: 'queued', gc: 'gc', threadpool: 'threadpool', own: 'run', unknown: 'unknown', recorder: 'recorder', wait: 'net' };
 function nameOf(key: string): string {
   const k = key.indexOf('|'), kind = k < 0 ? key : key.slice(0, k), who = k < 0 ? '' : key.slice(k + 1);
   switch (kind) {
@@ -102,6 +102,7 @@ function nameOf(key: string): string {
     case 'wait': return `Waits of ${who}`;
     case 'process': return `${who} waits for another process`;
     case 'unknown': return `Unknown time in ${who}`;
+    case 'recorder': return `Work of perfly itself in ${who}`;
     case 'gc': return 'Garbage collection';
     default: return 'Queue of the thread pool';
   }
@@ -121,7 +122,7 @@ function callsOf({ rec }: Analysis): Map<number, Counts> {
 }
 
 /** Keys of time that belongs to one kind. */
-const OWN = /^(?:own|wait|unknown|process)\|(.*)$/s;
+const OWN = /^(?:own|wait|unknown|process|recorder)\|(.*)$/s;
 type Counts = Record<string, number>;
 const count = (c: Counts, k: string, n = 1) => { c[k] = (c[k] ?? 0) + n; };
 /** How events from outside came. `every`: mean time from one to the next. `idle`: how long nothing was at work before one came, as the median and the 90% value; 0 when something was. `together`: how many were at work when one came, with itself. */

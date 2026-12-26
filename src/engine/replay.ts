@@ -6,7 +6,7 @@
  *  so the keys of a thread rise in the recorded order. With no change, each thread so takes its runs in the recorded order and at
  *  the recorded times: the unchanged replay is the recording. A change moves a run in the order only as far as it moves its ready time. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, recorderIn, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
 import { ledger, waitCause, type Ledger } from './ledger.ts';
 
 export type Change =
@@ -500,6 +500,8 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
   const t = (x: number, keep: Us) => Number.isNaN(x) ? keep : R(x);
   return {
     ...rec, nodes, pauses, samples: [], spans: [],
+    // No change of the program makes the recorder faster: its work in each run stays as long as it was, at the end of the run.
+    recorder: rec.recorder.length ? order.flatMap(r => { const us = Math.min(recorderIn(rec, runs[r].thread, runs[r].t0, runs[r].t1), R(s.end[r]) - R(s.start[r])); return us > 0 && !(m.aw && m.aw[r] > 0) ? [{ thread: runs[r].thread, t: R(s.end[r]), us }] : []; }) : [],
     meta: { ...rec.meta, end: R(s.end.reduce((a, b) => b > a ? b : a, 0)) },
     // A run that was moved off its thread holds the thread for the part that stays. `off` is when its code ends.
     runs: order.map(r => m.aw && m.aw[r] > 0 ? { node: runs[r].node, thread: runs[r].thread, t0: R(s.start[r]), t1: R(s.start[r] + (s.end[r] - s.start[r]) * (1 - m.aw[r])), turn: -1, off: R(s.end[r]) }
@@ -551,6 +553,8 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     const pooled = new Set<Id>();
     let roomy: Set<Id> | undefined, freeAll: Sim | undefined;
     const f = () => m.f ??= new Float64Array(M).fill(1), wf = () => m.wf ??= new Float64Array(M).fill(1);
+    // The recorder's own work in a run is not the program's code, so it does not get faster.
+    const quick = (r: Id, inv: number) => { const { thread, t0, t1 } = runs[r], own = rec.recorder.length && t1 > t0 ? 1 - recorderIn(rec, thread, t0, t1) / (t1 - t0) : 1; f()[r] *= 1 - own + own * inv; };
     const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
     // No change takes time away from a request: each makes something faster, or gives room.
     const faster = changes.every(c => 'capacity' in c ? c.n >= (g.resources[c.capacity]?.capacity ?? Infinity) : 'speed' in c ? c.k >= 1 : true);
@@ -585,10 +589,10 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') {
         runsOf(node, r => wf()[r] *= inv);
         // A recorded root answered the call: all that it did is as much faster. A socket that many requests share: each call on it.
-        for (const k of new Set(P.answered.get(node) ?? [])) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { f()[r] *= inv; wf()[r] *= inv; });
-      } else runsOf(node, r => f()[r] *= inv); }
-      else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => f()[r] *= inv); }
-      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => f()[r] *= inv); }
+        for (const k of new Set(P.answered.get(node) ?? [])) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { quick(r, inv); wf()[r] *= inv; });
+      } else runsOf(node, r => quick(r, inv)); }
+      else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => quick(r, inv)); }
+      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => quick(r, inv)); }
       else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }
       else if (resource != null) { if (!g.resources[resource]) invalid = 'There is no such resource.'; else m.hf[resource] *= inv; }
     }

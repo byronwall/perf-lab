@@ -2,7 +2,7 @@
 // patients/truth.json, and from a second run of a generated world. None come from the engine's own output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, ledger, cohort, start, type Seg, type Change } from '../src/engine/index.ts';
+import { analyze, ledger, cohort, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
@@ -501,7 +501,7 @@ test('the whole recording: overlapping calls count once, a blocking call names n
     spans: [span('readFile a', 0, 300), span('readFile b', 100, 400), span('stat a', 500, 600), span('stat a', 600, 700), span('readFileSync c', 800, 850), span('git log', 750, 900, 'child'), span('sh -c '.padEnd(300, 'x'), 0, 1000, 'child')],
     frames: [own('load', 3), own('check', 9), { name: '(off CPU)', file: '', line: 0, kind: 'sys' }, { name: 'parse', file: 'node:x', line: 1, kind: 'sys' }, { name: 'call', file: '/x/record/node.mjs', line: 1, kind: 'own' }], stacks: [[0], [1], [0, 2], [0, 3], [3], [1, 0], [1, 4, 0], [0, 4, 3]],
     // The last two: code that the recorder calls, which counts, and the recorder's own work, which does not.
-    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 300, us: 35, stack: 6 }, { thread: 0, t: 340, us: 9, stack: 7 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [],
+    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 300, us: 35, stack: 6 }, { thread: 0, t: 340, us: 9, stack: 7 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [], recorder: [],
   };
   const w = analyze(rec).whole();
   assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.overlap, f.by, f.from]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, 1, '', 'check (a.mjs:9)'], ['stat', 'check (a.mjs:9)', 200, 2, 1, 0, '', ''], ['readFileSync', '', 50, 1, 1, 0, 'job', '']]);
@@ -532,7 +532,7 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
     // scan 60, parse itself 10, print 20, the collector 10. Not CPU of the program: a wait of 700, and 9 of the recorder's own work.
     // The last one is `print` that the recorder passes a call on to: 5 more for print.
     samples: [{ thread: 0, t: 100, us: 60, stack: 0 }, { thread: 0, t: 200, us: 10, stack: 1 }, { thread: 0, t: 300, us: 20, stack: 2 }, { thread: 0, t: 400, us: 10, stack: 3 }, { thread: 0, t: 900, us: 700, stack: 4 }, { thread: 0, t: 910, us: 9, stack: 5 }, { thread: 0, t: 920, us: 5, stack: 6 }],
-    memory: [], allocs: [], kept: [],
+    memory: [], allocs: [], kept: [], recorder: [],
   };
   const h = analyze(rec).hot();
   assert.deepEqual([h.sampled, h.gc, h.runtime], [105, 10, 0]);
@@ -542,4 +542,35 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   assert.deepEqual(h.self.map(x => [x.where, x.us, x.from]), [['scan (p.js:1)', 60, 'parse (p.js:1)'], ['print (a.mjs:1)', 25, 'wrap (a.mjs:1)'], ['parse (p.js:1)', 10, 'wrap (a.mjs:1)']]);
   assert.deepEqual(h.packs.map(x => [x.name, x.us]), [['@x/lib', 70], ['', 25]]);
   assert.equal(h.rows.filter(r => r.depth === 0).reduce((a, r) => a + r.us, 0) + h.gc + h.runtime, h.sampled);
+});
+
+test('CPU time: work of Node has words, a function with two callers in one chain is one row, and rows never add up to more than their parent', () => {
+  const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
+  const rec: Recording = {
+    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
+    roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], memory: [], allocs: [], kept: [], recorder: [{ thread: 0, t: 500, us: 40 }, { thread: 0, t: 900, us: 10 }],
+    // 0 to 3 are Node: it runs a module, finds one, takes types out, and calls back. 4 and 5 the top level of two modules, 6 to 8 functions, 9 a callback
+    frames: [f('run', 'node:internal/modules/esm/module_job', 'sys'), f('evaluate', '', 'sys'), f('resolve', 'node:internal/modules/esm/resolve', 'sys'), f('transformSync', 'node:internal/deps/amaro/dist/index', 'sys'),
+      f('(anonymous)', '/app/a.mjs'), f('(anonymous)', '/app/b.mjs'), f('walk', '/app/a.mjs'), f('hit', '/app/a.mjs'), f('evaluate', '/app/a.mjs'), f('forEach', '', 'sys')],
+    stacks: [[0, 1, 4, 6, 9, 7], [0, 1, 4, 7], [0, 1, 5], [2], [2, 3], [0, 1, 4, 6, 9, 6, 8]],
+    // walk 90 in all, of which hit 60 and a second walk under it with evaluate 30. hit 12 from a.mjs itself. b.mjs 40. Node: 30 to find, 28 for types.
+    samples: ([[60, 0], [12, 1], [40, 2], [30, 3], [28, 4], [30, 5]] as const).map(([us, stack], i) => ({ thread: 0, t: 100 * (i + 1), us, stack })),
+  };
+  const h = analyze(rec).hot();
+  assert.deepEqual([h.sampled, h.loading, h.recorder], [200, 58, 50]);
+  assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us]), [
+    [0, 'the top-level code of modules', 142], [1, 'walk (a.mjs:1)', 90], [2, 'hit (a.mjs:1)', 60], [2, 'evaluate (a.mjs:1)', 30], [1, 'the function at b.mjs:1', 40],
+    [0, "Node's loading of modules", 58], [1, "Node's removal of types", 28]]);
+  // The top level is divided by its rows, so it is no place to start.
+  assert.equal(start(h), undefined); assert.deepEqual(parts(h).map(r => r.us), [90, 58, 40]);
+});
+
+test('the recorder: its own work is not own code, and a change of the code does not make it faster', () => {
+  const b = builder(), r = b.root('A', 0, 100), n = b.entry(r, 0); b.run(n, 0, 100); Object.assign(b.rec.roots[r], { first: n, last: n });
+  const app = b.frame('work'); b.rec.samples.push({ thread: 0, t: ms(50), us: ms(50), stack: app }, { thread: 0, t: ms(100), us: ms(30), stack: app });
+  b.rec.recorder.push({ thread: 0, t: ms(70), us: ms(20) });
+  const a = analyze(b.done()), L = a.ledger(r);
+  assert.deepEqual([L.totals, L.cpu, L.cpuOnPath], [{ run: ms(80), recorder: ms(20) }, ms(80), ms(80)]);
+  assert.deepEqual(L.segs.map(s => [s.cause, s.t0, s.t1]), [['run', 0, ms(80)], ['recorder', ms(80), ms(100)]]);
+  assert.equal(a.replay([{ speed: { root: r }, k: 2 }]).of(r).now, ms(60)); // half of the 80, and all of the 20
 });

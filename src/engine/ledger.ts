@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -30,6 +30,8 @@ export type Seg = {
   span?: readonly [Us, Us];
   /** In a wait for another root: the root that handed over at the end of the wait, and the stack of the node that did so. */
   via?: { root: Id; stack: Id };
+  /** On a run: how long the recorder itself worked in it. That time is the segment of cause `recorder` after this one, so the run lasted from t0 to t1 + ours. */
+  ours?: Us;
   known: Known | 'none';
   /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
   stall: Us;
@@ -54,6 +56,24 @@ export type Ledger = {
   cpu: Us; cpuOnPath: Us;
   off: Off[];
 };
+
+/** The ledger with the recorder's own work taken out of the code that ran. Each run on the path that has some becomes two segments: the
+ *  code, and after it one of cause `recorder` with all of that work, which lay anywhere in the run (`span`). */
+export function without(g: Graph, L: Ledger): Ledger {
+  const { rec } = g; if (!rec.recorder.length) return L;
+  const segs: Seg[] = [], totals = { ...L.totals }; let took = 0;
+  for (const s of L.segs) {
+    const ours = s.cause === 'run' && !s.via && s.thread >= 0 ? recorderIn(rec, s.thread, s.t0, s.t1) : 0;
+    if (!ours) { segs.push(s); continue; }
+    const cut = s.t1 - ours; took += ours;
+    if (cut > s.t0) segs.push({ ...s, t1: cut, ours });
+    segs.push({ ...s, t0: cut, cause: 'recorder', span: [s.t0, s.t1], known: 'inferred' });
+  }
+  if (!took) return L;
+  totals.run! -= took; totals.recorder = took; if (!totals.run) delete totals.run;
+  let cpu = L.cpu; for (let i = g.rnAt[L.root]; i < g.rnAt[L.root + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = rec.runs[g.nr[j]], a = Math.max(r.t0, L.t0), b = Math.min(r.t1, L.t1); if (b > a) cpu -= recorderIn(rec, r.thread, a, b); }
+  return { ...L, segs, totals, cpu: Math.max(cpu, L.cpuOnPath - took), cpuOnPath: L.cpuOnPath - took };
+}
 
 type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
 const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;

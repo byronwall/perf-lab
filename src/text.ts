@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import { CAUSE_TEXT, CAUSES, ms, start, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Place } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tag, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -13,27 +13,33 @@ function mix(totals: Record<string, number>, most = 3) {
 
 /** Where the CPU time is, in the user's code, in libraries and in Node: the call tree, cut to the rows with a tenth of the time or more. */
 function cpu(a: Analysis): string[] {
-  const h = a.hot(); if (h.sampled < 1000 || !h.rows.length) return [];
-  const pct = (x: number) => `${Math.round(100 * x / h.sampled)}%`, at = start(h);
-  const parts = [...h.packs.filter(p => p.share >= 0.05).slice(0, 4).map(p => `${p.name === 'runtime' ? 'Node or Python itself' : p.name || 'your code'} ${pct(p.us)}`), ...(h.gc >= 0.05 * h.sampled ? [`garbage collection ${pct(h.gc)}`] : []), ];
-  const out = [`Where the CPU time is: ${ms(h.sampled)} in the samples. By the code that ran: ${parts.join(', ')}.${h.loading >= 0.1 * h.sampled ? ` Node spent ${pct(h.loading)} of it on reading and compiling modules.` : ''}`];
-  let pack = '';
-  for (const r of h.rows) { out.push(`  ${num(pct(r.us), 5)}${num(ms(r.us), 11)}  ${'  '.repeat(r.depth)}${r.where}${r.pack && r.pack !== pack ? `  [${r.pack}]` : ''}${r === at ? '  <- start here' : ''}`); pack = r.pack; }
-  const self = h.self.filter(x => x.share >= 0.05).slice(0, 3);
-  if (self.length) out.push(`  Own time, without what they call: ${self.map(x => `${x.where} ${pct(x.us)}`).join(', ')}.`);
-  out.push('  A row is a function and all that it calls; a row under it is a part of it. One row can stand for a chain of calls: it has the name of the last one.', '');
-  return out;
+  const h = a.hot(); if (!shows(h)) return [];
+  const pct = (x: number) => `${Math.round(100 * x)}%`, at = start(h), self = h.self.filter(x => x.share >= 0.05).slice(0, 3); let last = '';
+  return [`Where the CPU time is: ${ms(h.sampled)} in the samples. By the code that ran: ${kinds(h).map(k => `${k.text} ${pct(k.share)}`).join(', ')}.`,
+    ...h.rows.map(r => { const t = tag(r), row = `  ${num(pct(r.share), 5)}${num(ms(r.us), 11)}  ${'  '.repeat(r.depth)}${r.where}${t && t !== last ? `  [${t}]` : ''}${r === at ? '  <- start here' : ''}`; last = t; return row; }),
+    ...(self.length ? [`  Own time, without what they call: ${self.map(x => `${x.where} ${pct(x.share)}`).join(', ')}.`] : []),
+    ...(h.loading >= 0.1 * h.sampled ? [`  Node used ${pct(h.loading / h.sampled)} of the time to find, read and compile modules.`] : []),
+    ...(aside(h) ? [`  ${aside(h)}`] : []),
+    '  A row is a function and all that it calls. A row under it is a part of it.', ''];
 }
+/** What the list of CPU time leaves out. */
+export const aside = (h: Hot) => [h.recorder >= 1000 ? `perfly itself used ${ms(h.recorder)} more. That is not in these numbers.` : '', h.native >= 1000 ? 'Native threads are not in it.' : ''].filter(Boolean).join(' ');
 
-/** Where the time of the whole recording is: what takes 5% or more, at most three lines of each. */
+/** Calls for files and commands: what takes 5% or more of the recording, at most three. */
+export const large = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3);
+const from = (x: Place) => x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : '';
+/** One of them in words, such as `4,239 × readFile, each a different one, one after the other: read (a.ts:12), from main (a.ts:3)`. */
+export function callText(x: Calls): string {
+  const n = (x: number) => x.toLocaleString('en'), many = x.calls >= 2 && !x.waits;
+  const order = !many ? '' : !x.overlap ? ', one after the other' : x.overlap <= 0.05 * x.calls ? `, one after the other but for ${n(x.overlap)}` : '';
+  const which = !many || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
+  return `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which}${order}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}${from(x)}`;
+}
+/** Where the time of the whole recording is. The samples of native code are not in the list of CPU time, so its functions have lines of their own. */
 function where(a: Analysis): string[] {
-  const w = a.whole(), big = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3), n = (x: number) => x.toLocaleString('en');
-  const row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}${x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : ''}`;
-  const order = (x: Calls) => x.calls < 2 || x.waits ? '' : !x.overlap ? ', one after the other' : x.overlap <= 0.05 * x.calls ? `, one after the other but for ${n(x.overlap)}` : '';
-  const which = (x: Calls) => x.calls < 2 || x.waits || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
-  const calls = (k: string) => (x: Calls, i: number) => row(i ? '' : k, x, `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which(x)}${order(x)}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}`);
-  const out = [...big(w.files).map(calls('Files')), ...big(w.commands).map(calls('Commands'))];
-  return [...cpu(a), ...(out.length ? ['Where the time of the whole recording is (these overlap)', ...out, '  Files and commands: share of the recording in which one was open.'] : [])];
+  const w = a.whole(), native = a.rec.threads.some(t => t.runtime === 'native'), row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}`;
+  const code = native ? large(w.code).map((x, i) => row(i ? '' : 'Code', x, x.where + from(x))) : [], calls = ([['Files', w.files], ['Commands', w.commands]] as const).flatMap(([k, l]) => large(l).map((x, i) => row(i ? '' : k, x, callText(x)))), out = [...code, ...calls];
+  return [...cpu(a), ...(out.length ? ['Where the time of the whole recording is (these overlap)', ...out, `  ${[code.length ? 'Code: share of the sampled time in which code ran or a call blocked it.' : '', calls.length ? 'Files and commands: share of the recording in which one was open.' : ''].filter(Boolean).join(' ')}`] : [])];
 }
 
 export function overview(a: Analysis, most = 8): string {

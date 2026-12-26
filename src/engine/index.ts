@@ -1,7 +1,7 @@
 /** The analysis engine. `analyze(rec)` gives the CLI and the page the same answers. Nothing here reads a file or needs Node. */
 import type { Recording, Id, Us } from '../recording.ts';
 import { graph, where, CAUSES, type Cause } from './graph.ts';
-import { ledger, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
+import { ledger, without, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem, type Sets } from './cohort.ts';
@@ -13,7 +13,7 @@ import { again, type Asked } from './again.ts';
 
 export { graph, site, frameText, fnName, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger, steps, deep, arrival } from './ledger.ts';
+export { ledger, without, steps, deep, arrival } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';
@@ -22,7 +22,7 @@ export type { Blame, BlameRow, BlameGroup, How } from './blame.ts';
 export { cohort } from './cohort.ts';
 export type { Whole, Place, Calls } from './whole.ts';
 export type { Hot, HotRow, HotSelf } from './hot.ts';
-export { start } from './hot.ts';
+export { hot, advice, kinds, parts, shows, start, tag } from './hot.ts';
 export type { Cohort, CohortRow, CohortItem, Sets } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';
 export type { Finding, Evidence, Kind } from './findings.ts';
@@ -38,8 +38,8 @@ export type Analysis = ReturnType<typeof analyze>;
 
 /** Everything is made at first use and kept. One ledger costs time in proportion to its path; the replay plan is made once. */
 export function analyze(rec: Recording) {
-  const g = graph(rec), kept: Ledger[] = [], R = replayer(rec, i => of(i));
-  const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= ledger(rec, i) : ledger(rec, i, end);
+  const g = graph(rec), kept: Ledger[] = [], raw: Ledger[] = [], R = replayer(rec, i => raw[i] ??= ledger(rec, i)); // the recorder's work is in the length of a run, and the replay needs that whole
+  const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= without(g, ledger(rec, i)) : without(g, ledger(rec, i, end));
   let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined, ag: Asked | undefined, wh: Whole | undefined, ho: Hot | undefined;
   const ledgers = () => all ??= rec.roots.map((_, i) => of(i));
   /** Who or what a segment blames, in words: a root's name, a resource, a call, a place in the code. */
@@ -49,8 +49,9 @@ export function analyze(rec: Recording) {
     if (s.via) return rec.roots[s.via.root].name;
     if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no request' : 'nothing recorded';
     if (s.inside !== undefined) return rec.roots[s.inside].name;
+    if (s.cause === 'recorder') return 'perfly';
     // Code that ran is the function that the samples name, or the place where it was made: not the call that it made or waited for.
-    if (s.cause === 'run') return (s.t1 - s.t0 >= 1000 && s.thread >= 0 && mix(g, s.thread, [[s.t0, s.t1]]).name?.text) || where(g, s.node);
+    if (s.cause === 'run') return (s.t1 - s.t0 >= 1000 && s.thread >= 0 && mix(g, s.thread, [[s.t0, s.t1 + (s.ours ?? 0)]]).name?.text) || where(g, s.node);
     // Never a type name of the runtime (TCPWRAP): the cause says as much in plain words.
     return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) && nd.type !== nd.kind ? nd.type : '');
   };
@@ -91,7 +92,7 @@ export function analyze(rec: Recording) {
       for (const k of x.in) touched.add(k);
       const c = mid(culprit(x)), who = x.in.length ? rec.roots[x.in[x.in.length - 1]].name : '', by = x.cause;
       const what = x.wire ? 'time between the two processes' : by === 'run' ? 'its own code' : by === 'self' ? 'its own code, one piece in the queue behind another' : by === 'queued' ? `time in the queue of the loop, behind ${c}`
-        : by === 'gc' ? 'garbage collection' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
+        : by === 'gc' ? 'garbage collection' : by === 'recorder' ? 'the work of perfly itself' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
         : by === 'shared' || by === 'request' || by === 'process' ? `a wait for work of ${c}` : `a wait for ${CAUSE_TEXT[by]}${c ? ` (${c})` : ''}`;
       const text = who ? `inside ${who}, which it calls: ${what}` : what, e = parts.get(text);
       const at = x.in.length ? x.in[x.in.length - 1] : i;
@@ -102,7 +103,7 @@ export function analyze(rec: Recording) {
     if (big) out.push({ text: `${ms(big.us)} of that (${Math.round(100 * big.us / most)}%) is ${big.text}.` });
     // The finding that is about that part, if there is one. Else the first that touches these requests.
     const kinds = !big ? '' : big.cause === 'run' ? 'own-code' : big.cause === 'queued' || big.cause === 'self' ? 'loop-blocked' : big.cause === 'lock' || big.cause === 'pool' ? `${big.cause}-wait` : big.cause === 'threadpool' ? 'threadpool-queue'
-      : big.cause === 'gc' || big.cause === 'unknown' ? big.cause : big.cause === 'shared' || big.cause === 'request' ? 'other-root' : big.cause === 'process' ? 'workers' : 'slow-wait many-waits serial-awaits slow-branch';
+      : big.cause === 'gc' || big.cause === 'unknown' || big.cause === 'recorder' ? big.cause : big.cause === 'shared' || big.cause === 'request' ? 'other-root' : big.cause === 'process' ? 'workers' : 'slow-wait many-waits serial-awaits slow-branch';
     const ok = (x: Finding) => !x.minor && x.kind !== 'off-path-cpu';
     const f = fnd().find(x => ok(x) && kinds.split(' ').includes(x.kind) && x.roots.some(r => big!.at.has(r))) ?? fnd().find(x => ok(x) && x.roots.some(r => touched.has(r)));
     if (f) out.push({ text: `${f.title} Saving: ${f.saving.text}`, finding: f.id });
