@@ -138,23 +138,28 @@ export type MemoryOf = ReturnType<typeof memory>;
 const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
 const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
 export type Holder = Variable & { pid: number; end: Us };
-export type Keeps = { /** How many processes. */ n: number; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perf-lab kept: the sum of all that follows. */ total: number;
+export type Keeps = { /** How many processes. */ n: number; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perf-lab kept: the sum of all that follows. */ total: number;
   variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
   /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
-/** What the snapshots of all processes say together. Those of processes that ended earlier are from another time, so they do not count for the end. */
+/** Whether a time is the end of the recording. */
+export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
+/** What the snapshots of all processes say together. A process that ended before another one began an event is from another time, so it does not
+ *  count for the end. A server that a wrapper started does count: the wrapper ends later only because it waits for the server's snapshot. */
 export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
-  const { end } = rec.meta, alive = rec.kept.filter(k => k.end >= end - GONE), gone = rec.kept.filter(k => k.end < end - GONE);
+  const { end } = rec.meta, earlier = (k: Kept) => !atEnd(rec, k.end) && rec.roots.some(r => r.t0 > k.end), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
-    return { n: of.length, ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
+    return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
       variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes) };
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;
   // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.
-  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), few = threads.some(th => m.collections(end * 0.25, end * 0.75, th).filter(g => g.detail === 'major').length < 3);
-  const moved = few ? [] : threads.map(th => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
+  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.collections(t0, t1, th).filter(g => g.detail === 'major').length;
+  // Without one in the first half, nothing tells what stayed at the middle.
+  const few = threads.some(th => full(th, end * 0.25, end * 0.75) < 3 || !full(th, 0, end / 2));
+  const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
   if (moved.length && !Number.isNaN(change)) { now.change = change; now.trend = change > much ? 'grows' : change < -much ? 'falls' : 'level'; }
   if (gone.length) now.earlier = all(gone, true);
   return now;

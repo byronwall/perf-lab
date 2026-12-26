@@ -1,7 +1,7 @@
 /** What is on the heap at the end: the list with its map, and the page of one variable. All of it is from the snapshot. */
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { count, data, many, ms, once, pct, threadName } from './data.ts';
-import { keeps, placeOf, size, verdict, type Holder, type Keeps } from '../../src/memory.ts';
+import { atEnd, keeps, placeOf, size, verdict, type Holder, type Keeps } from '../../src/memory.ts';
 import { go } from './state.ts';
 import { cap, Copy, Head, hideTip, Lines, Some, tip } from './ui.tsx';
 import { Bar, mem, Tag, Title } from './memory.tsx';
@@ -11,7 +11,7 @@ export const snapshot = once(() => keeps(data.rec, mem()));
 const holders = once(() => { const k = snapshot(); return k ? [...k.variables, ...k.earlier?.variables ?? []] : []; });
 export const holder = (i: number): Holder | undefined => holders()[i];
 const groupOf = (v: Holder) => snapshot()!.variables.includes(v) ? snapshot()! : snapshot()!.earlier!;
-const when = (v: Holder) => `${ms(v.end)}, ${groupOf(v).ended ? 'when its process ended' : 'the end'}`;
+const when = (v: Holder) => `${ms(v.end)}, ${atEnd(data.rec, v.end) ? 'the end' : 'when its process ended'}`;
 export const showKept = () => { hideTip(); go({ l: 1, m: 'memory', q: 'kept', s: undefined }); };
 const pick = (v: Holder) => { hideTip(); go({ s: `h:${holders().indexOf(v)}` }); };
 
@@ -70,7 +70,7 @@ const unseen = once(() => data.rec.threads.flatMap((t, i) => mem().heaps[i].t.le
 export function KeptList(p: { k: Keeps; keep: string }) {
   const k = p.k, top = Math.max(k.variables[0]?.bytes ?? 0, k.unnamed, k.code, 1);
   return <div class="memlist"><div class="verdict"><h1>{verdict(k)}</h1><p class="sub">{size(k.total - k.outside)} on the heap, {size(k.outside)} outside it. {k.ended ? '' : k.change === undefined ? 'Too few full collections ran to say if it grows.' : Math.abs(k.change) < 1e5 ? 'The heap stayed the same over the last half.' : `The heap ${k.change > 0 ? 'grew' : 'shrank'} by ${size(Math.abs(k.change))} over the last half.`}{unseen().length ? ` Not in it: ${unseen().slice(0, 3).join(', ')}${unseen().length > 3 ? ` and ${count(unseen().length - 3)} more` : ''}.` : ''}</p></div>
-    <Title t="Snapshot" tag="exact" why={`Counted object by object, in ${k.n > 1 ? 'a snapshot of each process' : 'one snapshot of the heap'} at the end. ${size(k.recorder)} that only perf-lab kept is left out.`} sub={k.ended && k.n > 1 ? 'one of each process, at its end' : `only at ${ms(k.ended ? data.rec.kept[0].end : data.rec.meta.end)}, ${k.ended ? 'when it ended' : 'the end'}`} />
+    <Title t="Snapshot" tag="exact" why={`Counted object by object, in ${k.n > 1 ? 'a snapshot of each process' : 'one snapshot of the heap'} at the end. ${size(k.recorder)} that only perf-lab kept is left out.`} sub={k.n > 1 ? 'one of each process, at its end' : `only at ${ms(k.at)}, ${atEnd(data.rec, k.at) ? 'the end' : 'when it ended'}`} />
     <MapOf k={k} />
     <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top} pick={() => pick(v)} />}</Some>
     <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top} /><Still t="No variable found" why={NO_NAME} bytes={k.unnamed} top={top} /><Still t="Code and the like" why={CODE} bytes={k.code} top={top} />

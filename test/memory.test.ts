@@ -85,7 +85,7 @@ test('memory: what stays is what the full collections left', () => {
 test('memory: the snapshots at the end are the last points of what stays, and say if it grows', () => {
   const gc = (thread: number) => ([t, mb, small]: number[]) => ({ kind: 'gc', detail: small ? 'minor' : 'major', thread, t0: t - 1, t1: t, before: 91e6, after: mb * 1e6 });
   const snapshot = (pid: number, mb: number, end: number) => ({ pid, end, total: (mb + 5 + 2) * 1e6, outside: 5e6, variables: [], smaller: { n: 0, bytes: 0 }, rest: { unnamed: mb * 1e6, code: 5e6, node: 0, recorder: 2e6 } });
-  const E = 1e6, make = (left: number[][], page: number[][], kept: object[]) => { const rec = { ...blank, meta: { end: E }, threads: [{ pid: 7, name: 'main' }, { pid: 8, name: 'page' }], memory: [0, 1].flatMap(thread => [0, E].map(t => ({ t, thread, heap: thread ? 30e6 : 90e6, rss: -1, buffers: 0 }))), pauses: [...left.map(gc(0)), ...page.map(gc(1))], kept } as unknown as Recording, m = memory(rec); return { m, k: keeps(rec, m)! }; };
+  const E = 1e6, make = (left: number[][], page: number[][], kept: object[], began = 0) => { const rec = { ...blank, meta: { end: E }, roots: [{ t0: began }], threads: [{ pid: 7, name: 'main' }, { pid: 8, name: 'page' }], memory: [0, 1].flatMap(thread => [0, E].map(t => ({ t, thread, heap: thread ? 30e6 : 90e6, rss: -1, buffers: 0 }))), pauses: [...left.map(gc(0)), ...page.map(gc(1))], kept } as unknown as Recording, m = memory(rec); return { m, k: keeps(rec, m)! }; };
   const mid = (mb: number[]) => mb.map((v, i) => [3e5 + i * 1e5, v]);
   const trend = (left: number[][], page: number[][] = []) => make([...left, [8e5, 40]], page, [snapshot(7, 40, E)]).k.trend;
   assert.deepEqual([trend(mid([10, 15, 20, 25])), trend(mid([39, 41, 40, 40])), trend(mid([80, 80, 80, 80, 80])), trend([[5e5, 39]])], ['grows', 'level', 'falls', undefined]);
@@ -94,7 +94,9 @@ test('memory: the snapshots at the end are the last points of what stays, and sa
   // A leak with one early collection that ran while much was open: nothing says what stayed in between, and the snapshot does not change what that one left.
   const { m, k } = make([[1e5, 66]], [], [snapshot(7, 40, E)]); assert.equal(m.leftOf(0, 1e5), 66e6); assert.equal(m.leftOf(0, 5e5), undefined); assert.equal(m.knowsStays(5e5), false); assert.equal(m.leftOf(0, E), 40e6); assert.equal(k.total, 45e6);
   assert.equal(make([], [], [snapshot(7, 40, E)]).m.leftOf(0, 9e5), undefined, 'a snapshot alone');
-  // A process that ended before the recording did does not count for the end.
-  const two = make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)]).k; assert.deepEqual([two.total, two.earlier!.total, two.earlier!.ended], [45e6, 35e6, true]);
-  assert.equal(make([], [], [snapshot(7, 40, 2e5), snapshot(8, 30, 3e5)]).k.total, 80e6);
+  assert.equal(trend([[5.5e5, 40], [6e5, 40], [7e5, 40]]), undefined, 'no full collection before the middle');
+  // A process that ended before another began an event does not count for the end. A server does whose wrapper only waited for its snapshot.
+  const two = make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)], 5e5).k; assert.deepEqual([two.total, two.earlier!.total, two.earlier!.ended], [45e6, 35e6, true]);
+  assert.equal(make([], [], [snapshot(7, 40, E), snapshot(8, 30, 9e5)], 5e5).k.total, 80e6);
+  assert.equal(make([], [], [snapshot(7, 40, 2e5), snapshot(8, 30, 3e5)], 5e5).k.total, 80e6);
 });
