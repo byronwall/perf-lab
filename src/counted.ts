@@ -1,10 +1,9 @@
 /** Which event added the entries of a Python list, dict, set or deque. The recorder reads its length before and after each run, so this is a count and
  *  not a guess. It is a change of length: what came in and went out inside one run is not seen. */
+import { hasEvents } from './likely.ts';
 import { size, type Keeps } from './memory.ts';
 import type { Id, Recording, Variable } from './recording.ts';
 
-/** Whether the question makes sense: a recording of one command has no events to tell apart. */
-export const tellsEvents = (rec: Recording) => rec.roots.some(r => r.kind !== 'command');
 
 type Why = 'both' | 'between' | 'unread' | 'other' | 'later' | 'before';
 export type Count = { name: string; /** One of them, or -1. */ root: Id; added: number; removed: number; /** In how many events of this name, of all. */ in: number; all: number };
@@ -85,7 +84,7 @@ export const countedLine = (v: { name: string }, c: Counted) => `${v.name}: ${c.
 
 /** The lines for the terminal, under the variables. */
 export function countedText(rec: Recording, k: Keeps): string[] {
-  if (!tellsEvents(rec) || !k.variables.some(v => v.counts)) return [];
+  if (!hasEvents(rec) || !k.variables.some(v => v.counts)) return [];
   const rows = k.variables.slice(0, 3).flatMap(v => { const c = counted(rec, v.pid, v); return c ? [`  ${countedLine(v, c)}`] : []; });
   const left = leftByCount(rec, k), sum = left.reduce((s, x) => s + x.bytes, 0);
   return [...rows, `  Left behind: ${[...left.slice(0, 3).map(x => `${x.name || 'code outside any event'} ${size(x.bytes)}`), ...(left.length > 3 ? [`others ${size(left.slice(3).reduce((s, x) => s + x.bytes, 0))}`] : []), `not known ${size(k.total - sum)}`].join(', ')}, of ${size(k.total)} in variables`];

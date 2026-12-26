@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict, type Keeps } from './memory.ts';
-import { filledBy, fillers, hasEvents, leftBehind, restsOn } from './likely.ts';
+import { hasEvents, limitOf, seenAdding } from './likely.ts';
 import { countedText } from './counted.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
 
@@ -24,10 +24,9 @@ export function overview(a: Analysis, most = 8): string {
   const walked = (k: Keeps) => k.pids.every(pid => rec.kept.find(x => x.pid === pid)?.walk);
   const words = (k: Keeps) => walked(k) ? `Module variables${k.n > 1 ? ` of ${k.n} processes` : ''} ${k.ended ? 'held' : 'hold'} ${rec.kept.some(x => x.walk?.cut) ? 'at least ' : ''}${size(k.total)}${k.n > 1 ? ' (what forked processes share counts for each)' : ''}` : verdict(k);
   const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''));
-  if (kept?.variables.some(v => v.code) && hasEvents(rec)) {
-    const of = kept.variables.map(v => filledBy(rec, v.pid, v)), l = leftBehind(kept, of);
-    for (const [i, v] of kept.variables.slice(0, 3).entries()) if (of[i].of.length) out.push(`  ${v.name} is likely filled by ${fillers(of[i])}. ${restsOn(of[i], v)}`); else out.push(`  Which event fills ${v.name}: ${restsOn(of[i], v)[0].toLowerCase()}${restsOn(of[i], v).slice(1)}`);
-    out.push(`  Left behind, likely: ${[...l.rows.slice(0, 3).map(r => `${r.name || 'code outside any event'} ${size(r.bytes)}`), ...(l.rows.length > 3 ? [`others ${size(l.rows.slice(3).reduce((s, r) => s + r.bytes, 0))}`] : []), `not known ${size(l.unknown)}`].join(', ')}, of ${size(l.total)} in variables`);
+  if (kept && hasEvents(rec)) for (const v of kept.variables.slice(0, 3)) {
+    const of = seenAdding(rec, v.pid, v), limit = limitOf(of, v); if (!limit) continue;
+    out.push(`  ${v.name}: ${of.length ? `seen adding to it: ${of.slice(0, 3).map(x => `${x.name || 'code outside any event'} ×${x.hits.toLocaleString('en')}`).join(', ')}${of.length > 3 ? ` and ${of.length - 3} more` : ''}. ` : ''}${limit}`);
   }
   if (kept) out.push(...countedText(rec, kept));
   const fs = a.findings();

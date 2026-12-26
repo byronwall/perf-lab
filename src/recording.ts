@@ -153,7 +153,7 @@ export type Variable = {
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
-  /** Node: the code behind these lines, so that the CPU samples can say which event ran it. Not there without a line. */ code?: Places;
+  /** Node: those of them that add data each time that they run, and what a CPU sample must show so that one ran. */ code?: Place[];
   /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
   /** Python: the same length, read before and after each run. */ counts?: Counts;
 };
@@ -168,14 +168,11 @@ export type Lines = [number, number];
 export type Place = {
   line: number;
   /** The function that holds the line. Empty when it has no name. `top`: the top level of the file. */ name: string; top: boolean;
-  /** Its lines, and those of the functions inside it. */ lines: Lines; inner: Lines[];
   /** The lines on which V8 can say that it begins. */ begins: Lines;
-  /** Names of other functions that begin there. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
-  /** Those of its first and last line where another function with the same name has code too. */ mixed: number[];
-  /** Only when the function can run without adding: what shows that it came to the line that adds. `calls` are made nowhere else in it. */
+  /** Names of the other functions that begin there, empty for those without one. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
+  /** Only when the function can run without this line: the calls that show that it came to it, which are made nowhere else in the function. */
   only?: { calls: string[]; /** Lines with no other code of the function. */ lines: Lines };
 };
-export type Places = { places: Place[]; /** Why the list may not be whole, or a place may not add: a use of the variable that is not followed. Then no event is named. */ why?: string; /** The function that has the variable, when it is not at the top level. */ around?: Place };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
 export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
