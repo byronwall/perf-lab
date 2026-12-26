@@ -478,6 +478,7 @@ test('the whole recording: overlapping calls count once, a blocking call names n
   assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.overlap, f.by, f.from]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, 1, '', 'check (a.mjs:9)'], ['stat', 'check (a.mjs:9)', 200, 2, 1, 0, '', ''], ['readFileSync', '', 50, 1, 1, 0, 'job', '']]);
   assert.deepEqual([w.sampled, w.unnamed, w.code.map(c => [c.where, c.us, c.from])], [115, 20, [['load (a.mjs:3)', 95, 'check (a.mjs:9)']]]);
   assert.deepEqual(w.code.map(c => [c.callers, Math.round(c.fromShare * 100)]), [[undefined, 37]]); // 35 of 95: the rest has no caller, so nobody knows how many there are
+  assert.deepEqual(w.files.filter(f => !f.from).map(f => [f.fromShare, f.callers]), [[0, undefined], [0, undefined]]); // no caller, no share of one
   assert.deepEqual(w.commands.map(c => [c.what, c.where, c.us, c.different]), [['sh', '', 1000, undefined], ['git', 'load (a.mjs:3)', 150, 1]]);
 });
 

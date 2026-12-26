@@ -5,7 +5,7 @@ import type { Id, Recording, Span, Us } from '../recording.ts';
 
 export type Place = {
   /** The user's code, such as `read (a.ts:12)`. '' when the recording does not say. Python has one name for all lambdas of a scope, so more than one line can be more than one lambda. */ where: string; file: string; line: number;
-  /** The next code of the user above it, the one with the most time. '' when there is none. */ from: string; /** Its part of `us`. */ fromShare: number; /** How many there are. Absent when the recording does not have the caller of some of the time. */ callers?: number;
+  /** The next code of the user above it, the one with the most time. '' when there is none. */ from: string; /** Its part of `us`, 0 when there is none. */ fromShare: number; /** How many there are. Absent when the recording does not have the caller of some of the time. */ callers?: number;
   us: Us; share: number;
 };
 /** `us`: the time in which at least one was open. Calls overlap, so their times do not add up. */
@@ -26,8 +26,7 @@ const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/, LONGEST = 3
 function places(rec: Recording): Id[] {
   const first = new Map<string, Id>();
   return rec.frames.map((f, i) => {
-    let { file } = f; if (/^(async )?file:/.test(file)) try { file = decodeURIComponent(new URL(file.replace('async ', '')).pathname); } catch {}
-    const k = `${f.name}\n${file}\n${f.line}`; if (!first.has(k)) first.set(k, i); return first.get(k)!;
+    const k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}\n${f.line}`; if (!first.has(k)) first.set(k, i); return first.get(k)!;
   });
 }
 /** The innermost code of the user in a stack, and the next one above it that is another place: a function of the same name can be another function. `ours`: the recorder itself works there, not code that it calls. */
@@ -51,7 +50,7 @@ function union(open: [Us, Us][]) {
 
 export function whole(g: Graph): Whole {
   const { rec } = g, same = places(rec), end = rec.meta.end, fns = new Map<string, Map<Id, Map<Id, Us>>>(); // function, caller, line of the function
-  const place = (at: Id, from: Map<Id, Us>, us: Us) => { const f = rec.frames[at], known = new Map([...from].filter(([k]) => k >= 0)), k = known.size ? most(known) : -1; return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, k), fromShare: (from.get(k) ?? 0) / (us || 1), ...(known.size < from.size ? {} : { callers: from.size }) }; };
+  const place = (at: Id, from: Map<Id, Us>, us: Us) => { const f = rec.frames[at], known = new Map([...from].filter(([k]) => k >= 0)), k = known.size ? most(known) : -1; return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, k), fromShare: k < 0 ? 0 : from.get(k)! / (us || 1), ...(known.size < from.size ? {} : { callers: from.size }) }; };
   let sampled = 0, unnamed = 0;
   for (const s of rec.samples) {
     if (offCpu(rec, s.stack)) continue;
