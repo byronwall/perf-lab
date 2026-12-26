@@ -19,7 +19,7 @@ function maker(n) {
   return { fill() { store.push(new Array(n).fill(0.5)); }, see: () => store };
 }
 const makers = [10_000, 20_000, 30_000].map(maker); makers.forEach(m => m.fill());
-{ const store = text(50_000, 'other '); globalThis.see = () => [byName, half, same, makers, store]; }
+{ const store = text(50_000, 'apart '); globalThis.see = () => [byName, half, same, makers, store]; }
 const cache = new WeakMap(rows.map(r => [r, text(1_984, 'weak' + r.row)]));
 class Pool { static free = text(30_000, 'pool '); static see() { return cache; } }
 globalThis.pool = () => Pool;
@@ -40,7 +40,7 @@ test('heap: each byte counts once, for the variable that keeps it', async () => 
   const { code, said, files, rec, written } = await run(), [k] = rec.kept, line = (part: string) => PROGRAM.split('\n').findIndex(l => l.includes(part)) + 1;
   assert.deepEqual([code, said, files], [3, 'done\n', ['heap-N.json', 'proc-N.json', 'program.mjs']]);
   assert.equal(k.variables.reduce((s, v) => s + v.bytes, 0) + k.smaller.bytes + k.rest.unnamed + k.rest.code + k.rest.node + k.rest.recorder, k.total);
-  assert.doesNotMatch(written, /zq|same |other |pool |weak\d/, 'no text of the program');
+  assert.doesNotMatch(written, /zq|same |apart |pool |weak\d/, 'no text of the program');
 
   const at = (name: string, l: number) => { const v = k.variables.find(v => v.name === name && v.line === l); assert.ok(v, `${name} at line ${l}`); return v; };
   const near = (is: number, want: number, what: string) => assert.ok(Math.abs(is - want) <= want * 0.02, `${what}: ${is}, not ${want}`);

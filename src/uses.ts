@@ -242,7 +242,7 @@ export function usesOf({ source, checker, isLibrary, meaning, uses }: Read, symb
   const queueIn = (n: ts.Node, at: Fn, seen: Set<ts.Symbol | ts.Node>): string => {
     let out = ''; const go = (x: ts.Node): void => {
       if (out || seen.has(x)) return; seen.add(x);
-      if (ts.isCallExpression(x)) { const f = functionOf(x.expression); if (f) { for (const q of f.parameters) if (ts.isIdentifier(q.name)) seen.add(meaning(q.name)!); for (const r of returned(f)) out ||= queueIn(r, f, seen); } const r = ts.isPropertyAccessExpression(x.expression) && /^(shift|pop|splice)$/.test(method(x)) ? rootOf(x.expression.expression) : undefined; if (r?.kind === K.ThisKeyword) out ||= x.expression.getText().slice(0, 40); }
+      if (ts.isCallExpression(x)) { const f = functionOf(x.expression); if (f) { for (const q of f.parameters) if (ts.isIdentifier(q.name)) seen.add(meaning(q.name)!); for (const r of returned(f)) out ||= queueIn(r, f, seen); } const r = ts.isPropertyAccessExpression(x.expression) && /^(shift|pop|splice)$/.test(method(x)) ? rootOf(x.expression.expression) : undefined; if (r?.kind === K.ThisKeyword) out ||= 'a list of its object'; }
       if (ts.isIdentifier(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x) && !(ts.isPropertyAssignment(x.parent) && x.parent.name === x)) {
         const s = meaning(x), home = homeOf(s); if (s && s !== symbol && home && !seen.has(s)) { seen.add(s); if (home !== at && !ts.findAncestor(home, h => h === at) && !plain(x) && isQueue(s)) out ||= s.name; else for (const g of given(s)) if (g) out ||= queueIn(g, fnOf(g), seen); }
       }
