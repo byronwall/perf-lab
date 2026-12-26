@@ -1,5 +1,11 @@
 # perfly
 
+## 0.1.1
+
+### Patch Changes
+
+- e470634: The README says how to run perfly with `npx perfly`, without a clone.
+
 ## 0.1.0
 
 The first public release.
