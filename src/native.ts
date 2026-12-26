@@ -18,7 +18,7 @@ const folder = (out: string) => join(resolve(out), 'native');
 /** The environment that loads the sampler, or why it cannot. The library is built once, with the compiler of the Mac. */
 export function nativeEnv(out: string): { env: NodeJS.ProcessEnv } | { failed: string } {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { failed: 'the native recorder needs macOS on Apple silicon' };
-  const lib = join(homedir(), '.cache/perf-lab/native-sampler.dylib');
+  const lib = join(homedir(), '.cache/perfly/native-sampler.dylib');
   try {
     if (!existsSync(lib) || statSync(lib).mtimeMs < statSync(SOURCE).mtimeMs) {
       mkdirSync(join(lib, '..'), { recursive: true });
@@ -33,10 +33,11 @@ type Raw = { t: number; cpu: number; pcs: number[] };
 /** What a wait is, from the names of its innermost functions, the innermost first. `sure`: the name decides it. */
 type Wait = { kind: Node['kind']; io?: IoKind; type: string; detail: string; sure: boolean };
 const RULES: [RegExp, Omit<Wait, 'type'>][] = [
-  [/pthread_join/, { kind: 'io', io: 'threadpool', detail: 'waits for another thread to end (pthread_join)', sure: true }],
+  // Never the kind 'threadpool': to the engine that is libuv's pool of 4 threads.
+  [/pthread_join/, { kind: 'io', io: 'other', detail: 'waits for another thread to end (pthread_join)', sure: true }],
   [/psynch_mutexwait|os_unfair_lock_lock_slow|psynch_rw_|pthread_mutex_.*lock_wait/, { kind: 'io', io: 'other', detail: 'waits for a lock that another thread holds', sure: true }],
   [/^(__)?semwait_signal|^nanosleep|^usleep|^sleep$/, { kind: 'timer', detail: 'sleep', sure: true }],
-  [/psynch_cvwait|^__ulock_wait|semaphore_wait|dispatch_semaphore|dispatch_group_wait|dispatch_sync/, { kind: 'io', io: 'threadpool', detail: 'waits for a signal from another thread', sure: true }],
+  [/psynch_cvwait|^__ulock_wait|semaphore_wait|dispatch_semaphore|dispatch_group_wait|dispatch_sync/, { kind: 'io', io: 'other', detail: 'waits for a signal from another thread (a condition or a semaphore)', sure: true }],
   [/^(__)?(wait4|waitpid|waitid|posix_spawn)/, { kind: 'io', io: 'child', detail: 'waits for a child process', sure: true }],
   [/^(__)?(fsync|fdatasync)|^(__)?fcntl/, { kind: 'io', io: 'fs', detail: 'fsync: waits until the disk has the data', sure: true }],
   [/^(__)?(open|openat|stat|lstat|fstat|access|unlink|rename|mkdir|rmdir|getattrlist|getdirentries|close|ftruncate|lseek)/, { kind: 'io', io: 'fs', detail: 'a call on a file name or a folder', sure: true }],
@@ -166,7 +167,8 @@ export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: 
   const why = p.failed ?? 'the program did not load the recorder. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop it';
   const file: ProcessFile = { pid: p.pid, argv: p.cmd, start: p.start, end: p.end, gaps: [`Native detail is missing: ${why}. Only the length of the run is known.`], parents: {}, threads: [{ name: basename(p.cmd[0]), pid: p.pid, runtime: 'native', loop: true }],
     roots: [{ kind: 'command', name: basename(p.cmd[0]), t0: p.start, t1: p.end, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
-    nodes: [{ kind: 'entry', type: 'program start', init: p.start, creator: -1, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }], runs: [{ node: 0, thread: 0, t0: p.start, t1: p.end, turn: 0 }],
+    // One run at the start and no more: the rest of the time has no known cause, which is the truth.
+    nodes: [{ kind: 'entry', type: 'program start', init: p.start, creator: -1, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }], runs: [{ node: 0, thread: 0, t0: p.start, t1: p.start, turn: 0 }],
     resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [] };
   writeFileSync(join(out, `proc-${p.pid}.json`), JSON.stringify(file));
 }

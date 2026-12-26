@@ -1,5 +1,5 @@
 /* A stack sampler for any arm64 macOS program. It runs inside the program it measures. It samples every thread, also one that waits:
-   src/native.ts turns the samples with no CPU into waits. From the perf-lab skill (stacksampler.c), with the lines E and N added.
+   src/native.ts turns the samples with no CPU into waits. From the perfly skill (stacksampler.c), with the lines E and N added.
 
    Written for the srcly scan deep dive (planning TASK-0236); stacks.py builds and runs it.
 
