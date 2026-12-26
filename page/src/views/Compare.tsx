@@ -50,7 +50,7 @@ const Plot = (p: { x: Change; s: Scale }) => {
 /** The mean event as two bars of causes, before above after, and its calls. */
 function Means(p: { x: Change; top: number }) {
   const Row = (q: { i: 0 | 1 }) => <Show when={p.x.count[q.i]} fallback={<span class="meanrow" />}><span class="meanrow"><i class="cbar" style={{ width: `${p.x.mean[q.i] / p.top * 144}px` }}><For each={ordered(Object.fromEntries(p.x.causes.map(c => [c.cause, q.i ? c.now : c.was])))}>{c => <span style={{ flex: `${p.x.causes.find(k => k.cause === c)![q.i ? 'now' : 'was']} 0 0`, background: colorOf(c) }} />}</For></i><span class={`num ${q.i ? 'strong' : 'sub'}`}>{ms(p.x.mean[q.i])}</span></span></Show>;
-  return <span class="means"><Row i={0} /><Row i={1} /><Show when={p.x.calls.length}><span class="sub num cmpcalls"><For each={p.x.calls}>{(c, i) => <span>{sayPair(c)}{i() < p.x.calls.length - 1 ? ', ' : ''}</span>}</For></span></Show></span>;
+  return <span class="means"><Row i={0} /><Row i={1} /><Show when={p.x.calls.length}><span class="sub num cmpcalls">{p.x.calls.map(sayPair).join(', ')}</span></Show></span>;
 }
 const Key = () => <div class="reqkey cmpkey">
   <span><svg width="22" height="14"><For each={[4, 7, 5]}>{(h, i) => <><rect x={i() * 4} y={7 - h} width="3" height={h} fill={P().busy} /><rect x={8 + i() * 4} y="7" width="3" height={h} fill={P().muted} /></>}</For></svg>Before above, after below</span>

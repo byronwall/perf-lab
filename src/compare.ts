@@ -20,7 +20,7 @@ export type Change = {
   bins: Two<[number, number][]>;
   /** Mean time of an event by where it went, largest change first. They add up to `mean`. */
   causes: { cause: Cause; was: number; now: number }[];
-  /** Calls that the recorder saw one event make to the system and to other services, on average. */
+  /** Calls that the recorder saw one event make to the system and to other services, on average. Those that differ come first. */
   calls: Pair[];
   /** How the events came. Absent when they all began inside other events. */
   load?: (Pair & { other: boolean })[];
@@ -199,7 +199,7 @@ export function compareSides(A: Side, B: Side): Comparison {
     const causes = CAUSES.map(cause => { const [was = 0, now = 0] = two(k => per(k, r => r.totals[cause] ?? 0)); return { cause, was, now }; }).filter(c => c.was || c.now).sort((x, y) => Math.abs(y.now - y.was) - Math.abs(x.now - x.was));
     const bins = (l: number[]) => { const m = new Map<number, number>(); for (const us of l) { const k = Math.floor(Math.log10(Math.max(1, us)) * STEPS); m.set(k, (m.get(k) ?? 0) + 1); } return [...m]; };
     const p50 = d.map(l => at(l, 0.5)) as Two, timed = d[0].length > 0 && d[1].length > 0, load = k[0].load || k[1].load ? loads(k[0].load, k[1].load) : undefined;
-    const calls = Object.keys(CALLS).flatMap(c => { const v = two(k => per(k, r => r.calls[c] ?? 0)); return v[0] || v[1] ? [pair(CALLS[c], ...v.map(x => x === undefined ? x : few(x)) as Two<string | undefined>)] : []; });
+    const calls = Object.keys(CALLS).flatMap(c => { const v = two(k => per(k, r => r.calls[c] ?? 0)); return v[0] || v[1] ? [pair(CALLS[c], ...v.map(x => x === undefined ? x : few(x)) as Two<string | undefined>)] : []; }).sort((x, y) => +(y.was !== y.now) - +(x.was !== x.now));
     return { name, count: two(k => k.ended.length), failed: two(k => k.failed), open: two(k => k.open), p50, p95: d.map(l => at(l, 0.95)) as Two, mean: two(k => per(k, r => r.us) ?? 0), by: timed ? by(p50) : undefined, machine: timed && pace ? [p50[0] * pace[0], p50[0] * pace[1]] : undefined,
       bins: [bins(d[0]), bins(d[1])], causes, calls, load, differs: [...(load ?? []).filter(p => p.other).map(sayPair), ...mix(...k)] };
   });
