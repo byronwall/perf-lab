@@ -305,7 +305,7 @@ function build(end, last) {
   const top = () => stackNow.at(-1);
   // Node goes on with loading modules from native code, with no context. Until the event loop starts, that is still the start of the program.
   const loopAt = performance.nodeTiming.loopStart, starting = t => !ATTACH && (loopAt < 0 || t < loopAt);
-  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top()?.node ?? (starting(t) ? ran : -1), root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
+  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top()?.node ?? (starting(t) ? boot : -1), root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
   for (const [ci, c] of log.entries()) for (let i = 0; i < (ci === log.length - 1 ? at : CHUNK); i += W) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
