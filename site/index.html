@@ -85,21 +85,17 @@
 
 <section id="start">
   <div class="words"><h2>Set up perfly</h2>
-  <p>You need macOS, Node 24 and pnpm. Python programs need Python 3.11 or later. Linux is not tested.</p>
+  <p>You need macOS and Node 24.2 or later. Python programs need Python 3.11 or later. It is built and used on macOS.</p>
   <p>Nothing leaves your machine.</p></div>
   <div class="runs">
-    <div class="run"><p>Install</p><div class="cmd"><code>git clone https://github.com/byronwall/perfly
-cd perfly
-pnpm install
-pnpm build</code><button type="button" data-copy aria-label="Copy: Install">Copy</button></div></div>
-    <div class="run"><p>Record a command that ends by itself</p><div class="cmd"><code>node src/cli.ts why -- node build.js</code><button type="button" data-copy aria-label="Copy: Record a command that ends by itself">Copy</button></div></div>
-    <div class="run"><p>Record a server while a script uses it</p><div class="cmd"><code>node src/cli.ts why --port 3000 --drive 'node load.mjs' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a server while a script uses it">Copy</button></div></div>
-    <div class="run"><p>Record a click in Chrome and the server that answers it</p><div class="cmd"><code>node src/cli.ts why --url http://localhost:3000 --click '#save' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a click in Chrome and the server that answers it">Copy</button></div></div>
-    <div class="run"><p>Record a Node server that already runs, without a restart</p><div class="cmd"><code>node src/cli.ts attach :3000 --seconds 10</code><button type="button" data-copy aria-label="Copy: Record a Node server that already runs, without a restart">Copy</button></div></div>
-    <div class="run"><p>Print the findings of a recording as JSON, for a coding agent</p><div class="cmd"><code>node src/cli.ts explain DIR --json</code><button type="button" data-copy aria-label="Copy: Print the findings of a recording as JSON, for a coding agent">Copy</button></div></div>
+    <div class="run"><p>Record a command that ends by itself</p><div class="cmd"><code>npx perfly why -- node build.js</code><button type="button" data-copy aria-label="Copy: Record a command that ends by itself">Copy</button></div></div>
+    <div class="run"><p>Record a server while a script uses it</p><div class="cmd"><code>npx perfly why --port 3000 --drive 'node load.mjs' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a server while a script uses it">Copy</button></div></div>
+    <div class="run"><p>Record a click in Chrome and the server that answers it</p><div class="cmd"><code>npx perfly why --url http://localhost:3000 --click '#save' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a click in Chrome and the server that answers it">Copy</button></div></div>
+    <div class="run"><p>Record a Node server that already runs, without a restart</p><div class="cmd"><code>npx perfly attach :3000 --seconds 10</code><button type="button" data-copy aria-label="Copy: Record a Node server that already runs, without a restart">Copy</button></div></div>
+    <div class="run"><p>Print the findings of a recording as JSON, for a coding agent</p><div class="cmd"><code>npx perfly explain DIR --json</code><button type="button" data-copy aria-label="Copy: Print the findings of a recording as JSON, for a coding agent">Copy</button></div></div>
   </div>
   <details class="help"><summary>All commands and options</summary>
-    <p>Write <code>node src/cli.ts</code> where it says <code>perfly</code>.</p>
+    <p>Write <code>npx perfly</code> where it says <code>perfly</code>.</p>
     <pre><code>{{help}}</code></pre></details>
 </section>
 </main>

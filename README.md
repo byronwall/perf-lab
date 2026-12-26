@@ -6,9 +6,11 @@ Says what every request, click or command waited for, who caused the wait, and w
 
 **Solution:** perfly records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
 
-**First step:** `node src/cli.ts why -- node server.js`
+**First step:** `npx perfly why -- node server.js`
 
 ## Record
+
+No install and no change to your program. perfly needs macOS and Node 24.2 or later. Python programs need Python 3.11 or later.
 
 ```bash
 perfly why -- node build.js                                    # a command
@@ -18,7 +20,7 @@ perfly why -- python app.py                                    # Python 3.11 or 
 perfly attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
 ```
 
-`perfly` is `node src/cli.ts` in a clone of this repository. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
+Below, `perfly` stands for `npx perfly`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
 
 ## Read
 
@@ -38,7 +40,7 @@ A saving is a prediction from a replay of the recording. In a test on the demo s
 
 The recorder needs no change to the program. With the SDK it can use your words. Without a recorder the SDK only calls your functions, so it can stay in the code.
 
-| | JavaScript (`sdk/js`) | Python (`sdk/python/perfly.py`) |
+| | JavaScript (`perfly/sdk`) | Python (`sdk/python/perfly.py`) |
 |---|---|---|
 | A named part | `span('render page', () => render(items))` | `with span('render page'):` |
 | A job that somebody waits for | `root('nightly totals', () => totals())` | `with root('nightly totals'):` |
@@ -72,6 +74,8 @@ With facts, the page can say "the slow 5% are the cache misses".
 ## How it is built
 
 `record/` holds the recorders, which only append to a log and write one file for each process at exit. `src/load.ts` joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (slow against typical), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
+
+In a clone, `node src/cli.ts` is the command. `pnpm build` makes the page that it writes.
 
 `pnpm test` and `pnpm check`. A change that the package ships needs a changeset: see [.changeset/README.md](.changeset/README.md).
 
