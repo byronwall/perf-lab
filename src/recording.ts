@@ -103,7 +103,7 @@ export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: U
 export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
-/** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
+/** Bytes at one moment. `rss`: what the whole process has in RAM. For Python on macOS this is its footprint, which also has what macOS compressed. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
 export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
 export type Alloc = { stack: Id; bytes: number };
 

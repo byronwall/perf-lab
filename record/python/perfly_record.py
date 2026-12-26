@@ -2331,13 +2331,26 @@ def resident():
     import ctypes as c
     lib = c.PyDLL(None)
     me = c.c_uint.in_dll(lib, 'mach_task_self_')
-    info, size = (c.c_uint64 * 6)(), c.c_uint(12)
+    info, size = (c.c_uint64 * 64)(), c.c_uint()
+
+    # macOS compresses memory that is not in use, and the resident size leaves that out: it falls when the program let go of nothing. The
+    # footprint has it, and it is what Activity Monitor shows.
+    def footprint():
+        size.value = 38
+        if lib.task_info(me, 22, info, c.byref(size)) or size.value < 38:  # TASK_VM_INFO, up to phys_footprint
+            raise OSError('task_info')
+        return info[18]
 
     def rss():
         size.value = 12
         if lib.task_info(me, 20, info, c.byref(size)):  # MACH_TASK_BASIC_INFO
             raise OSError('task_info')
         return info[1]
+    try:
+        if footprint() > 0:
+            return footprint
+    except OSError:
+        pass
     return rss
 
 
