@@ -24,7 +24,7 @@ Below, `perfly` stands for `npx perfly`. Child processes, workers and services o
 
 ## Read
 
-- `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
+- `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording. Above them it says where the time of the whole recording is: the functions that use the CPU, and the lines that ask for files or start commands. File calls that block have no line yet, and Python's file calls are not in it.
 - `page.html` opens on the timeline of all events: requests, clicks and jobs, or the steps of one command. Drag on it to zoom. A small copy stays on top: drag its window to move in time, click it to go back. Click an event to see where its time went, then click a part of it to read the cause, the code and the fix on the right. The fixes are listed there too, for the part of the time in view.
 - `perfly root DIR N` prints where the time of one request went.
 - Memory is a lane of the timeline and of each event. Click it to open it: what the heap held, what stayed, and the large allocations with the likely function. The list Memory says what each event allocated, what collections took, and which functions make the objects.

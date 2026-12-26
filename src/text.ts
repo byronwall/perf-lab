@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Calls, type Finding } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -11,6 +11,15 @@ function mix(totals: Record<string, number>, most = 3) {
   return CAUSES.filter(c => totals[c]).sort((a, b) => totals[b] - totals[a]).slice(0, most).map(c => `${CAUSE_TEXT[c]} ${Math.round(totals[c] / sum * 100)}%`).join(', ');
 }
 
+/** Where the time of the whole recording is: what takes 5% or more, at most three lines of each. */
+function where(a: Analysis): string[] {
+  const w = a.whole(), big = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3), n = (x: number) => x.toLocaleString('en');
+  const row = (k: string, x: { us: number; share: number }, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}`;
+  const calls = (l: Calls[]) => (x: Calls, i: number) => row(i ? '' : l === w.files ? 'Files' : 'Commands', x, `${n(x.calls)} × ${x.what}${x.calls > 1 ? `, ${x.different === 1 ? 'the same one' : x.different === x.calls ? 'each a different one' : `${n(x.different)} different`}${x.oneByOne ? ', one after the other' : ''}` : ''}: ${x.where || (x.by ? `${x.by}, line not recorded` : 'line not recorded')}`);
+  const out = [...big(w.code).map((x, i) => row(i ? '' : 'CPU', x, x.where)), ...big(w.files).map(calls(w.files)), ...big(w.commands).map(calls(w.commands))];
+  return out.length ? ['Where the time of the whole recording is (these overlap)', ...out, '  CPU: share of the sampled CPU time. Files and commands: share of the recording in which one was open.'] : [];
+}
+
 export function overview(a: Analysis, most = 8): string {
   const { rec } = a, gs = a.groups(), out = [`${rec.meta.title}: ${rec.roots.length.toLocaleString('en')} recorded in ${ms(rec.meta.end)}`, ''];
   out.push(`${pad('', 34)}${num('count', 7)}${num('p50', 11)}${num('p95', 11)}${num('max', 11)}  waited for`);
@@ -19,6 +28,7 @@ export function overview(a: Analysis, most = 8): string {
   const m = memory(rec), end = rec.meta.end, gc = m.collections(0, end);
   if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
   const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : ''));
+  const w = where(a); if (w.length) out.push('', ...w);
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { analyze, ledger, cohort, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
+import type { Recording } from '../src/recording.ts';
 
 const sum = (segs: Seg[], f: (s: Seg) => boolean) => segs.filter(f).reduce((a, s) => a + s.t1 - s.t0, 0) / 1000;
 const merge = (p: Path): Path => { const o: Path = []; for (const x of p) { const l = o[o.length - 1]; if (l && l.c === x.c && l.t1 === x.t0) l.t1 = x.t1; else o.push({ ...x }); } return o; };
@@ -456,4 +457,24 @@ test('broken links: the engine ends on any recording, and each ledger still tile
     });
     a.blame(); a.stalls(); a.deep(0); a.cohort(rec.roots[0].name); a.findings({ replays: 2 }); a.replay([{ speed: { root: 0 }, k: 2 }]).of(0);
   }
+});
+
+test('the whole recording: overlapping calls count once, a blocking call names no line, and off-CPU samples are no work', () => {
+  const own = (name: string, line: number) => ({ name, file: '/app/a.mjs', line, kind: 'own' as const });
+  const node = (stack: number, init: number, detail = '', kind: 'fs' | 'child' = 'fs') => ({ kind: 'io' as const, type: 'FSREQPROMISE', init, creator: 0, io: { kind, detail }, trigger: -1, root: 0, stack, settled: -1, settler: -1, delay: -1 });
+  const span = (name: string, t0: number, t1: number, io = 'fs') => ({ name, root: 0, parent: -1, node: 0, t0, t1, attrs: { io } });
+  const rec: Recording = {
+    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
+    roots: [{ kind: 'command', name: 'job', t0: 0, t1: 1000, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
+    // The code that ran was `check`. Each call has a node with the stack of the call.
+    nodes: [{ ...node(1, 0), kind: 'entry', io: undefined, creator: -1 }, node(0, 1), node(0, 100), node(1, 500), node(1, 601), node(0, 740, 'git log', 'child')], runs: [{ node: 0, thread: 0, t0: 0, t1: 10, turn: 0 }], resources: [], holds: [], pauses: [],
+    // Two that overlap: 0-300 and 100-400. Two that do not: 500-600 and 600-700. One that blocks.
+    spans: [span('readFile a', 0, 300), span('readFile b', 100, 400), span('stat a', 500, 600), span('stat a', 600, 700), span('readFileSync c', 800, 850), span('git log', 750, 900, 'child'), span('sh -c x', 0, 1000, 'child')],
+    frames: [own('load', 3), own('check', 9), { name: '(off CPU)', file: '', line: 0, kind: 'sys' }, { name: 'parse', file: 'node:x', line: 1, kind: 'sys' }], stacks: [[0], [1], [0, 2], [0, 3], [3]],
+    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [],
+  };
+  const w = analyze(rec).whole();
+  assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.oneByOne, f.by]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, false, ''], ['stat', 'check (a.mjs:9)', 200, 2, 1, true, ''], ['readFileSync', '', 50, 1, 1, false, 'job']]);
+  assert.deepEqual([w.cpu, w.unnamed, w.code], [80, 20, [{ where: 'load (a.mjs:3)', us: 60, share: 0.75 }]]);
+  assert.deepEqual(w.commands.map(c => [c.what, c.where, c.us]), [['git', 'load (a.mjs:3)', 150]]);
 });
