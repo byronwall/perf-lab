@@ -212,3 +212,23 @@ test('a request that the parent serves while its stopped worker reads its variab
   assert.deepEqual([rec.roots[0].t0, rec.roots[0].t1], [90, 200]);
   assert.deepEqual(rec.runs.map(r => [r.t0, r.t1]), [[90, 120], [220, 270]], 'only the 130 after the request go out');
 });
+
+test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), out = join(dir, 'out');
+  writeFileSync(file, `import multiprocessing as mp, time
+TABLE = None
+class Store:
+    rows = {}
+def init(n):
+    global TABLE
+    TABLE = ['x' * 1000 for i in range(n)]
+    Store.rows['a'] = 'r' * 3000
+if __name__ == '__main__':
+    with mp.get_context('spawn').Pool(1, init, (100,)) as p:
+        time.sleep(60)
+`);
+  await record([python, file], { out, seconds: 2 });
+  const worker = load(out).kept.find(k => k.variables.some(v => v.name === 'TABLE'))!;
+  rmSync(dir, { recursive: true });
+  assert.deepEqual(worker.variables.map(v => [v.name, v.line, v.times, v.largest.entries]), [['Store.rows', 4, 1, 1], ['TABLE', 2, 1, 100]]);
+});
