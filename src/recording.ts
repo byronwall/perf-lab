@@ -108,7 +108,7 @@ export type Alloc = { stack: Id; bytes: number };
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
  *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
 export type Kept = {
-  pid: number;
+  pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perf-lab keeps. */ recorder: number };
@@ -126,7 +126,7 @@ export type Variable = {
 };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
-export type HeapFile = { kept: Kept } | { failed: string };
+export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';

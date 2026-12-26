@@ -26,8 +26,8 @@ console.log('done'); process.exitCode = 3;
 `;
 
 /** Runs it with the recorder. A reader that fails must change nothing for the program. */
-async function run(reader = process.execPath) {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-kept-')), file = join(out, 'program.mjs'); writeFileSync(file, PROGRAM);
+async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }) {
+  const out = mkdtempSync(join(tmpdir(), 'perf-lab kept-')), file = join(out, 'program.mjs'); for (const name in more) writeFileSync(join(out, name), more[name]);
   try {
     let code = 0, said = ''; try { execFileSync(process.execPath, [file], { env: { ...recorderEnv(out), PERF_LAB_HEAP: reader }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { ({ status: code, stdout: said } = e as { status: number; stdout: string }); }
     await heapsRead(out); const files = readdirSync(out).sort().map(f => f.replace(/\d+/, 'N')), heap = readdirSync(out).find(f => f.startsWith('heap-'));
@@ -52,6 +52,39 @@ test('heap: each byte counts once, for the variable that keeps it', async () => 
   near(at('store', line('const store = text')).bytes, 50_016, 'the other store');
   assert.equal(at('same', line('const same')).copies, 49 * 520);
   near(at('cache', line('const cache')).bytes, 100 * 2_000 + 4_200, 'the values of a WeakMap'); near(at('Pool', line('class Pool')).bytes, 30_016, 'a static field');
+});
+
+/** Each variable holds a text of a size of its own. The loader changes the code before it runs, as tsx does, so the places are not those of the file:
+ *  the first line of code of `changed.mjs` is where the file has a function that sees another `cache`. */
+const NAMES = {
+  'program.mjs': `import { registerHooks } from 'node:module'; import { createRequire } from 'node:module'; import { spawnSync } from 'node:child_process';
+const text = (n, c) => Buffer.alloc(n, c).toString();
+registerHooks({ load: (url, context, next) => { const r = next(url, context); return url.endsWith('changed.mjs') ? { ...r, source: String(r.source).split('\\n').slice(2).join('\\n') } : r; } });
+const { rows } = await import('./again.mjs'), changed = await import('./changed.mjs'), require = createRequire(import.meta.url), people = require('./people.json'), byKey = require('./keys.cjs');
+const index = { map: new Map([['a', text(60_000, 'm')]]) };
+function deep() { const cache = text(70_000, 'd'); const use = () => cache; use(); return (() => { const cache = text(80_000, 'e'); return () => cache; })(); }
+const made = new Function('text', 'const visits = [text(90_000, "v")]; return () => visits;')(text), inner = deep();
+globalThis.see = () => [rows, changed, people, byKey, index, made, inner];
+spawnSync(process.execPath, ['-e', 'globalThis.big = [0.5]']);`,
+  'own.mjs': `const list = [Buffer.alloc(50_000, 'r').toString()];\nexport { list as rows };`, 'again.mjs': `export * from './own.mjs';`,
+  'changed.mjs': `const text = (n, c) => Buffer.alloc(n, c).toString();
+export function none() {}
+const text = (n, c) => Buffer.alloc(n, c).toString();
+export const one = (() => { const cache = text(20_000, 'o'); return () => cache; })();
+export const none2 = 1;
+export const two = (() => { const cache = text(30_000, 't'); return () => cache; })();`,
+  'people.json': JSON.stringify({ 'ann@secret.example': 'p'.repeat(100_000), bob_secret: ['b'.repeat(10_000)] }),
+  'keys.cjs': `for (const k of ['ann', 'bob']) module.exports[k + '_' + 'secret'] = Buffer.alloc(20_000, k).toString();`,
+};
+
+test('heap: a variable has its own name and place, or none, and no key of data is written', async () => {
+  const { rec, written } = await run(process.execPath, NAMES), at = (bytes: number) => rec.kept[0].variables.filter(v => Math.abs(v.bytes - bytes) < 1_000).map(v => `${v.name} ${v.file.split('/').at(-1)}:${v.line} ×${v.times}`);
+  assert.doesNotMatch(written, /secret/); assert.equal(rec.kept.length, 1, 'a short child has no snapshot');
+  assert.deepEqual(at(50_050), ['list own.mjs:1 ×1'], 'exported again'); assert.deepEqual(at(60_250), ['index program.mjs:5 ×1'], 'a field with the name map');
+  assert.deepEqual(at(70_016), ['cache program.mjs:6 ×1'], 'hidden by another of its name'); assert.deepEqual(at(80_016), ['cache program.mjs:6 ×1']);
+  assert.deepEqual(at(90_050), ['visits :0 ×1'], 'code with no file');
+  // Code that changed on the way: a line that is not known, and never the line of the other one.
+  assert.deepEqual([at(20_016), at(30_016)], [['cache changed.mjs:0 ×1'], ['cache changed.mjs:0 ×1']]);
 });
 
 test('heap: a reader that fails leaves no snapshot, and the recording is whole', async () => {

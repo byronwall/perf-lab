@@ -9,10 +9,11 @@ export function load(folder: string): Recording {
   const files = readdirSync(folder).filter(f => /^proc-.*\.json$/.test(f)).sort();
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const rec = merge(files.map(f => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), info);
-  for (const f of files.map(f => f.replace('proc', 'heap')).filter(f => existsSync(join(folder, f)))) {
-    const h: HeapFile = JSON.parse(readFileSync(join(folder, f), 'utf8'));
-    if ('kept' in h) rec.kept.push(h.kept); else rec.meta.gaps.push(`What is on the heap of process ${f.slice(5, -5)} is not known: ${h.failed}`);
+  const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
+  for (const [key, p] of processes) {
+    const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
+    const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));
+    if ('kept' in h) rec.kept.push({ ...h.kept, end: p.end - zero }); else rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
   }
   return rec;
 }
