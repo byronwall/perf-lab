@@ -233,21 +233,12 @@ if __name__ == '__main__':
   assert.deepEqual(worker.variables.map(v => [v.name, v.line, v.times, v.largest.entries]), [['Store.rows', 4, 1, 1], ['TABLE', 2, 1, 100]]);
 });
 
-test('a Pool that starts new workers while perfly stops the program leaves none behind', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), pids = join(dir, 'pids');
-  writeFileSync(file, `import multiprocessing as mp, os, time
-ROWS = [{'id': i} for i in range(300_000)] if __name__ == '__main__' else []
-def init():
-    with open(${JSON.stringify(pids)}, 'a') as f: f.write(f'{os.getpid()}\\n')
-if __name__ == '__main__':
-    with mp.get_context('fork').Pool(2, init) as p:
-        time.sleep(60)
-`);
-  await record([python, file], { out: join(dir, 'out'), seconds: 1.5 });
-  const started = readFileSync(pids, 'utf8').trim().split('\n').map(Number), left = () => started.filter(p => { try { process.kill(p, 0); return true; } catch { return false; } });
+test('a process that starts while perfly stops the program, such as a new worker of a Pool, does not stay', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), pid = join(dir, 'pid');
+  await record(['/bin/sh', '-c', `trap 'sleep 60 & echo $! > "${pid}"; exit' TERM; while :; do sleep 0.05; done`], { out: join(dir, 'out'), seconds: 0.3 });
+  const late = +readFileSync(pid, 'utf8'), lives = () => { try { process.kill(late, 0); return true; } catch { return false; } };
   rmSync(dir, { recursive: true });
-  for (let i = 0; i < 50 && left().length; i++) await new Promise(ok => setTimeout(ok, 20)); // a process that was killed takes a moment to go
-  const stay = left(); for (const p of stay) process.kill(p, 'SIGKILL'); // else the test itself would wait for them
-  assert.ok(started.length > 2, 'it started new ones');
-  assert.deepEqual(stay, []);
+  for (let i = 0; i < 50 && lives(); i++) await new Promise(ok => setTimeout(ok, 20)); // a process that was killed takes a moment to go
+  const stays = lives(); if (stays) process.kill(late, 'SIGKILL'); // else the test itself would wait for it
+  assert.ok(late > 0); assert.equal(stays, false);
 });
