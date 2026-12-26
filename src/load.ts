@@ -13,7 +13,7 @@ export function load(folder: string): Recording {
   for (const [key, p] of processes) {
     const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
     const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));
-    if ('kept' in h) rec.kept.push({ ...h.kept, end: p.end - zero }); else rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
+    if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => v.lengths ? { ...v, lengths: v.lengths.map(([t, n]): [number, number] => [t - zero, n]) } : v), end: p.end - zero }); else rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
   }
   return rec;
 }

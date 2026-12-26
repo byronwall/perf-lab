@@ -24,11 +24,14 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_vars
+
 clock = time.perf_counter_ns
 _sleep = time.sleep
 OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
 START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
+VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
@@ -56,6 +59,7 @@ runs = array('q')    # node, thread, t0, t1, turn
 holds = array('q')   # id, resource, root, request, grant, release, stack
 pauses = []
 readings = array('q')  # t, rss
+ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
 spans = []
 roots = []
@@ -2343,13 +2347,20 @@ def sampler(wake, gone):
             cpu = None
             gap(f'This Python cannot read the CPU time of a thread ({e!r}): samples count time, not CPU.')
         try:
-            rss = resident()
+            rss = ram[0] = resident()
         except Exception as e:
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
+        lengths = VARS
         while not wake.acquire(True, SAMPLE_S):
             if rss:
                 readings.extend((now(), rss()))
+            if lengths:
+                try:
+                    perfly_vars.look(now())
+                except Exception as e:
+                    lengths = False
+                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
             frames = sys._current_frames()
             for ident, f in frames.items():
                 ts = live.get(ident)
@@ -2435,6 +2446,7 @@ def after_fork():
     START = now()
     for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
+    perfly_vars.forget()
     for d in (open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -2553,14 +2565,19 @@ def dump():
     dumped = True
     try:
         stop_sampler()
-        write()
+        end = write()
     except Exception as e:
         sys.stderr.write(f'perfly: no recording of process {os.getpid()}: {e!r}\n')
+        return
+    if VARS:
+        perfly_vars.write(OUT, end)  # after the recording is safe: a second signal can end the process in the walk
 
 
 def write():
     import json
     end = now()
+    if VARS and ram[0]:
+        readings.extend((end, ram[0]()))  # the RAM at the moment of which the variables are read
     me = state()
     last = me.node if me.node >= 0 else me.last
     for ts in list(states):
@@ -2680,3 +2697,4 @@ def write():
     with open(path + '.tmp', 'w') as f:
         json.dump(out, f, separators=(',', ':'))
     os.replace(path + '.tmp', path)
+    return end

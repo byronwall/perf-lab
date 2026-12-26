@@ -138,7 +138,7 @@ export type MemoryOf = ReturnType<typeof memory>;
 const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
 const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
 export type Holder = Variable & { pid: number; end: Us };
-export type Keeps = { /** How many processes. */ n: number; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perfly kept: the sum of all that follows. */ total: number;
+export type Keeps = { /** How many processes. */ n: number; pids: number[]; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perfly kept: the sum of all that follows. */ total: number;
   variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
@@ -171,7 +171,7 @@ export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const earlier = (k: Kept) => !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
-    return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
+    return { n: of.length, pids: of.map(k => k.pid), at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
       variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes), types: typesOf(of), untyped: of.find(k => k.untyped)?.untyped };
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;

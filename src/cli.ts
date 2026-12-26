@@ -20,7 +20,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
       --url URL [--click CSS]... [--show] Records a page in Chrome, with or without a server command. Each click becomes a request
                                           of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
       --light                             Costs less: no source line for each await, and no list of what is on the heap.
-      --no-heap                           Does not look at what is on the heap of a Node program when it ends.
+      --no-heap                           Does not look at what a Node or Python program keeps when it ends.
   perfly attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.

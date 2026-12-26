@@ -106,13 +106,17 @@ export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: nu
 export type Alloc = { stack: Id; bytes: number };
 
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
- *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
+ *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests.
+ *  Python has no snapshot: see `walk`. */
 export type Kept = {
   pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
   types?: ByType;
+  /** Python: the sizes are what `sys.getsizeof` says of all that the module variables reach, and not the whole heap. The rests are
+   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit. */
+  walk?: { took: Us; cut: boolean };
   /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
 };
 /** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
@@ -135,12 +139,13 @@ export type TypeRow = {
 export type Variable = {
   name: string; file: string; /** 0: not found in the file. */ line: number; /** How many there are. */ times: number;
   /** What counts for it: all that it reaches, except what a variable that reaches more has. */ bytes: number;
-  /** What goes when only these let go, which is less when others keep the same data. */ frees: number;
+  /** What goes when only these let go, which is less when others keep the same data. -1: not known. */ frees: number;
   /** Of the largest of them: such as Map or the name of a class, its bytes, and its entries when they can be counted. */ largest: { what: string; bytes: number; entries?: number; /** How the entries are known: Node does not show small whole numbers. */ sure?: 'exact' | 'least' | 'most' };
   inside: Inside[];
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
+  /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
 };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
