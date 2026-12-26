@@ -24,7 +24,7 @@ Below, `perfly` stands for `npx perfly`. Child processes, workers and services o
 
 ## Read
 
-- `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
+- `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording. Above them it says where the time of the whole recording is: the functions that run, and the lines that ask for files or start commands. Python's file calls are not in it.
 - `page.html` opens on the timeline of all events: requests, clicks and jobs, or the steps of one command. Drag on it to zoom. A small copy stays on top: drag its window to move in time, click it to go back. Click an event to see where its time went, then click a part of it to read the cause, the code and the fix on the right. The fixes are listed there too, for the part of the time in view.
 - `perfly root DIR N` prints where the time of one request went.
 - `perfly slow DIR 'GET /shop'` says why the slow ones of a kind are slow: the slowest 5% against the middle, by cause, with the own time of each function that caused it, and the next 10% when another cause is first there. When no cause sets them apart, it says so. It needs 40 events; with fewer it only ranks them. It lists a value that the slow ones share only when at least 5 of them have it, more often than chance gives.
