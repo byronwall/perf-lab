@@ -15,7 +15,9 @@ export const cutShort = () => data.rec.kept.some(k => k.walk?.cut);
 export const knownHow = () => cutShort() ? 'measured' as const : 'exact' as const;
 
 const NOT_IN = 'Data that only a local variable, a closure or a C extension keeps is not in it.';
-export const WHY_WALK = `Counted object by object with sys.getsizeof, from the module variables of your files, at the end. It is not RAM. ${NOT_IN}`;
+/** What a size leaves out in small. */
+const TABLES = 'The table that holds the attributes of an object is often not counted.';
+export const WHY_WALK = `Counted object by object with sys.getsizeof, from the module variables and class attributes of your files, at the end. It is not RAM. ${NOT_IN} ${TABLES}`;
 export const WHY_CUT = 'The walk stopped at its time limit, before it reached all the data. What it did not reach is not counted: a size or a count can be too low, and a variable can be missing.';
 export const why = () => cutShort() ? WHY_CUT : WHY_WALK;
 /** For the tag of the snapshot, when no process has a snapshot of its heap. */
@@ -28,11 +30,14 @@ function grew(v: Holder) {
   return half !== undefined && end! > half ? `${v.name} had ${count(half)} entries at half time and ${count(end!)} at the end.` : '';
 }
 
+const FORKED = 'Forked processes share data: each of them counts all of it.';
+const unread = () => { const n = data.rec.meta.unread ?? 0; return n ? ` ${n === 1 ? 'A child process' : `${count(n)} child processes`} ended without a reading of ${n === 1 ? 'its' : 'their'} variables.` : ''; };
+
 /** The verdict of the list: what the variables hold, and beside it the RAM, which is measured on its own. */
 export function WalkVerdict(p: { k: Keeps }) {
   const k = p.k, ram = [...new Map(k.variables.map(v => [v.pid, v.end]))].reduce((s, [pid, end]) => s + mem().ramAt(end, pid), 0), much = `${cutShort() ? 'at least ' : ''}${size(k.total)}`;
   return <div class="verdict"><h1>{k.ended ? k.n > 1 ? `Module variables of ${k.n} processes held ${much}, each at its own end` : `Module variables held ${much} when it ended` : k.n > 1 ? `Module variables of ${k.n} processes hold ${much}` : `Module variables hold ${much}`}</h1>
-    <p class="sub">{ram ? k.n > 1 ? `At their ends, their RAM added up to ${size(ram)}, with the recorder. ` : `RAM was ${size(ram)} then, with the recorder. ` : ''}{NOT_IN} {grew(k.variables[0])}{cutShort() ? ` ${WHY_CUT}` : ''}</p></div>;
+    <p class="sub">{ram ? k.n > 1 ? `At their ends, their RAM added up to ${size(ram)}, with the recorder. ` : `RAM was ${size(ram)} then, with the recorder. ` : ''}{NOT_IN}{k.n > 1 ? ` ${FORKED}` : ''}{unread()} {grew(k.variables[0])}{cutShort() ? ` ${WHY_CUT}` : ''}</p></div>;
 }
 
 /** The length of a list, dict, set or deque: a step for each change. */
@@ -49,7 +54,7 @@ export function Lengths(p: { v: Holder }) {
 }
 
 /** `says`: what the variable is. `inside`: its kinds in words. */
-export const walkAgentText = (v: Holder, k: Keeps, says: string, inside: string) => [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} held ${size(v.bytes)} at the end of a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that the module variables of the program reach. A size is what sys.getsizeof says. It is not RAM. ${NOT_IN}${cutShort() ? ` ${WHY_CUT}` : ''}`,
+export const walkAgentText = (v: Holder, k: Keeps, says: string, inside: string) => [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} held ${size(v.bytes)} at the end of a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that the module variables of the program reach. A size is what sys.getsizeof says. It is not RAM. ${NOT_IN} ${TABLES}${k.n > 1 ? ` ${FORKED}` : ''}${cutShort() ? ` ${WHY_CUT}` : ''}`,
   '', says, ...v.also.map(a => `- ${a.name} in ${a.file}${a.line ? `:${a.line}` : ''} also reaches ${size(a.bytes)} of the same data`), inside,
   ...(v.lengths && grew(v) ? [grew(v)] : []), ...(v.adds.length ? [`Lines that put something in it: ${v.adds.join(', ')}.`] : []),
   '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', 'After the change, record again and compare:', `  node src/cli.ts explain ${data.dir}`].join('\n');

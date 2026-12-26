@@ -20,7 +20,7 @@ export function overview(a: Analysis, most = 8): string {
   if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
   // Python has no snapshot of a heap: what its module variables reach is not all that it keeps.
   const walked = (k: Keeps) => k.pids.every(pid => rec.kept.find(x => x.pid === pid)?.walk);
-  const words = (k: Keeps) => walked(k) ? `Module variables ${k.ended ? 'held' : 'hold'} ${rec.kept.some(x => x.walk?.cut) ? 'at least ' : ''}${size(k.total)}` : verdict(k);
+  const words = (k: Keeps) => walked(k) ? `Module variables${k.n > 1 ? ` of ${k.n} processes` : ''} ${k.ended ? 'held' : 'hold'} ${rec.kept.some(x => x.walk?.cut) ? 'at least ' : ''}${size(k.total)}${k.n > 1 ? ' (what forked processes share counts for each)' : ''}` : verdict(k);
   const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''));
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
