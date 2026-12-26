@@ -20,7 +20,7 @@ export type Change = {
   bins: Two<[number, number][]>;
   /** Mean time of an event by where it went, largest change first. They add up to `mean`. */
   causes: { cause: Cause; was: number; now: number }[];
-  /** Calls of one event to the system and to other services, on average. */
+  /** Calls that the recorder saw one event make to the system and to other services, on average. */
   calls: Pair[];
   /** How the events came. Absent when they all began inside other events. */
   load?: (Pair & { other: boolean })[];
@@ -149,7 +149,7 @@ export function side(a: Analysis): Side {
 const num = (n: number) => n.toLocaleString('en-US'), few = (x: number) => `${x >= 1 ? +x.toFixed(1) : +x.toPrecision(2)}`;
 /** Such as "82% less" or "3.2 times the time". */
 function by([was, now]: Two): string {
-  if (ms(was) === ms(now)) return 'the same'; if (!was) return 'none before'; if (now >= 2 * was) return `${(now / was).toFixed(1)} times the time`;
+  if (ms(was) === ms(now)) return 'the same'; if (!was) return 'none before'; if (!now) return 'none after'; if (now >= 2 * was) return `${(now / was).toFixed(1)} times the time`;
   const part = Math.abs(1 - now / was) * 100; return `${part < 1 || part > 99 ? Math.min(99.9, Math.max(0.1, part)).toFixed(1) : Math.round(part)}% ${now < was ? 'less' : 'more'}`;
 }
 const pair = (what: string, x: string | undefined, y: string | undefined): Pair => ({ what, was: x ?? '–', now: y ?? '–' });
@@ -160,7 +160,7 @@ function loads(a?: Load, b?: Load): (Pair & { other: boolean })[] {
   const one = (what: string, x: number | undefined, y: number | undefined, text: (x?: number) => string | undefined, of?: number) => { const p = pair(what, text(x), text(y)); return { ...p, other: !!both && x !== undefined && y !== undefined && p.was !== p.now && far(x, y, of) }; };
   const n: Two = [a?.came ?? 0, b?.came ?? 0], number = (f: (x: number) => string) => (x?: number) => x === undefined ? undefined : f(x);
   return [{ ...pair('came', num(n[0]), num(n[1])), other: n[0] !== n[1] }, one('one every', a?.every, b?.every, time), one('idle before', a?.idle?.[0], b?.idle?.[0], time, big), one('idle before, 90%', a?.idle?.[1], b?.idle?.[1], time, big),
-    one('at once', a?.together, b?.together, number(few)), one('at once, most', a?.most, b?.most, number(num))];
+    one('at once', a?.together, b?.together, number(few)), one('at once, most', a?.most, b?.most, number(num))].filter(p => p.was !== '–' || p.now !== '–');
 }
 /** What is not the same in the answers and in what was asked for. */
 function mix(a: Kind, b: Kind): string[] {
@@ -182,7 +182,7 @@ function ends(x: Change): string | undefined {
   const [m, n] = came(x); if (!m || !n) return `${x.name}: only in the ${m ? 'first' : 'second'} recording`;
   const say = (v: Two, what: string) => v[0] || v[1] ? [`${num(v[1])} of ${num(n)} ${what}, before ${num(v[0])} of ${num(m)}`] : [], all = [...say(x.failed, 'failed'), ...say(x.open, 'did not end')]; return all.length ? `${x.name}: ${all.join('; ')}` : undefined;
 }
-const medians = (x: Change) => !x.by ? undefined : `${x.name}: ${x.by === 'the same' ? `the median is ${ms(x.p50[0])} in both` : `${Math.max(...x.count) > 1 ? 'the median went from' : 'it went from'} ${ms(x.p50[0])} to ${ms(x.p50[1])}, ${x.by}`}`;
+const medians = (x: Change) => { const [a, b] = x.p50.map(ms), one = Math.max(...x.count) === 1; return !x.by ? undefined : `${x.name}: ${x.by === 'the same' ? `${one ? 'it took' : 'the median is'} ${a} in both` : `${one ? `it took ${a}, then ${b}` : `the median went from ${a} to ${b}`}, ${x.by}`}`; };
 /** Another part of the events failed or did not end. */
 const broke = (x: Change) => { const [m, n] = came(x); return !!m && !!n && [x.failed, x.open].some(v => Math.abs(v[0] / m - v[1] / n) > FAR); };
 /** Such as "0 → 40 failed", or nothing when all ended well. */
@@ -241,7 +241,7 @@ export function compareText(c: Comparison): string {
     const failed = failedNote(x), moved = x.count[0] && x.count[1] ? movedOf(x).slice(0, 4) : [];
     out.push(x.name, `    median ${two(x, 'p50')}${x.by ? `, ${x.by}` : ''}    95% under ${two(x, 'p95')}${x.machine ? `    machine alone ${x.machine.map(ms).join(' to ')}` : ''}`, `    count ${x.count.map(num).join(' → ')}${failed && ` (${failed})`}`);
     if (moved.length) out.push(`    mean ${two(x, 'mean')}: ${moved.map(k => `${CAUSE_TEXT[k.cause]} ${signed(k.now - k.was)}`).join(', ')}`);
-    if (x.calls.length) out.push(`    calls of one event: ${x.calls.map(sayPair).join(', ')}`);
+    if (x.calls.length) out.push(`    calls seen for each: ${x.calls.map(sayPair).join(', ')}`);
     out.push(`    load: ${x.load ? x.load.map(sayPair).join(', ') : 'begun inside other events'}`);
   }
   if (cut.size) out.push(`${cut.size} more kinds`);
