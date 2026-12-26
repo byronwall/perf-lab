@@ -1,39 +1,28 @@
 /** The places in a file that add to a variable: which function holds each, and whether that function adds each time it runs. */
 import ts from 'typescript';
-
-export type Lines = [number, number];
-export type Place = {
-  line: number;
-  /** The function that holds the line. Empty when it has no name. `top`: the top level of the file. */ name: string; top: boolean;
-  /** Its lines, and those of the functions inside it. */ lines: Lines; inner: Lines[];
-  /** The lines on which V8 can say that it begins. */ begins: Lines;
-  /** Names of other functions that begin there. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
-  /** Only when the function can run without adding: what shows that it came to the part that adds. `calls` are made nowhere else in it. */
-  only?: { calls: string[]; /** Lines with no other code of the function. */ lines: Lines };
-};
-export type Places = { places: Place[]; /** The file exports the variable, or hands it on. So other code can add to it, and no list of places is whole. */ outside: boolean; /** The function that has the variable, when it is not at the top level. */ around?: Place };
+import type { Lines, Place, Places } from './recording.ts';
 
 const ADDS = new Set(['set', 'add', 'push', 'unshift', 'splice', 'append', 'enqueue']);
 /** Calls that take out something that the variable goes on holding. */
 const TAKES = new Set(['get', 'at', 'find', 'values']);
 type Fn = ts.SignatureDeclaration | ts.ClassStaticBlockDeclaration | ts.SourceFile;
 
-export function placesOf(file: string, v: { name: string; line: number }): Places | undefined {
-  const program = ts.createProgram([file], { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] });
-  const source = program.getSourceFile(file); if (!source) return;
-  const checker = program.getTypeChecker(), at = (pos: number) => source.getLineAndCharacterOfPosition(pos).line + 1, lineOf = (n: ts.Node) => at(n.getStart());
+/** One file as `declared.ts` read it: what a name means, and all uses of a variable. */
+export type Read = { source: ts.SourceFile; meaning: (n: ts.Identifier) => ts.Symbol | undefined; uses: (s: ts.Symbol) => ts.Identifier[] };
+
+/** `own`: where the variable is declared. */
+export function placesOf({ source, meaning, uses }: Read, symbol: ts.Symbol, own: ts.Declaration): Places {
+  const at = (pos: number) => source.getLineAndCharacterOfPosition(pos).line + 1, lineOf = (n: ts.Node) => at(n.getStart());
   const isFn = (n: ts.Node): n is Fn => ts.isFunctionLike(n) || ts.isSourceFile(n) || ts.isClassStaticBlockDeclaration(n), fnOf = (n: ts.Node) => ts.findAncestor(n.parent, isFn) as Fn;
-  const ids: ts.Identifier[] = [], fns: Fn[] = []; const visit = (n: ts.Node) => { if (ts.isIdentifier(n)) ids.push(n); if (isFn(n) && !ts.isSourceFile(n)) fns.push(n); ts.forEachChild(n, visit); }; visit(source);
-  const meaning = (n: ts.Identifier) => ts.isShorthandPropertyAssignment(n.parent) ? checker.getShorthandAssignmentValueSymbol(n.parent) : ts.isExportSpecifier(n.parent) ? checker.getExportSpecifierLocalTargetSymbol(n.parent) : checker.getSymbolAtLocation(n);
-  const own = ids.find(n => n.text === v.name && lineOf(n) === v.line && (ts.isVariableDeclaration(n.parent) || ts.isBindingElement(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n) ?? ids.find(n => n.text === v.name && (ts.isVariableDeclaration(n.parent) || ts.isParameter(n.parent)) && n.parent.name === n && lineOf(n.parent) === v.line), symbol = own && meaning(own);
-  if (!own || !symbol) return;
-  const usesOf = (s: ts.Symbol) => ids.filter(n => n.text === s.name && meaning(n) === s);
-  let outside = ts.isVariableDeclaration(own.parent) && !!(ts.getCombinedModifierFlags(own.parent) & ts.ModifierFlags.Export);
+  const fns = functions(source, isFn);
+  // Another file can have it, or the same data under another name.
+  const from = ts.isVariableDeclaration(own) ? own.initializer : undefined;
+  let outside = !!(ts.getCombinedModifierFlags(own) & ts.ModifierFlags.Export) || ts.isParameter(own) || ts.isBindingElement(own) || ts.isImportSpecifier(own) || ts.isImportClause(own) || ts.isNamespaceImport(own) || !!from && (ts.isIdentifier(from) && from.text !== 'undefined' || ts.isPropertyAccessExpression(from) || ts.isElementAccessExpression(from));
   const adds = new Set<ts.Node>(), seen = new Set<ts.Symbol>();
   /** Each use of a variable: does it add, does it take something out that is changed later, or does the value leave? */
   const follow = (s: ts.Symbol, whole: boolean) => {
     if (seen.has(s)) return; seen.add(s);
-    for (const n of usesOf(s)) {
+    for (const n of uses(s)) {
       const decl = n.parent; if ((ts.isVariableDeclaration(decl) || ts.isParameter(decl) || ts.isBindingElement(decl)) && decl.name === n) continue;
       let top: ts.Node = n; while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent) || ts.isNonNullExpression(top.parent) || ts.isParenthesizedExpression(top.parent)) && top.parent.expression === top) top = top.parent;
       const up = top.parent, call = ts.isCallExpression(up) && up.expression === top && ts.isPropertyAccessExpression(top) ? top.name.text : '';
@@ -69,9 +58,11 @@ export function placesOf(file: string, v: { name: string; line: number }): Place
   const begins = (f: Fn): Lines => ts.isSourceFile(f) ? [1, 1] : [lineOf(f), Math.max(lineOf(f), at(f.getChildren(source).find(c => c.kind === ts.SyntaxKind.OpenParenToken)?.getStart() ?? f.getStart()))];
   /** Everything of one function, without the functions inside it. */
   const within = (f: ts.Node, each: (n: ts.Node) => void) => ts.forEachChild(f, function go(n) { each(n); if (!isFn(n)) ts.forEachChild(n, go); });
+  /** The functions right inside one. What is deeper lies in them. */
+  const inside = (f: Fn) => { const out: Lines[] = []; ts.forEachChild(f, function go(n) { if (isFn(n)) out.push(lines(n)); else ts.forEachChild(n, go); }); return out; };
   const place = (add: ts.Node): Place => {
     const f = fnOf(add), b = begins(f), name = nameOf(f), same = fns.filter(o => o !== f && begins(o)[0] <= b[1] && begins(o)[1] >= b[0]), beside = same.map(nameOf);
-    const out: Place = { line: lineOf(add), name, top: ts.isSourceFile(f), lines: lines(f), inner: fns.filter(o => o !== f && o.pos >= f.pos && o.end <= f.end).map(lines), begins: b, beside: beside.filter(Boolean), unclear: beside.some(o => o === name) };
+    const out: Place = { line: lineOf(add), name, top: ts.isSourceFile(f), lines: lines(f), inner: inside(f), begins: b, beside: beside.filter(Boolean), unclear: beside.some(o => o === name) };
     // The part of the function that adds: the nearest branch around it, after the last way out before it.
     let part: ts.Node | undefined;
     if (ts.isBinaryExpression(add) && [ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken].includes(add.operatorToken.kind)) part = add.right;
@@ -87,4 +78,11 @@ export function placesOf(file: string, v: { name: string; line: number }): Place
     return out;
   };
   return { places: [...adds].map(place).sort((x, y) => x.line - y.line), outside, ...(ts.isSourceFile(fnOf(own)) ? {} : { around: place(own) }) };
+}
+
+const found = new WeakMap<ts.SourceFile, Fn[]>();
+/** All functions of a file. */
+function functions(source: ts.SourceFile, isFn: (n: ts.Node) => n is Fn): Fn[] {
+  let out = found.get(source); if (out) return out; found.set(source, out = []);
+  const all = out, visit = (n: ts.Node) => { if (isFn(n) && !ts.isSourceFile(n)) all.push(n); ts.forEachChild(n, visit); }; visit(source); return all;
 }

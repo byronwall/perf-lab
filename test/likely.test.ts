@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { filledBy, leftBehind, rises, type Filled } from '../src/likely.ts';
 import { load } from '../src/load.ts';
 import { allocators, keeps, memory } from '../src/memory.ts';
-import { placesOf } from '../src/places.ts';
+import { names } from '../src/declared.ts';
 import { record } from '../src/run.ts';
 
 const SDK = JSON.stringify(join(import.meta.dirname, '../sdk/js/index.js')), START = `import { root } from ${SDK};
@@ -45,7 +45,7 @@ async function run(text: string) {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-likely-')), file = join(dir, 'program.mjs'), out = join(dir, 'out'); writeFileSync(file, text);
   try {
     assert.equal(await record([process.execPath, file], { out }), 0); const rec = load(out), k = rec.kept[0];
-    const of = k.variables.map(v => filledBy(rec, k.pid, v, placesOf(v.file, v)));
+    const of = k.variables.map(v => filledBy(rec, k.pid, v));
     return { rec, k, of, by: (name: string): Filled => of[k.variables.findIndex(v => v.name === name)] };
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
@@ -84,7 +84,7 @@ test('likely: the places that add', () => {
   try {
     writeFileSync(file, ['const a = new Map<string, { l: number[] }>(), b: number[] = [], c = new Set();', 'const add = (k: string) => a.set(k, { l: [] });', 'function more(k: string) {', '  const s = a.get(k)!;', '  s.l.push(1);', '}', 'function given() { return b; }',
       'const p = () => c.add(1), q = () => c.has(1); [1].map(() => c.add(2)).map(() => 3);', 'function one(k: string) { if (a.has(k)) return; a.delete(k); }'].join('\n'));
-    const at = (name: string) => placesOf(file, { name, line: 1 })!;
+    const of = names(file), at = (name: string) => of(name, undefined, true)!.code!;
     assert.deepEqual(at('a').places.map(p => [p.line, p.name, !!p.only]), [[2, 'add', false], [5, 'more', false]], 'also through what it holds'); assert.equal(at('a').outside, false);
     assert.equal(at('b').outside, true, 'it is returned');
     assert.deepEqual(at('c').places.map(p => [p.name, p.unclear]), [['p', false], ['', true]], 'two functions with no name on one line');

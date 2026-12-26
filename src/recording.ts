@@ -148,8 +148,22 @@ export type Variable = {
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
+  /** Node: the code behind these lines, so that the CPU samples can say which event ran it. Not there without a line. */ code?: Places;
   /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
 };
+
+/** The first and the last. */
+export type Lines = [number, number];
+export type Place = {
+  line: number;
+  /** The function that holds the line. Empty when it has no name. `top`: the top level of the file. */ name: string; top: boolean;
+  /** Its lines, and those of the functions inside it. */ lines: Lines; inner: Lines[];
+  /** The lines on which V8 can say that it begins. */ begins: Lines;
+  /** Names of other functions that begin there. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
+  /** Only when the function can run without adding: what shows that it came to the part that adds. `calls` are made nowhere else in it. */
+  only?: { calls: string[]; /** Lines with no other code of the function. */ lines: Lines };
+};
+export type Places = { places: Place[]; /** The file exports the variable, or hands it on. So other code can add to it, and no list of places is whole. */ outside: boolean; /** The function that has the variable, when it is not at the top level. */ around?: Place };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
 export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
