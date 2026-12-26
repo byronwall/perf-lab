@@ -367,6 +367,8 @@ def stop():
             o = s.d.get(s.name)
             if id(o) == s.id:
                 s.count(o, UNSEEN if strange[0] else UNREAD)  # nothing, unless it was not read since the last look
+            elif issubclass(type(o), s.base):
+                s.__init__(s.d, s.name, s.base, o, True)  # another one of the same length
 
 
 # ---------------------------------------------------------------- the code

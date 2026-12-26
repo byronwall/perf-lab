@@ -170,6 +170,7 @@ const EVENTS = `import asyncio, collections, multiprocessing, signal, threading
 import perfly
 NOTES, ROOMS, CACHE, SWAP, STARTED = {}, {}, {}, {}, {}
 ITEMS, WORK, DIRECT, PLAIN, LATE, SIGNALS, EMPTY = [], [], [], [], [], [], collections.deque()
+OUTER, BACK, BESIDE = [], [], []
 class Odd: __eq__ = __ne__ = lambda *a: 1 / 0
 class Strange(list): pass
 Strange.__module__ = Odd()
@@ -232,6 +233,23 @@ async def main():
     for i in range(60):
         await asyncio.gather(*(f(i) for f in (note, alarm, read, join, post, fill, evict, replace, ask('ask.a'), ask('ask.b'))))
 asyncio.run(main())
+def back(i):
+    with perfly.root('back'): BACK.append(i)
+def busy(end):
+    with perfly.root('busy'):
+        while not end.is_set(): sum(range(500))
+async def more():
+    for i in range(50):
+        with perfly.root('outer'):
+            OUTER.append(i)
+            with perfly.root('inner'): await asyncio.sleep(0)
+        asyncio.get_running_loop().call_soon(back, i); await asyncio.sleep(0)
+    end = threading.Event(); t = threading.Thread(target=busy, args=(end,)); t.start()
+    for i in range(50):
+        await asyncio.sleep(.001); BESIDE.append(i)
+        with perfly.root('message'): await asyncio.sleep(0)
+    end.set(); t.join()
+asyncio.run(more())
 gate = threading.Barrier(2)
 def spin():
     with perfly.root('spin'):
@@ -261,9 +279,11 @@ test('which event filled a variable: each count is the one that the source gives
   assert.deepEqual(by('SWAP'), { fill: [20, 0] }, 'evict put others in their place, which no length shows');
   assert.deepEqual([by('ITEMS'), lost('ITEMS')], [{}, [[before, 3]]], 'the entries of a new list are not the work of the event that is seen first');
   for (const name of ['WORK', 'DIRECT', 'LATE', 'SIGNALS']) assert.deepEqual([by(name), other(name)], [{}, [name === 'SIGNALS' ? 60 : 120, 0]], `${name}: a worker, a timer or a signal handler adds`);
+  assert.deepEqual([by('OUTER'), by('BACK')], [{ outer: [50, 0] }, { back: [50, 0] }], 'before an event inside it, and in a callback of the loop');
+  assert.deepEqual(by('BESIDE'), {}, 'a thread that works at that time did not add them');
   assert.ok(k.variables.some(v => v.name === 'EMPTY'), 'a list that stays empty is no reason to lose the others');
   // Two threads that never wait: what one of them added is not told from the other. No count can be more than the truth.
-  const plain = of('PLAIN'); assert.equal(plain.other.added, 0); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), 4000); assert.ok(lost('PLAIN').some(x => x[0] === 'came or went while more than one thread ran'));
+  const plain = of('PLAIN'); assert.equal(plain.other.added, 0); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), 4000); assert.ok(lost('PLAIN').some(x => x[0] === 'came or went while more than one thread could run'));
 });
 
 test('a worker that is told to stop again and again keeps its recording, and perfly does not wait for one that is dead', async () => {

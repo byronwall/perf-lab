@@ -9,7 +9,7 @@ export type Count = Change & { name: string; /** One of them. */ root: Id };
 export type Counted = { of: Count[]; /** Not in the task or thread in which an event began, or not in an event. */ other: Change; /** Nobody can say who did it. */ lost: (Change & { why: string })[] };
 
 const WHY: Record<number, string> = {
-  [-2]: 'came or went while more than one thread ran', [-3]: 'came or went while perfly did not count, to keep its cost low',
+  [-2]: 'came or went while more than one thread could run', [-3]: 'came or went while perfly did not count, to keep its cost low',
   [-4]: 'came or went when perfly could not say which code ran, as with a thread of a C library, gevent, trio or uvloop',
 };
 
@@ -36,7 +36,7 @@ export const unknown = (c: Counted) => c.lost.reduce((s, x) => ({ added: s.added
 export function countedWords(c: Counted): string {
   const seen = c.of.length > 0 || any(c.other);
   return [...(c.lost.length ? [`Not known: ${list(c.lost.map(x => `${num(x.added + x.removed)} ${x.why}`))}.`] : []),
-    seen || c.lost.length ? 'perfly counts by the length, so entries that came in the place of others are not seen.' : 'Its length did not change.'].join(' ');
+    seen || c.lost.length ? 'perfly counts by the length, so entries that came in the place of others are not seen.' : 'perfly saw no change of its length.'].join(' ');
 }
 
 /** One variable in one line, for the terminal and for an agent. */

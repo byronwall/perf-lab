@@ -396,7 +396,7 @@ def open_root(kind, name, t0, first, parent=None):
         edge()
     r = Root(kind, name, t0, first)
     ts = state()
-    r.task = ts.task if not ts.loop or task_info() is ts.task else r  # another one: a task that starts inside the step of its creator
+    r.task = ts.task if not ts.loop or task_info() is ts.task or not in_task() else r  # another one: a task that starts inside the step of its creator
     with lock:
         i = len(roots)
         roots.append(r)
@@ -432,8 +432,8 @@ def split_root(ts, kind, name, type_, parent=None, t=None):
     """A request begins on a thread that already runs."""
     t = t or now()
     before = ts.node
+    i = open_root(kind, name, t, -1, parent)  # first: it reads the lengths while this thread still counts as running
     stop(ts, t)
-    i = open_root(kind, name, t, -1, parent)
     n = node(ENTRY, type_, t, before, -1, i, stack(sys._getframe(2)))
     roots[i].first = n
     begin(ts, n, i, t)
@@ -462,7 +462,7 @@ def whose():
     """A change counts for an event while it is open, and only in the task or thread in which it began."""
     if perfly_vars.strange[0]:
         return perfly_vars.UNSEEN
-    now = [ts for ts in list(running) if ts.running or not ts.loop or ts.task is None]
+    now = [ts for ts in list(running) if ts.running or not ts.loop or ts.task is None or type(ts.task) is Handler]
     if len(now) > 1:
         return perfly_vars.BOTH
     if now and now[0].task is None:
@@ -1614,6 +1614,14 @@ def asgi(app):
             close_root(i)
             ROOT.set(outer)
     return perfly_asgi
+
+
+def in_task():
+    aio = sys.modules.get('asyncio')
+    try:
+        return aio.current_task() is not None
+    except Exception:
+        return False
 
 
 def task_info():
