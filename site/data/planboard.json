@@ -1,0 +1,8 @@
+{
+  "source": "https://github.com/byronwall/planboard/pull/154, three recordings of each version with the same clicks, 2026-12-25",
+  "measures": [
+    { "name": "Allocated by the line reader", "unit": "MB", "before": [3216.9, 3222.2, 3295.6], "after": [328.7, 342.2, 332.4] },
+    { "name": "Allocated by all chat log code", "unit": "MB", "before": [5319.1, 5317.3, 5425.1], "after": [842.1, 873.1, 865.9] },
+    { "name": "First load of the chat list", "unit": "ms", "before": [4143.2, 6479.9, 5182.8], "after": [3234.3, 3054.9, 4173.4] }
+  ]
+}
