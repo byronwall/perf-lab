@@ -78,7 +78,8 @@ export function graph(rec: Recording): Graph {
   for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) { (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); calls.add(last); } last = f; } }
   const kids = new Map<Id, Id[]>();
   rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
-  rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
+  // A call that a step made while it ran says nothing about the wait before that step.
+  rec.spans.forEach((sp, i) => { const n = sp.node; if (n >= 0 && !spanOf.has(n) && (nrAt[n] === nrAt[n + 1] || sp.t0 < runs[nr[nrAt[n]]].t0)) spanOf.set(n, i); });
   for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {

@@ -58,15 +58,44 @@ test('oracle: the slow 5% against the middle', () => {
     ...Array.from({ length: 35 }, (_, i) => row(60 + i, 40, 20, 0, 130, 10)), ...Array.from({ length: 5 }, (_, i) => row(95 + i, 40, 310, 290, 200, 60)),
   ];
   const c = cohort('GET /api/board', items);
-  assert.deepEqual([c.slowMean, c.midMean, c.gap], [900, 120, 780]);
+  assert.deepEqual([c.pickedMean, c.baseMean, c.gap], [900, 120, 780]);
   assert.deepEqual(Object.fromEntries(c.rows.map(r => [r.cause, r.diff])), { own: 2, loop: 306, pool: 290, io: 130, unknown: 52 });
   assert.equal(c.rows.reduce((a, r) => a + r.diff, 0), c.gap);
   const io = c.rows.find(r => r.cause === 'io')!;
-  assert.deepEqual([io.inside, io.transit], [[{ cause: 'timer', middle: 20, slow: 150, diff: 130, who: 'B' }], 5], 'I/O +130: all of it is the timer of B; 5 more on the wire');
-  assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, slow: 1, all: 0.05 });
-  assert.equal(cohort('x', items.slice(0, 39)).enough, false);
+  assert.deepEqual([io.inside, io.transit], [[{ cause: 'timer', base: 20, picked: 150, diff: 130, who: 'B' }], 5], 'I/O +130: all of it is the timer of B; 5 more on the wire');
+  assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, picked: 1, all: 0.05, count: 5 });
+  assert.equal(cohort('x', items.slice(0, 39)).verdict, 'few');
   const same = cohort('x', Array.from({ length: 50 }, (_, i) => row(i, 10, 0, 0, 5, 0)));
-  assert.ok(same.rows.every(r => r.diff === 0 && r.range[0] === 0 && r.range[1] === 0), 'equal groups: every difference is 0');
+  assert.ok(same.rows.every(r => r.diff === 0) && same.verdict === 'none', 'equal groups: every difference is 0');
+
+  // Worlds with a known truth: three causes that vary, and what is added.
+  const R = rng(5), u = () => R.int(1, 1e6) / 1e6, G = () => Math.sqrt(-2 * Math.log(u())) * Math.cos(2 * Math.PI * u());
+  const make = (n: number, add: (i: number) => Record<string, number> = () => ({})) => Array.from({ length: n }, (_, root) => { const totals: Record<string, number> = { run: ms(8 + G()), net: ms(6 + G()), db: ms(4 + G()) }; for (const [c, us] of Object.entries(add(root))) totals[c] = (totals[c] ?? 0) + us; return { root, elapsed: Object.values(totals).reduce((a, b) => a + b, 0), totals, attrs: { page: String(root % 40) } }; });
+  for (let w = 0; w < 50; w++) { const x = cohort('x', make(400)); assert.deepEqual([x.verdict, x.next, x.lift], ['none', undefined, []], 'no cause: none is named, also not one that is larger because the slow ones are slow'); }
+  // 4% of events wait 100 ms for the database, 10% wait 40 ms for a lock. The slowest 5% show the first; the lock is in the next 10%.
+  const two = make(1000, (i): Record<string, number> => i % 100 < 4 ? { db: ms(100) } : i % 100 < 14 ? { lock: ms(40) } : {}), x = cohort('x', two);
+  assert.equal(x.rows.find(r => r.clear)!.cause, 'db');
+  near(x.next!.rows.find(r => r.clear && r.cause === 'lock')!.diff / 1000, 36, 4.5, 'the lock in the next 10%, of which 9 in 10 wait for it');
+  // Sets that the caller picks, by a value: a wait of 3 ms that every fourth event has, against the others, and a set with no cause.
+  const fourth = make(400, (i): Record<string, number> => i % 4 ? {} : { lock: ms(3) }), picked = cohort('x', fourth, { picked: fourth.filter(e => e.root % 4 === 0).map(e => e.root) });
+  assert.deepEqual([picked.base.length, picked.byTime, picked.rows.filter(r => r.clear).map(r => [r.cause, r.diff, r.range])], [300, false, [['lock', ms(3), [ms(3), ms(3)]]]]);
+  assert.equal(cohort('x', make(400), { picked: Array.from({ length: 30 }, (_, i) => i * 13) }).verdict, 'none');
+});
+
+test('slow against normal: a root and one that it began, of the same name, are never in one set', () => {
+  const b = builder();
+  for (let i = 0; i < 50; i++) { const r = b.root('GET /a', i * 10, i * 10 + 8), n = b.entry(r, i * 10); b.run(n, i * 10, i * 10 + 8); Object.assign(b.rec.roots[r], { first: n, last: n }); if (i % 2) b.rec.roots[r].parent = r - 1; }
+  const a = analyze(b.done()), c = a.cohort('GET /a');
+  assert.deepEqual([c.n, c.verdict, c.picked, a.left('GET /a').nested], [25, 'few', [], 25]);
+});
+
+test('again: the calls after the first have a cost, and a recording that does not say what a call is about has no finding', () => {
+  const cost = (attrs: Record<string, string | number>) => {
+    const b = builder(), r = b.root('GET /', 0, 9), n = b.entry(r, 0); b.run(n, 0, 0.5); Object.assign(b.rec.roots[r], { first: n, last: n });
+    for (const t of [1, 2, 3]) b.rec.spans.push({ name: 'readFile a', root: r, parent: -1, node: n, t0: ms(t), t1: ms(t + 0.4), attrs: { io: 'fs', ...attrs } });
+    return analyze(b.done()).again().findings.map(f => [f.title, f.cost[0].us]);
+  };
+  assert.deepEqual(cost({ v: 1 }), [['GET / reads a 3 times in one request.', ms(0.8)]]); assert.deepEqual(cost({}), []);
 });
 
 test('generated worlds: the ledger is the true path, and it obeys the invariants', () => {
