@@ -27,8 +27,7 @@
   <div class="pitch">
     <div><h1>See what every request waited for</h1>
     <p class="lede">perf-lab records a Node, Python or browser program without a change to its code. It says what each request waited for, who caused the wait, and what a fix would save.</p></div>
-    <div class="try"><span class="cmd"><code>node src/cli.ts why -- node server.js</code><button type="button" data-copy="node src/cli.ts why -- node server.js">Copy</button></span>
-    <p>macOS and Node 24. Runs from a <a href="#start">clone</a>. Nothing leaves your machine.</p></div>
+    <a class="go" href="#start">Set up perf-lab</a>
   </div>
   <div class="tour" role="tablist" aria-label="Steps through the recording">
     <button type="button" role="tab" id="t1" aria-controls="live" aria-selected="true" data-hash=""><b>{{events}} events in {{seconds}} s</b><span>Higher took longer. Red waited for other code.</span></button>
@@ -37,7 +36,7 @@
   </div>
   <div class="frame" id="live" role="tabpanel" aria-labelledby="t1">
     <iframe src="demo/" title="A recording of a demo shop, open in perf-lab"></iframe>
-    <a class="still" href="demo/"><picture><source srcset="images/event-dark.webp" media="(prefers-color-scheme: dark)"><img src="images/event.webp" width="2560" height="1240" alt="One slow page view in perf-lab: a red bar shows the time that it waited for POST /import"></picture><span>Open the recording. It needs a wide window.</span></a>
+    <a class="still" href="demo/"><picture><source srcset="images/event-dark.webp" media="(prefers-color-scheme: dark)"><img src="images/event.webp" width="2560" height="1240" alt="One slow page view in perf-lab: a red bar shows the time that it waited for POST /import"></picture><span><b class="open">Open the recording</b>It needs a wide window.</span></a>
   </div>
   <p class="under">This is the real page that perf-lab writes, with a recording of the <a href="https://github.com/byronwall/perf-lab/blob/main/demo/shop.mjs">demo shop</a>. Click a dot to open it. Drag to zoom.</p>
 </section>
@@ -57,7 +56,7 @@
   <div class="words"><h2>The prediction is checked against the real edit</h2>
   <p>perf-lab replays a recording with the fix in place, and says how long each request would take. To test that, {{edits}} small programs are recorded, edited for real, and recorded again.</p>
   <p>{{judged}} of {{results}} results landed on the prediction, within 10% or 3 ms. For the last one, perf-lab refused to predict: the program races a timeout, and the edit changes who wins.</p>
-  <p class="sub">Each number is in ms, the mean of three recordings on one Mac. Four results were wrong at first and led to fixes in the engine, so this is no longer a blind test. The programs marked * were written last. On the demo shop, predictions were 1 to 25% higher than the measured saving. <a href="https://github.com/byronwall/perf-lab/tree/main/proof">Read the programs</a> or run <code>pnpm proof</code>.</p></div>
+  <p class="sub">Each number is in ms, the mean of three recordings on one Mac. Four results were wrong at first and led to fixes in the engine, so this is no longer a blind test. On the demo shop, predictions were 1 to 25% higher than the measured saving. <a href="https://github.com/byronwall/perf-lab/tree/main/proof">Read the programs</a> or run <code>pnpm proof</code>.</p></div>
   <div class="chart"><table>
     <thead><tr><th scope="col">The edit</th><th scope="col" class="plot"><span class="key"><i class="k-before"></i>Before</span><span class="key"><i class="k-said"></i>Predicted</span><span class="key"><i class="k-after"></i>After</span></th><th scope="col" class="n">Before</th><th scope="col" class="n">Predicted</th><th scope="col" class="n">After</th></tr></thead>
     <tbody>
@@ -77,7 +76,7 @@
 
 <section id="start">
   <div class="words"><h2>Start</h2>
-  <p>You need Node 24, pnpm and macOS. Python programs need Python 3.11 or later. Linux is not tested.</p></div>
+  <p>You need Node 24, pnpm and macOS. Nothing leaves your machine. Python programs need Python 3.11 or later. Linux is not tested.</p></div>
   <div class="blocks">
     <div class="block"><div class="blockbar"><span>Set up once</span><button type="button" data-copy-block>Copy</button></div><pre><code>git clone https://github.com/byronwall/perf-lab
 cd perf-lab

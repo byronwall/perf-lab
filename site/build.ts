@@ -30,9 +30,9 @@ for (const l of proof.split('\n')) {
   if (m[5] === 'FAIL') throw new Error(`the proof has a failure, and the site says that it has none: ${l}`);
   const [low, high = low] = m[4] === '-' ? [NaN] : m[4].split('-').map(Number); rows.push({ name: m[1], before: +m[2], after: +m[3], low, high, refused: m[4] === '-' });
 }
-const EDIT: Record<string, string> = JSON.parse(read('site/data/edits.json')), held = proof.indexOf('parts-early'), max = Math.max(...rows.map(x => x.before)), at = (n: number) => pct(n / max * 100);
+const EDIT: Record<string, string> = JSON.parse(read('site/data/edits.json')), max = Math.max(...rows.map(x => x.before)), at = (n: number) => pct(n / max * 100);
 const proofRow = (x: Row) => { const edit = EDIT[x.name]; if (!edit) throw new Error(`site/data/edits.json does not name ${x.name}`);
-  return `<tr><th scope="row">${esc(edit)}${proof.indexOf(`\n${x.name} `) >= held - 1 ? '<sup>*</sup>' : ''}</th><td class="plot"><span class="track"><i class="was" style="left:${at(x.after)};width:${at(x.before - x.after)}"></i><b class="before" style="left:${at(x.before)}"></b>${x.refused ? '' : `<b class="said" style="left:${at(x.low)};width:calc(${at(x.high - x.low)} + 3px)"></b>`}<b class="after" style="left:${at(x.after)}"></b></span></td><td class="n">${one(x.before)}</td><td class="n said-n">${x.refused ? 'refused' : x.low === x.high ? one(x.low) : `${one(x.low)}–${one(x.high)}`}</td><td class="n">${one(x.after)}</td></tr>`; };
+  return `<tr><th scope="row">${esc(edit)}</th><td class="plot"><span class="track"><i class="was" style="left:${at(x.after)};width:${at(x.before - x.after)}"></i><b class="before" style="left:${at(x.before)}"></b>${x.refused ? '' : `<b class="said" style="left:${at(x.low)};width:calc(${at(x.high - x.low)} + 3px)"></b>`}<b class="after" style="left:${at(x.after)}"></b></span></td><td class="n">${one(x.before)}</td><td class="n said-n">${x.refused ? 'refused' : x.low === x.high ? one(x.low) : `${one(x.low)}–${one(x.high)}`}</td><td class="n">${one(x.after)}</td></tr>`; };
 const judged = rows.filter(x => !x.refused);
 
 // ---------- the first real program ----------
