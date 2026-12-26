@@ -11,7 +11,7 @@ const RECORD = resolve(import.meta.dirname, '../record');
 /** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. */
 export function recorderEnv(out: string, light = false, heap = false): NodeJS.ProcessEnv {
   const e = process.env;
-  return { ...e, PERF_LAB_OUT: resolve(out), ...(light ? { PERF_LAB_MODE: 'light' } : heap ? { PERF_LAB_HEAP: process.execPath } : {}),
+  return { ...e, PERFLY_OUT: resolve(out), ...(light ? { PERFLY_MODE: 'light' } : heap ? { PERFLY_HEAP: process.execPath } : {}),
     NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
     PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
 }
@@ -80,7 +80,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { interrupted = false; stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
       if (over) throw new Error('the program ended before the requests could start');
       // A drive that fails still leaves a recording worth reading, so the server stops as usual.
-      const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perf-lab: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
+      const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perfly: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }

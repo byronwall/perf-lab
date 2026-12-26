@@ -5,8 +5,8 @@ import type { Id, Kept, Recording, Us, Variable } from './recording.ts';
 type Line = { t: Us[]; /** Bytes on the heap. */ v: number[]; /** All that was allocated until then. */ made: number[] };
 export type Fact = { t: Us; v: number };
 
-/** A recorder's own code is never the code that made something, wherever perf-lab lies. */
-const RECORDER = /\/record\/(node\.mjs|python\/perf_lab_record\.py)$/;
+/** A recorder's own code is never the code that made something, wherever perfly lies. */
+const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/;
 const ownCode = (rec: Recording) => (f: Id) => rec.frames[f].kind === 'own' && !RECORDER.test(rec.frames[f].file) && !rec.frames[f].file.startsWith('async node:');
 
 /** A large allocation: a stretch of one event's code in which the heap grew by much. The size and the time are measured. `frame` is
@@ -138,7 +138,7 @@ export type MemoryOf = ReturnType<typeof memory>;
 const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
 const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
 export type Holder = Variable & { pid: number; end: Us };
-export type Keeps = { /** How many processes. */ n: number; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perf-lab kept: the sum of all that follows. */ total: number;
+export type Keeps = { /** How many processes. */ n: number; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perfly kept: the sum of all that follows. */ total: number;
   variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';

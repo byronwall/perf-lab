@@ -28,7 +28,7 @@ export type Attach = { out: string; title?: string; seconds?: number; light?: bo
 export async function attach(target: string, o: Attach): Promise<void> {
   const pid = find(target), exe = /^n(.*)$/m.exec(lsof('-a', '-p', `${pid}`, '-d', 'txt', '-Fn'))?.[1] ?? '';
   // SIGUSR1 opens the inspector of Node, and ends most other programs.
-  if (!/^node(js)?\b/.test(basename(exe))) throw new Error(`process ${pid} is ${exe ? basename(exe) : 'not there'}, not node. Attach works with Node only. Start other programs with: perf-lab why -- CMD`);
+  if (!/^node(js)?\b/.test(basename(exe))) throw new Error(`process ${pid} is ${exe ? basename(exe) : 'not there'}, not node. Attach works with Node only. Start other programs with: perfly why -- CMD`);
   let url = await inspector(ports(pid)); const opened = !url;
   if (!url) {
     const old = ports(pid); process.kill(pid, 'SIGUSR1');
@@ -45,7 +45,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
     if (r.error || r.result.exceptionDetails) throw new Error(`the recorder did not start: ${r.error?.message ?? r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails.text}`);
     return r.result.result.value;
   };
-  const env = { PERF_LAB_OUT: resolve(o.out), PERF_LAB_ATTACH: '1', ...(o.light ? { PERF_LAB_MODE: 'light' } : o.noHeap ? {} : { PERF_LAB_HEAP: process.execPath }) };
+  const env = { PERFLY_OUT: resolve(o.out), PERFLY_ATTACH: '1', ...(o.light ? { PERFLY_MODE: 'light' } : o.noHeap ? {} : { PERFLY_HEAP: process.execPath }) };
   const file = `file://${encodeURI(resolve(import.meta.dirname, '../record/node.mjs'))}?${Date.now()}`; // a new copy each time
   const command = await run(`(async () => {
     const vm = process.getBuiltinModule('vm'), env = ${JSON.stringify(env)};
@@ -59,7 +59,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
   try {
     if (o.drive) await Promise.race([stop, gone, new Promise<void>(ok => spawn('/bin/sh', ['-c', o.drive!], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', () => ok()))]);
     else { console.error(`Recording process ${pid} for ${o.seconds ?? 10} s. Use the app now. Ctrl-C stops sooner.`); await Promise.race([stop, gone, sleep((o.seconds ?? 10) * 1000)]); }
-    await run(`globalThis[Symbol.for('perf-lab')].stop(), 1`);
+    await run(`globalThis[Symbol.for('perfly')].stop(), 1`);
     if (opened) await run(`setTimeout(() => process.getBuiltinModule('inspector').close(), 100).unref(), 1`);
   } finally { done(); ws.close(); }
   if (!existsSync(join(o.out, `proc-${pid}.json`))) throw new Error(`the recorder wrote no file. Look for failed-${pid}.txt in ${o.out}`);

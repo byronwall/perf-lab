@@ -1,4 +1,4 @@
-/** node site/shoot.ts [--images]: opens site/dist in Chrome under /perf-lab/, checks it, and saves a picture of each width in tmp/site-look.
+/** node site/shoot.ts [--images]: opens site/dist in Chrome under /perfly/, checks it, and saves a picture of each width in tmp/site-look.
  *  --images first makes the pictures that the site shows (site/images), then needs `node site/build.ts` again. Takes about 20 s. */
 import { createServer } from 'node:http';
 import { existsSync, globSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -8,9 +8,9 @@ import { chromium, type Page } from 'playwright-core';
 
 const site = import.meta.dirname, dist = join(site, 'dist'), look = resolve(site, '../tmp/site-look'), TYPE: Record<string, string> = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png', '.txt': 'text/plain; charset=utf-8' };
 mkdirSync(look, { recursive: true }); mkdirSync(join(site, 'images'), { recursive: true });
-const server = createServer((q, s) => { let f = decodeURIComponent(new URL(q.url!, 'http://x').pathname); if (!f.startsWith('/perf-lab/')) { s.statusCode = 404; return s.end(); } f = join(dist, f.slice(10)); if (f.endsWith('/') || !extname(f)) f = join(f, 'index.html'); if (!existsSync(f)) { s.statusCode = 404; return s.end(); } s.setHeader('content-type', TYPE[extname(f)] ?? 'application/octet-stream'); s.end(readFileSync(f)); });
+const server = createServer((q, s) => { let f = decodeURIComponent(new URL(q.url!, 'http://x').pathname); if (!f.startsWith('/perfly/')) { s.statusCode = 404; return s.end(); } f = join(dist, f.slice(10)); if (f.endsWith('/') || !extname(f)) f = join(f, 'index.html'); if (!existsSync(f)) { s.statusCode = 404; return s.end(); } s.setHeader('content-type', TYPE[extname(f)] ?? 'application/octet-stream'); s.end(readFileSync(f)); });
 await new Promise<void>(ok => server.listen(0, '127.0.0.1', ok));
-const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/perf-lab/`;
+const base = `http://127.0.0.1:${(server.address() as { port: number }).port}/perfly/`;
 const shell = process.env.CHROME ?? globSync(`${homedir()}/Library/Caches/ms-playwright/chromium_headless_shell-*/*/chrome-headless-shell`).sort().at(-1);
 const browser = await chromium.launch({ executablePath: shell, args: ['--use-mock-keychain', '--password-store=basic'] }), bad: string[] = [];
 async function open(width: number, height: number, colorScheme: 'light' | 'dark', path = '', deviceScaleFactor = 1): Promise<Page> {

@@ -56,6 +56,6 @@ rmSync(dist, { recursive: true, force: true }); mkdirSync(join(dist, 'demo'), { 
 for (const x of ['site.css', 'site.js', 'icon.svg', 'images']) cpSync(join(site, x), join(dist, x), { recursive: true });
 for (const x of ['@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', '@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-400-normal.woff2']) cpSync(join(root, 'node_modules', x), join(dist, x.split('/').at(-1)!));
 writeFileSync(join(dist, 'index.html'), fill(read('site/index.html'))); writeFileSync(join(dist, 'llms.txt'), fill(read('site/llms.txt')).replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')); writeFileSync(join(dist, '404.html'), fill(read('site/404.html')));
-writeFileSync(join(dist, 'demo/index.html'), read('page/dist/index.html').replace('__PERF_LAB_DATA__', () => packed));
+writeFileSync(join(dist, 'demo/index.html'), read('page/dist/index.html').replace('__PERFLY_DATA__', () => packed));
 if (/\/Users\/|\/var\/folders/.test(read('site/dist/index.html') + JSON.stringify(page))) throw new Error('a local path is in the site');
 console.log(`site/dist: GET /shop #${id}, ${values.total} ms, ${values.behind} ms behind other work, ${values.cpu} ms of CPU. ${rows.length} proof rows.`);

@@ -1,4 +1,4 @@
-# node proof/run.ts, then node proof/run.ts --held. 2026-12-25, perf-lab 8473a48, Apple M3 Pro, Node v24.21.0. Three recordings before and three after each edit.
+# node proof/run.ts, then node proof/run.ts --held. 2026-12-25, perfly 8473a48, Apple M3 Pro, Node v24.21.0. Three recordings before and three after each edit.
 scenario                 before   after (min-max)  predicted (low-now)  verdict  result
 slow-service              172.7  37.0 (35.8-37.7)                 37.1  replay   PASS
 timeout-race              160.8  46.9 (46.7-47.1)                    -  invalid  PASS (invalid)

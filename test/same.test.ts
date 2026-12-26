@@ -27,12 +27,12 @@ const programs: Record<string, string[]> = {
 };
 for (const [name, cmd] of Object.entries(programs)) test(name, async () => {
   const alone = await end(cmd);
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-same-')), lab = await end(['node', 'src/cli.ts', 'why', '--out', out, '--', ...cmd]);
+  const out = mkdtempSync(join(tmpdir(), 'perfly-same-')), lab = await end(['node', 'src/cli.ts', 'why', '--out', out, '--', ...cmd]);
   assert.deepEqual([lab.status, lab.signal], [alone.status, alone.signal]);
   assert.ok(lab.stdout.startsWith(alone.stdout), `${alone.stdout} / ${lab.stdout.slice(0, 200)}`);
 });
 
-/** Ctrl-C goes to the whole group of the terminal, so both the program and perf-lab get it. */
+/** Ctrl-C goes to the whole group of the terminal, so both the program and perfly get it. */
 const interrupted = (cmd: string[]) => new Promise<unknown[]>(ok => {
   const p = spawn(cmd[0], cmd.slice(1), { detached: true, stdio: ['ignore', 'pipe', 'ignore'] });
   p.stdout.once('data', () => process.kill(-p.pid!, 'SIGINT')); p.stdout.resume(); p.once('exit', (code, signal) => ok([code, signal]));
@@ -42,24 +42,24 @@ for (const [name, cmd] of Object.entries({
   Node: ['node', '-e', 'console.log("ready"); setTimeout(() => {}, 1e4)'],
   'Node that handles it': ['node', '-e', 'process.on("SIGINT", () => process.exit(5)); console.log("ready"); setTimeout(() => {}, 1e4)'],
 })) test(`Ctrl-C in ${name}`, async () => {
-  assert.deepEqual(await interrupted(['node', 'src/cli.ts', 'why', '--out', mkdtempSync(join(tmpdir(), 'perf-lab-same-')), '--', ...cmd]), await interrupted(cmd));
-  assert.deepEqual(await interrupted(['node', 'src/cli.ts', 'why', '--seconds', '8', '--out', mkdtempSync(join(tmpdir(), 'perf-lab-same-')), '--', ...cmd]), await interrupted(cmd), 'with --seconds');
+  assert.deepEqual(await interrupted(['node', 'src/cli.ts', 'why', '--out', mkdtempSync(join(tmpdir(), 'perfly-same-')), '--', ...cmd]), await interrupted(cmd));
+  assert.deepEqual(await interrupted(['node', 'src/cli.ts', 'why', '--seconds', '8', '--out', mkdtempSync(join(tmpdir(), 'perfly-same-')), '--', ...cmd]), await interrupted(cmd), 'with --seconds');
 });
 
-/** After the time is over, perf-lab stops the program: that is a success, but not if somebody else killed it. */
+/** After the time is over, perfly stops the program: that is a success, but not if somebody else killed it. */
 const timed = (cmd: string[], kill?: number) => new Promise<unknown[]>(ok => {
-  const p = spawn('node', ['src/cli.ts', 'why', '--seconds', '1', '--out', mkdtempSync(join(tmpdir(), 'perf-lab-same-')), '--', ...cmd], { stdio: ['ignore', 'pipe', 'ignore'] });
+  const p = spawn('node', ['src/cli.ts', 'why', '--seconds', '1', '--out', mkdtempSync(join(tmpdir(), 'perfly-same-')), '--', ...cmd], { stdio: ['ignore', 'pipe', 'ignore'] });
   p.stdout.once('data', d => { if (kill) setTimeout(() => process.kill(+String(d), 'SIGKILL'), kill); }); p.once('exit', (code, signal) => ok([code, signal]));
 });
 const busy = ['node', '-e', 'console.log(process.pid); const end = Date.now() + 12000; while (Date.now() < end);'];
-test('a program that perf-lab stops', async () => {
+test('a program that perfly stops', async () => {
   const slow = ['python3', '-c', 'import signal, time; signal.signal(signal.SIGTERM, lambda *a: time.sleep(9)); time.sleep(12)'];
   const deaf = ['node', '-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 100)'];
   assert.deepEqual(await Promise.all([timed(['node', '-e', 'setInterval(() => {}, 100)']), timed(slow), timed(deaf), timed(busy, 6500)]), [[0, null], [0, null], [0, null], [null, 'SIGKILL']]);
 });
 
 test('a file call that was cancelled before it began takes no time', async () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-same-'));
+  const out = mkdtempSync(join(tmpdir(), 'perfly-same-'));
   await end(['node', 'src/cli.ts', 'why', '--out', out, '--', 'node', '-e', `const fs = require('fs/promises'), wait = ms => new Promise(r => setTimeout(r, ms));
     (async () => { await fs.readFile('package.json', { signal: AbortSignal.abort() }).catch(() => {}); await wait(200); await fs.readFile('package.json'); })()`]);
   const calls = load(out).spans.filter(s => /package.json/.test(JSON.stringify(s)));
@@ -68,7 +68,7 @@ test('a file call that was cancelled before it began takes no time', async () =>
 });
 
 for (const [what, body] of Object.entries({ fails: "throw new Error('no')", 'gives the list of calls': 'return calls', 'gives text': "return 'Error\\n' + calls.map(c => '    at ' + c).join('\\n').replaceAll('work', 'mapped')" })) test(`a program whose own function for the text of a stack ${what} keeps its recording, with source lines`, async () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-same-')), name = what === 'gives text' ? 'mapped' : 'work';
+  const out = mkdtempSync(join(tmpdir(), 'perfly-same-')), name = what === 'gives text' ? 'mapped' : 'work';
   await end(['node', 'src/cli.ts', 'why', '--out', out, '--', 'node', '-e', `Error.prepareStackTrace = (e, calls) => { ${body} };
     async function work() { await require('fs/promises').readFile('package.json'); await new Promise(r => setTimeout(r, 5)); } work()`]);
   const rec = load(out);

@@ -32,7 +32,7 @@ const m = process.memoryUsage(); console.log(JSON.stringify([m.heapUsed, m.exter
 `;
 
 test('memory: what each event allocated, what the heap held, and who allocated it', () => {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-memory-'));
+  const out = mkdtempSync(join(tmpdir(), 'perfly-memory-'));
   try {
     const file = join(out, 'program.mjs'); writeFileSync(file, PROGRAM);
     const run = (env: NodeJS.ProcessEnv) => JSON.parse(execFileSync(process.execPath, [file], { env, encoding: 'utf8' })).map((b: number) => b / 1e6) as number[];

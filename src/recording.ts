@@ -111,7 +111,7 @@ export type Kept = {
   pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
-  rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perf-lab keeps. */ recorder: number };
+  rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
 };
 /** All variables that one declaration made, such as four caches from four calls of one function. */
 export type Variable = {
@@ -133,7 +133,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
 
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
- *  which a child reads from the environment variable PERF_LAB_ROOT or the request header `x-perf-lab-root`. */
+ *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

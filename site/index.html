@@ -3,13 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>perf-lab: see what every request waited for</title>
-<meta name="description" content="perf-lab records a Node, Python or browser program that you did not change, says what each request waited for and who caused it, and predicts what a fix would save.">
-<meta property="og:title" content="perf-lab: see what every request waited for">
+<title>Perfly: see what every request waited for</title>
+<meta name="description" content="Perfly records a Node, Python or browser program that you did not change, says what each request waited for and who caused it, and predicts what a fix would save.">
+<meta property="og:title" content="Perfly: see what every request waited for">
 <meta property="og:description" content="Records a program that you did not change, names what each request waited for, and predicts what a fix would save.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://byronwall.github.io/perf-lab/">
-<meta property="og:image" content="https://byronwall.github.io/perf-lab/images/og.png">
+<meta property="og:url" content="https://byronwall.github.io/perfly/">
+<meta property="og:image" content="https://byronwall.github.io/perfly/images/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="alternate" type="text/markdown" href="llms.txt">
@@ -18,16 +18,16 @@
 </head>
 <body>
 <header class="top">
-  <a class="brand" href="./"><img src="icon.svg" alt="" width="22" height="22">perf-lab</a>
-  <nav aria-label="Site"><a href="#proof">Predictions</a><a href="#start">Set up</a><a href="https://github.com/byronwall/perf-lab" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a></nav>
+  <a class="brand" href="./"><img src="icon.svg" alt="" width="22" height="22">Perfly</a>
+  <nav aria-label="Site"><a href="#proof">Predictions</a><a href="#start">Set up</a><a href="https://github.com/byronwall/perfly" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a></nav>
 </header>
 
 <main>
 <section class="hero" id="demo">
   <div class="pitch">
     <div><h1>See what every request waited for</h1>
-    <p class="lede">perf-lab records an unchanged Node, Python or browser program, shows what caused each wait and predicts what a fix would save.</p></div>
-    <a class="primary" href="#start">Set up perf-lab</a>
+    <p class="lede">Perfly records an unchanged Node, Python or browser program, shows what caused each wait and predicts what a fix would save.</p></div>
+    <a class="primary" href="#start">Set up Perfly</a>
   </div>
   <div class="tour" role="tablist" aria-label="Views of the recording">
     <button type="button" role="tab" id="t1" aria-controls="live" aria-selected="true" data-view="" data-hash="">All events</button>
@@ -35,15 +35,15 @@
     <button type="button" role="tab" id="t3" aria-controls="live" aria-selected="false" tabindex="-1" data-view="fix" data-hash="f={{fix}}">Its fix</button>
   </div>
   <div class="frame" id="live" role="tabpanel" aria-labelledby="t1">
-    <iframe src="demo/" title="A recording of a demo shop, open in perf-lab"></iframe>
-    <a class="still" href="demo/"><picture><source srcset="images/event-dark.webp" media="(prefers-color-scheme: dark)"><img src="images/event.webp" width="2560" height="1240" alt="One slow page view in perf-lab: a red bar shows the time that it waited for POST /import"></picture><span>Open the recording. It needs a wide window.</span></a>
+    <iframe src="demo/" title="A recording of a demo shop, open in Perfly"></iframe>
+    <a class="still" href="demo/"><picture><source srcset="images/event-dark.webp" media="(prefers-color-scheme: dark)"><img src="images/event.webp" width="2560" height="1240" alt="One slow page view in Perfly: a red bar shows the time that it waited for POST /import"></picture><span>Open the recording. It needs a wide window.</span></a>
   </div>
-  <p class="under">perf-lab writes this page as one HTML file. This one is a recording of a <a href="https://github.com/byronwall/perf-lab/blob/main/demo/shop.mjs">demo shop</a>. Click a dot to open it. Drag to zoom.</p>
+  <p class="under">Perfly writes this page as one HTML file. This one is a recording of a <a href="https://github.com/byronwall/perfly/blob/main/demo/shop.mjs">demo shop</a>. Click a dot to open it. Drag to zoom.</p>
 </section>
 
 <section id="why">
   <div class="words"><h2>Where the slow page view spent its time</h2>
-  <p>A CPU profile shows where the processor was busy. perf-lab also shows each wait and its cause. Time that nothing explains is marked unknown.</p></div>
+  <p>A CPU profile shows where the processor was busy. Perfly also shows each wait and its cause. Time that nothing explains is marked unknown.</p></div>
   <figure class="versus">
     <div><span class="lab">On the CPU</span><span class="bar">{{barCpu}}</span><span class="n">{{cpu}} ms</span></div>
     <div><span class="lab">In total</span><span class="bar">{{barAll}}</span><span class="n">{{total}} ms</span></div>
@@ -53,9 +53,9 @@
 
 <section id="proof">
   <div class="words"><h2>Predictions checked against real edits</h2>
-  <p>{{edits}} small programs were recorded, edited and recorded again. {{judged}} of {{results}} results landed within 10% or 3 ms of the prediction. perf-lab refused to predict the last one, because the edit changes which side of a timeout wins.</p>
+  <p>{{edits}} small programs were recorded, edited and recorded again. {{judged}} of {{results}} results landed within 10% or 3 ms of the prediction. Perfly refused to predict the last one, because the edit changes which side of a timeout wins.</p>
   <p>Four results were wrong at first and led to fixes in the engine, so this is not a blind test. On the demo shop, predictions were 1 to 25% higher than the measured saving.</p>
-  <p><a href="https://github.com/byronwall/perf-lab/tree/main/proof">Read the programs</a></p></div>
+  <p><a href="https://github.com/byronwall/perfly/tree/main/proof">Read the programs</a></p></div>
   <div class="chart"><table id="results">
     <caption>Time in ms, the mean of three recordings on one Mac</caption>
     <thead><tr><th scope="col">Edit</th><td class="plot"></td><th scope="col" class="n"><i class="k-before"></i>Before</th><th scope="col" class="n"><i class="k-said"></i>Predicted</th><th scope="col" class="n"><i class="k-after"></i>After</th></tr></thead>
@@ -76,7 +76,7 @@
 </section>
 
 <section id="fit">
-  <h2>When to use perf-lab</h2>
+  <h2>When to use Perfly</h2>
   <div class="fit">
     <div><h3>Use it when</h3><ul><li>A request is slow and the CPU is not busy.</li><li>Some requests are slow and others are not.</li><li>You suspect a lock, a pool, or code that blocks the event loop.</li><li>A server makes a lot of garbage and you want to know where.</li></ul></div>
     <div><h3>Use something else when</h3><ul><li>You want to time a change. Recording adds 10 to 25% CPU to a request of 12 ms, and makes a server that only awaits 2 to 3 times slower.</li><li>The program is not Node, Python or a page in Chrome.</li><li>You need to know who holds Python's GIL.</li><li>You want monitoring in production.</li></ul></div>
@@ -84,12 +84,12 @@
 </section>
 
 <section id="start">
-  <div class="words"><h2>Set up perf-lab</h2>
+  <div class="words"><h2>Set up Perfly</h2>
   <p>You need macOS, Node 24 and pnpm. Python programs need Python 3.11 or later. Linux is not tested.</p>
   <p>Nothing leaves your machine.</p></div>
   <div class="runs">
-    <div class="run"><p>Install</p><div class="cmd"><code>git clone https://github.com/byronwall/perf-lab
-cd perf-lab
+    <div class="run"><p>Install</p><div class="cmd"><code>git clone https://github.com/byronwall/perfly
+cd perfly
 pnpm install
 pnpm build</code><button type="button" data-copy aria-label="Copy: Install">Copy</button></div></div>
     <div class="run"><p>Record a command that ends by itself</p><div class="cmd"><code>node src/cli.ts why -- node build.js</code><button type="button" data-copy aria-label="Copy: Record a command that ends by itself">Copy</button></div></div>
@@ -99,10 +99,10 @@ pnpm build</code><button type="button" data-copy aria-label="Copy: Install">Copy
     <div class="run"><p>Print the findings of a recording as JSON, for a coding agent</p><div class="cmd"><code>node src/cli.ts explain DIR --json</code><button type="button" data-copy aria-label="Copy: Print the findings of a recording as JSON, for a coding agent">Copy</button></div></div>
   </div>
   <details class="help"><summary>All commands and options</summary>
-    <p>Write <code>node src/cli.ts</code> where it says <code>perf-lab</code>.</p>
+    <p>Write <code>node src/cli.ts</code> where it says <code>perfly</code>.</p>
     <pre><code>{{help}}</code></pre></details>
 </section>
 </main>
-<footer><span>By <a href="https://byroni.us">Byron Wall</a></span><span>Claude wrote the code. Codex reviewed the recorders and the engine.</span><a href="https://github.com/byronwall/perf-lab/blob/main/LICENSE">MIT license</a><a href="llms.txt">Instructions for coding agents</a></footer>
+<footer><span>By <a href="https://byroni.us">Byron Wall</a></span><span>Claude wrote the code. Codex reviewed the recorders and the engine.</span><a href="https://github.com/byronwall/perfly/blob/main/LICENSE">MIT license</a><a href="llms.txt">Instructions for coding agents</a></footer>
 </body>
 </html>
