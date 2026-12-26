@@ -21,7 +21,9 @@ HERE = os.path.dirname(os.path.abspath(__file__)) + os.sep
 STD = os.path.dirname(os.path.abspath(os.__file__)) + os.sep
 MODULE_DICT = types.ModuleType.__dict__['__dict__'].__get__
 CLASS_DICT, MRO, FLAGS = type.__dict__['__dict__'].__get__, type.__dict__['__mro__'].__get__, type.__dict__['__flags__'].__get__
-CLASS_NAME = type.__dict__['__name__'].__get__
+CLASS_NAME, QUALNAME, SUBCLASSES = type.__dict__['__name__'].__get__, type.__dict__['__qualname__'].__get__, type.__dict__['__subclasses__']
+PLAIN = (property, types.GetSetDescriptorType, types.MemberDescriptorType)  # of a class, and no data
+WRAPPERS = tuple((t, t.__dict__['__func__'].__get__) for t in (staticmethod, classmethod))
 C_METHOD = type(object.__sizeof__)
 # A walk does not go into code, classes or modules.
 NOT_DATA = (types.ModuleType, type, types.FunctionType, types.CodeType, types.FrameType, types.BuiltinFunctionType, types.MethodType)
@@ -35,7 +37,7 @@ WALL_S = 10  # of the walk in all. Its own limit is of processor time, so a busy
 POINTS = 1000  # of one length over time
 DYNAMIC = 'globals()[…]'  # names that are not in the code are data
 
-# id of a type -> (the type, is data, its kind, how to size one). By id: the hash of a class can be code of the program.
+# id of a type -> (the type, is data, its kind, how to size one, what gives more of its data). By id: the hash of a class can be code of the program.
 facts = {}
 
 
@@ -44,8 +46,27 @@ def fact(t):
     if f is None:
         data = not issubclass(t, NOT_DATA) and CLASS_DICT(t).get('__module__') != 'perfly_record'
         kind = next((k for base, k in KIND_OF if issubclass(t, base)), 1)
-        f = facts[id(t)] = (t, data, kind, sizer(t))
+        f = facts[id(t)] = (t, data, kind, sizer(t), unnamed(t))
     return f
+
+
+def unnamed(t):
+    """A function that gives the data of an object that the collector does not name, or None. For a dict: its keys, when all are texts. For a
+    numpy array: the array or buffer that it is a view of, and its objects. These are descriptors in C, so no code of the program runs."""
+    if issubclass(t, dict):
+        return dict.keys
+    numpy = sys.modules.get('numpy')
+    if numpy is None or not issubclass(type(numpy), types.ModuleType):
+        return None
+    d = MODULE_DICT(numpy)
+    ndarray, dtype = d.get('ndarray'), d.get('dtype')
+    if not any(c is ndarray for c in MRO(t)) or not issubclass(type(dtype), type):
+        return None
+    base, type_, flat = map(CLASS_DICT(ndarray).get, ('base', 'dtype', 'flat'))
+    kind = CLASS_DICT(dtype).get('kind')
+    if type(kind) is not types.MemberDescriptorType or {type(x) for x in (base, type_, flat)} != {types.GetSetDescriptorType}:
+        return None
+    return lambda o: (base.__get__(o), *(flat.__get__(o) if kind.__get__(type_.__get__(o)) == 'O' else ()))
 
 
 def sizer(t):
@@ -104,12 +125,12 @@ def own_modules():
             had = modules[id(m)] = raw, file
         file = had[1]
         if file is not None:
-            yield d, file
+            yield d, file, name
 
 
 # ---------------------------------------------------------------- lengths over time
 
-series = {}  # (file, name) -> [(t, length)], only where it changed
+series = {}  # (id of the module's variables, name) -> [(t, length)], only where it changed
 looked = [0.0, 0]  # not before this time, and when it last looked
 SIZED = (dict, list, set, deque)
 
@@ -119,12 +140,12 @@ def look(t):
     a = clock()
     if a < looked[0]:
         return
-    for d, file in own_modules():
+    for d, _, _ in own_modules():
         for name, v in list(d.items()):
             kind = type(v)
             if type(name) is not str or name.startswith('__') or not issubclass(kind, SIZED):
                 continue
-            n, s = length(v), series.setdefault((file, name), [])
+            n, s = length(v), series.setdefault((id(d), name), [])
             if not s or s[-1][1] != n:
                 s.append((t, n))
                 if len(s) > POINTS:
@@ -141,6 +162,31 @@ def forget():
 
 # ---------------------------------------------------------------- the code
 
+def binds(node):
+    """The names that this node binds in its scope."""
+    t = type(node)
+    if t is _ast.Name:
+        return (node.id,) if type(node.ctx) is _ast.Store else ()
+    if t in DEFS or t in (_ast.ExceptHandler, _ast.MatchAs, _ast.MatchStar):
+        return (node.name,) if node.name else ()
+    if t in (_ast.Import, _ast.ImportFrom):
+        return [a.asname or a.name.split('.')[0] for a in node.names]
+    if t is _ast.MatchMapping:
+        return (node.rest,) if node.rest else ()
+    return ()
+
+
+DEFS = (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef)
+
+
+def parts(node):
+    for field in node._fields:
+        child = getattr(node, field, None)
+        for c in child if type(child) is list else (child,):
+            if isinstance(c, _ast.AST):
+                yield c
+
+
 def read(file):
     """What the source of a file says about its names, or None. It parses the file and runs nothing."""
     import warnings
@@ -152,23 +198,36 @@ def read(file):
             tree = compile(text, file, 'exec', _ast.PyCF_ONLY_AST, dont_inherit=True)
     except (OSError, SyntaxError, ValueError, RecursionError):
         return None
-    words, imported, bound, adds = set(), set(), {}, {}
-    todo = [(tree, frozenset())]  # a node, and the names that are local there
+    # `classes`: the names in the body of each class, and their lines. `sets`: the line of `Name.attribute = …`.
+    code = types.SimpleNamespace(words=set(), imported=set(), bound={}, adds={}, attrs=set(), classes={}, sets={})
+    words, bound, adds = code.words, code.bound, code.adds
+    todo = [(tree, frozenset(), frozenset(), '')]  # a node, the names that are local there and in a function there, and where it is
     while todo:
-        node, local = todo.pop()
+        node, local, outer, place = todo.pop()
         t = type(node)
-        if t in (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.Lambda, _ast.ClassDef):
-            local = local | local_names(node)
+        for name in binds(node):
+            words.add(name)
+            if name in local:
+                continue
+            if t in (_ast.Import, _ast.ImportFrom):
+                code.imported.add(name)
+            else:
+                bound[name] = min(node.lineno, bound.get(name, node.lineno))
+        if t is _ast.ClassDef:
+            place += node.name
+            names = local_names(node)
+            code.classes[place] = {**code.classes.get(place, {}), **names}  # it can be there two times, such as in a try and its except
+            local = outer | names.keys()  # a method does not see them
+            place += '.'
+        elif t in DEFS or t is _ast.Lambda:
+            local = outer = outer | local_names(node).keys()
+            place += f"{getattr(node, 'name', '<lambda>')}.<locals>."
         elif t is _ast.Name:
             words.add(node.id)
-            if type(node.ctx) is _ast.Store and node.id not in local:
-                bound[node.id] = min(node.lineno, bound.get(node.id, node.lineno))
-        elif t in (_ast.Import, _ast.ImportFrom):
-            for a in node.names:
-                name = a.asname or a.name.split('.')[0]
-                words.add(name)
-                if not local:
-                    imported.add(name)
+        elif t is _ast.Attribute:
+            code.attrs.add(node.attr)
+            if type(node.ctx) is _ast.Store and type(node.value) is _ast.Name:
+                code.sets.setdefault((node.value.id, node.attr), node.lineno)
         elif t is _ast.Subscript:
             if type(node.ctx) is _ast.Store and type(node.value) is _ast.Name and node.value.id not in local:
                 adds.setdefault(node.value.id, set()).add(node.lineno)
@@ -176,96 +235,140 @@ def read(file):
             f = node.func
             if type(f) is _ast.Attribute and f.attr in ADDERS and type(f.value) is _ast.Name and f.value.id not in local:
                 adds.setdefault(f.value.id, set()).add(node.lineno)
-        for field in node._fields:
-            child = getattr(node, field, None)
-            for c in child if type(child) is list else (child,):
-                if isinstance(c, _ast.AST):
-                    todo.append((c, local))
-    return words, imported, bound, adds
+        todo.extend((c, local, outer, place) for c in parts(node))
+    return code
 
 
 def local_names(fn):
-    """The parameters of a function or class body and the names that it binds, without what it declares global."""
-    out, outer, todo = set(), set(), []
+    """The parameters of a function or class body and the names that it binds, without what it declares global. Each with its first line."""
+    out, outer = {}, set()
     args = getattr(fn, 'args', None)
     if args is not None:
-        out.update(a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if a is not None)
-    body = fn.body
-    todo.extend(body if type(body) is list else [body])
+        out.update((a.arg, a.lineno) for a in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if a is not None)
+    todo = list(fn.body) if type(fn.body) is list else [fn.body]
     while todo:
         node = todo.pop()
         t = type(node)
         if t is _ast.Global:
             outer.update(node.names)
-        elif t is _ast.Name and type(node.ctx) is _ast.Store:
-            out.add(node.id)
-        elif t in (_ast.FunctionDef, _ast.AsyncFunctionDef, _ast.ClassDef, _ast.Lambda):
-            continue
-        for field in node._fields:
-            child = getattr(node, field, None)
-            todo.extend(c for c in (child if type(child) is list else (child,)) if isinstance(c, _ast.AST))
-    return out - outer
+        for name in binds(node):
+            out[name] = min(node.lineno, out.get(name, node.lineno))
+        if t not in DEFS and t is not _ast.Lambda:
+            todo.extend(parts(node))
+    return {name: line for name, line in out.items() if name not in outer}
 
 
 # ---------------------------------------------------------------- the walk
 
-def variables():
-    """The module variables that hold data, one per name and file. Also: every name in the code of these files."""
-    found, words, same = {}, set(), {}
-    for d, file in own_modules():
-        code = read(file) if file and not file.endswith(('.so', '.pyd', '.pyc')) else None
-        in_code, imported, bound, adds = code or ((), (), {}, {})
-        words.update(in_code)
+def own_classes(files):
+    """The classes of the program's own files, also those in a function or in another class. `files`: the name of a module -> its file."""
+    todo, seen = [object], set()
+    while todo:
+        c = todo.pop()
+        if id(c) in seen:
+            continue
+        seen.add(id(c))
+        todo.extend(SUBCLASSES(c))
+        d, name = CLASS_DICT(c), QUALNAME(c)
+        module = d.get('__module__')
+        if type(module) is str and module in files and type(name) is str:
+            yield d, name, files[module]
+
+
+def variables(over):
+    """The module variables and class attributes that hold data, one per name and file. Also: every name in the code of these files, and
+    whether time was up before all files were read."""
+    found, words, same, read_, files, dicts, cut = {}, set(), {}, {}, {}, set(), False
+
+    def put(file, shown, line, v, adds, of):
+        # `from a import *` brings a name a second time. The one with a line stays.
+        had = same.get((id(v), shown)) if of else None
+        if had is not None:
+            if had[1] or not line:
+                return
+            del found[had[0]]
+        g = found.get((file, shown))
+        if g is None:
+            g = found[file, shown] = {'name': shown, 'file': file, 'line': line, 'values': [], 'of': [], 'adds': sorted(adds)}
+        g['values'].append(v)
+        g['of'].append(of)
+        if of:
+            same[id(v), shown] = (file, shown), line
+
+    for d, file, module in own_modules():
+        if id(d) in dicts:
+            continue  # one module with two names
+        dicts.add(id(d))
+        if found and over():
+            cut = True
+            break
+        if file not in read_:
+            read_[file] = read(file) if file and not file.endswith(('.so', '.pyd', '.pyc')) else None
+        code = read_[file]
+        if code:
+            words |= code.words
+            files[module] = file
         for name, v in list(d.items()):
             named = type(name) is str
             if named and name.startswith('__') and name.endswith('__'):
                 continue
-            if named and name in imported and name not in bound:
+            if named and code and name in code.imported and name not in code.bound:
                 continue  # it counts where it is made, and not at all when a library made it
             if v is None or type(v) is bool or not fact(type(v))[1]:
                 continue
-            shown = name if named and name in in_code else DYNAMIC
-            line = bound.get(shown, 0)
-            # `from a import *` brings a name a second time. The one with a line stays.
-            had = same.get((id(v), name)) if shown is not DYNAMIC else None
-            if had is not None:
-                if had[1] or not line:
-                    continue
-                del found[had[0]]
-            g = found.get((file, shown))
-            if g is None:
-                g = found[file, shown] = {'name': shown, 'file': file, 'line': line, 'values': [],
-                                          'adds': sorted(adds.get(shown, ()))}
-            g['values'].append(v)
-            if shown is not DYNAMIC:
-                same[id(v), name] = ((file, shown), line)
-    return list(found.values()), words
+            if named and code and name in code.words:
+                put(file, name, code.bound.get(name, 0), v, code.adds.get(name, ()), id(d))
+            else:
+                put(file, DYNAMIC, 0, v, (), 0)
+
+    attrs = set().union(*(code.attrs for code in read_.values() if code))
+    for d, place, file in own_classes(files):
+        code, own = read_[file], place.rpartition('.')[2]
+        lines = code.classes.get(place)
+        if lines is None:
+            continue  # made while the program ran: its name can be data
+        private = f"_{own.lstrip('_')}"  # Python puts it before a name such as __cache
+        for name, v in list(d.items()):
+            if type(name) is not str or name.startswith('__') and name.endswith('__') or issubclass(type(v), PLAIN):
+                continue
+            for wrapper, inner in WRAPPERS:
+                if issubclass(type(v), wrapper):
+                    v = inner(v)  # what is in it can be a function with a cache
+            if v is None or type(v) is bool or not fact(type(v))[1]:
+                continue
+            if name.startswith(private + '__'):
+                name = name[len(private):]
+            if name in lines or name in attrs:
+                put(file, f'{place}.{name}', lines.get(name) or code.sets.get((own, name), 0), v, (), id(d))
+            else:
+                put(file, f'vars({place})[…]', 0, v, (), 0)
+    return list(found.values()), words, cut
 
 
 def reach(values, shut, over):
     """All data that some values reach: id -> size * 8 + kind. Also: the bytes that each value added, and whether time was up."""
-    mine, added, seen = {}, [], 0
+    mine, added = {}, []
     known, type_of, id_of, more = facts.get, type, id, referents  # this loop runs once for each object
     for root in values:
         todo, sum_ = [root], 0
         pop, push = todo.pop, todo.extend
         while todo:
-            o = pop()
-            i = id_of(o)
-            if i in mine or i in shut:
-                continue
-            t = type_of(o)
-            _, data, kind, size = known(id_of(t)) or fact(t)
-            if not data:
-                continue
-            b = size(o)
-            mine[i] = b * 8 + kind
-            sum_ += b
-            push(more(o))
-            if issubclass(t, dict):
-                push(dict.keys(o))  # a dict whose keys are all texts does not name them to the collector
-            seen += 1
-            if not seen & 1023 and over():
+            for _ in range(min(4096, len(todo))):
+                o = pop()
+                i = id_of(o)
+                if i in mine or i in shut:
+                    continue
+                t = type_of(o)
+                _, data, kind, size, also = known(id_of(t)) or fact(t)
+                if not data:
+                    continue
+                b = size(o)
+                mine[i] = b * 8 + kind
+                sum_ += b
+                push(more(o))
+                if also:
+                    push(also(o))
+            if over():
                 added.append(sum_)
                 return mine, added, True
         added.append(sum_)
@@ -276,23 +379,24 @@ def kept(limit, t):
     """What the variables hold, or None when the program has none. `limit`: seconds of processor time of this thread. `t`: the time of the last look."""
     from collections import Counter
     began = clock()
-    groups, words = variables()
+    cpu, wall = time.thread_time() + limit, began + WALL_S
+    over = lambda: time.thread_time() > cpu or clock() > wall
+    groups, words, cut = variables(lambda: time.thread_time() > cpu - limit / 2 or clock() > wall)  # the walk has the other half at least
     # The variables of a module, held as data, are not one variable's.
     shut = {id(MODULE_DICT(m)) for m in list(sys.modules.values()) if issubclass(type(m), types.ModuleType)}
-    cut = False
-    cpu, wall = time.thread_time() + limit, clock() + WALL_S
-    over = lambda: time.thread_time() > cpu or clock() > wall
+    up = False
     for k, g in enumerate(groups):
-        cut = cut or k > 0 and over()
-        if cut:
+        up = up or k > 0 and over()
+        if up:
             g['mine'], g['added'] = {}, []
         else:
-            g['mine'], g['added'], cut = reach(g['values'], shut, over)
+            g['mine'], g['added'], up = reach(g['values'], shut, over)
         g['reach'] = sum(g['added'])
     groups.sort(key=lambda g: (-g['reach'], not g['line']))
-    owner = {}
+    cut, owner = cut or up, {}
     for k, g in enumerate(groups):
-        g['own'] = g['mine'].keys() - owner.keys()
+        # Each step here must cost what this variable reaches, and not what all of them reach.
+        g['own'] = {i for i in g['mine'] if i not in owner} if owner else g['mine'].keys()
         owner.update(dict.fromkeys(g['own'], k))
         g['counts'] = Counter(map(g['mine'].__getitem__, g['own']))  # equal size and kind become one, which is much less to add up
         g['bytes'] = sum((x >> 3) * n for x, n in g['counts'].items())
@@ -303,14 +407,16 @@ def kept(limit, t):
     top = [k for k in listed if groups[k]['bytes'] * 1000 >= total][:MOST]
     also = {k: {} for k in top}  # who else reaches the data that counts for one
     for j, g in enumerate(groups):
-        for i in g['mine'].keys() - g['own']:
+        for i in g['mine'] if len(g['own']) < len(g['mine']) else ():
             k = owner[i]
-            if k in also:
+            if k != j and k in also:
                 also[k][j] = also[k].get(j, 0) + (g['mine'][i] >> 3)
 
     def what(v):
         t_ = type(v)
         name = CLASS_NAME(t_)
+        if type(name) is not str:
+            return 'object'
         return name if CLASS_DICT(t_).get('__module__', 'builtins') in ('builtins', 'collections') or name in words else 'object'
 
     def one(k):
@@ -335,7 +441,7 @@ def kept(limit, t):
             'also': [{'name': groups[j]['name'], 'file': groups[j]['file'], 'line': groups[j]['line'], 'bytes': b}
                      for j, b in sorted(also[k].items(), key=lambda x: -x[1])[:5] if b * 50 >= g['bytes']],
         }
-        s = series.get((g['file'], g['name']))
+        s = series.get((g['of'][big], g['name']))  # of the same one: a file that is loaded two times has two
         if s:
             last = s[-1][1]
             out['lengths'] = s + [(looked[1], last)] if looked[1] > s[-1][0] else s[:]
