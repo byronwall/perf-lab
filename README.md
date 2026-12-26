@@ -74,3 +74,5 @@ With facts, the page can say "the slow 5% are the cache misses".
 `record/` holds the recorders, which only append to a log and write one file for each process at exit. `src/load.ts` joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (slow against typical), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
 
 `pnpm test` and `pnpm check`.
+
+`site/` is the landing page, [byronwall.github.io/perf-lab](https://byronwall.github.io/perf-lab/). `pnpm site` builds it, and a push to `main` publishes it. [site/README.md](site/README.md) says how to make its recording and pictures again.
