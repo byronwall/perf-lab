@@ -1,7 +1,7 @@
 /** Python: which event added the entries of a variable, and what one event alone left behind. The entries are counted, so nothing here is a guess. */
 import { For, Show } from 'solid-js';
 import { count, data, noun, once } from './data.ts';
-import { change, counted, countedWords, leftByCount, tellsEvents, unknown } from '../../src/counted.ts';
+import { change, counted, countedLine, countedWords, leftByCount, tellsEvents, unknown } from '../../src/counted.ts';
 import { size, type Holder } from '../../src/memory.ts';
 import { Some } from './ui.tsx';
 import { showVariable, snapshot } from './kept.tsx';
@@ -13,6 +13,9 @@ import type { Id } from '../../src/recording.ts';
 const tells = once(() => tellsEvents(data.rec));
 const WHY = 'perfly read the length before and after each run of the code of an event. What changed in between, that event did. What came in and went out inside one run is not seen.';
 const Event = (p: { name: string; root: Id }) => <Show when={p.name} fallback={<span>Outside any {noun(1)}</span>}><button class="link cut" onClick={() => show(p.name, p.root)}>{p.name}</button></Show>;
+
+/** For "Copy for an agent". */
+export const countedAgent = (v: Holder) => { const c = tells() && counted(data.rec, v.pid, v); return c ? [countedLine(v, c)] : []; };
 
 export function CountedBy(p: { v: Holder }) {
   const c = counted(data.rec, p.v.pid, p.v);

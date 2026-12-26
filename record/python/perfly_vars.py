@@ -136,21 +136,20 @@ def own_modules():
 series = {}  # (id of the module's variables or of the class, name) -> [(t, length)], only where it changed
 looked = [0.0, 0]  # not before this time, and when it last looked
 SIZED = (dict, list, set, deque)
-classes = [0.0, 0, []]  # when to look for classes again, the number of modules then, and [(id, attributes)]
 
 
 def owners():
-    """What holds the variables: (id, dict) of each module and class of the program."""
-    files, found = {}, []
-    for d, file, module in own_modules():
-        files[module] = file
-        found.append((id(d), d))
-    a = clock()
-    if a >= classes[0] or len(files) != classes[1]:
-        classes[1:] = len(files), [(id(c), d) for c, d, _, _ in own_classes(files) if any(issubclass(type(v), SIZED) for v in list(d.values()))]
-        b = clock()
-        classes[0] = b + max(.25, (b - a) * 200)  # to go through all classes takes long in a large program
-    return found + classes[2]
+    """What holds the variables: (id, dict) of each module of the program, and of each class that is in it or in such a class."""
+    todo, seen = [(d, d, module) for d, _, module in own_modules()], set()
+    while todo:
+        of, d, module = todo.pop()
+        if id(of) in seen:
+            continue
+        seen.add(id(of))
+        yield id(of), d
+        for v in list(d.values()):
+            if issubclass(type(v), type) and CLASS_DICT(v).get('__module__') == module:
+                todo.append((v, CLASS_DICT(v), module))
 
 
 def look(t):
@@ -187,7 +186,6 @@ def forget():
     series.clear()
     modules.clear()
     looked[0], looked[1] = 0.0, 0
-    classes[:] = 0.0, 0, []
     held, looking = _thread.RLock(), _thread.allocate_lock()  # another thread can have them at a fork
     active.clear()
     slots.clear()

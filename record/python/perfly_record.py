@@ -389,7 +389,7 @@ class Root:
 
 def open_root(kind, name, t0, first, parent=None):
     if VARS and not roots:
-        perfly_vars.looked[0] = perfly_vars.classes[0] = 0  # the first event: what is in the variables before it is not its work
+        perfly_vars.looked[0] = 0  # the first event: what is in the variables before it is not its work
         attempt('variables', perfly_vars.look, now())
     r = Root(kind, name, t0, first)
     with lock:

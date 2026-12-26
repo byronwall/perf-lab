@@ -80,10 +80,13 @@ export function leftByCount(rec: Recording, k: Pick<Keeps, 'variables'>) {
   return [...by.values()].sort((a, b) => b.bytes - a.bytes);
 }
 
+/** One variable in one line, for the terminal and for an agent. */
+export const countedLine = (v: { name: string }, c: Counted) => `${v.name}: ${c.of.length ? `${c.exact ? 'filled by' : 'its length changed in'} ${countedBy(c)}. ` : ''}${countedWords(c)}`;
+
 /** The lines for the terminal, under the variables. */
 export function countedText(rec: Recording, k: Keeps): string[] {
   if (!tellsEvents(rec) || !k.variables.some(v => v.counts)) return [];
-  const rows = k.variables.slice(0, 3).flatMap(v => { const c = counted(rec, v.pid, v); return c ? [`  ${v.name}: ${c.of.length ? `${c.exact ? 'filled by' : 'its length changed in'} ${countedBy(c)}. ` : ''}${countedWords(c)}`] : []; });
+  const rows = k.variables.slice(0, 3).flatMap(v => { const c = counted(rec, v.pid, v); return c ? [`  ${countedLine(v, c)}`] : []; });
   const left = leftByCount(rec, k), sum = left.reduce((s, x) => s + x.bytes, 0);
   return [...rows, `  Left behind: ${[...left.slice(0, 3).map(x => `${x.name || 'code outside any event'} ${size(x.bytes)}`), ...(left.length > 3 ? [`others ${size(left.slice(3).reduce((s, x) => s + x.bytes, 0))}`] : []), `not known ${size(k.total - sum)}`].join(', ')}, of ${size(k.total)} in variables`];
 }
