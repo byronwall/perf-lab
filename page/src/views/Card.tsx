@@ -31,7 +31,7 @@ function ChangeCard(p: { d: Extract<Picture, { of: 'change' }> }) {
     <Show when={x}>{x => <Body x={x()} more={h.more.map(m => m.text)} note={Math.max(...c.busy) > BUSY ? `The machine was very busy, up to ${Math.max(...c.busy).toFixed(1)} times slower. So only waits for something outside count.` : c.each || !c.pace ? machineNote(c) : ''} />}</Show><Foot d={p.d} /></>;
 }
 function Body(p: { x: Change; more: string[]; note: string }) {
-  const x = p.x, sure = clear(x), was = x.count[0] ? ms(x.p50[0]) : 'not there', now = x.count[1] ? ms(x.p50[1]) : 'not there', x1 = L + width(was, 54, 600) + 22, x2 = x1 + 62, x3 = x2 + width(now, 54, 600) + 22;
+  const x = p.x, sure = clear(x), was = x.count[0] ? ms(x.p50[0]) : x.failed[0] ? 'failed' : 'not there', now = x.count[1] ? ms(x.p50[1]) : x.failed[1] ? 'failed' : 'not there', x1 = L + width(was, 54, 600) + 22, x2 = x1 + 62, x3 = x2 + width(now, 54, 600) + 22;
   const side = [L, L + 70], PW = R - side[1], s = logScale([x], PW, 8, 90), py = 212, ph = 156, b0 = py + ph;
   const n = x.count[0] === x.count[1] ? `${sure || x.count[0] > 1 ? 'median of ' : ''}${many(x.count[0], noun(1)).replace(/^1 /, 'one ')}` : `median, ${count(x.count[0])} → ${count(x.count[1])} ${noun()}`;
   const top = Math.max(1, ...x.mean), BW = 400, by0 = b0 + 76, parts = [...x.causes].sort((a, b) => GROUPS.indexOf(GROUP_OF[a.cause]) - GROUPS.indexOf(GROUP_OF[b.cause]) || Math.max(b.was, b.now) - Math.max(a.was, a.now));
