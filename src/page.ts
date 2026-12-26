@@ -72,12 +72,17 @@ function names({ rec }: Analysis): Record<number, string> {
 /** Files of the user's code that changed after the recording began: their lines are not the lines that ran. */
 export const changed = ({ rec }: Analysis) => [...new Set([...rec.frames.filter(f => f.kind === 'own'), ...rec.kept.flatMap(k => k.variables)].map(f => f.file).filter(isAbsolute))].filter(f => { try { return statSync(f).mtimeMs > Date.parse(rec.meta.date) + 1000; } catch { return false; } });
 
+/** Whether a file is a page that perfly wrote. */
+const isPage = (file: string) => { try { return readFileSync(file, 'utf8').includes('<script id="recording" type="text/plain">'); } catch { return false; } };
+/** Whether the folder has a page of perfly. */
+export const hasPage = (dir: string) => isPage(join(dir, 'page.html'));
 /** Writes `page.html` into the folder of a recording and returns its path. `before`: a folder to compare it with; the page then holds both. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir)), before?: string): string {
   if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perfly folder.');
   const b = before === undefined ? undefined : analyze(load(before)), all = b && compare(b, a);
   const both: PageData['compare'] = all && { result: all, before: about(b!, before!), after: about(a, dir) };
-  const out = join(dir, 'page.html'), page = readFileSync(TEMPLATE, 'utf8').replace('__PERFLY_DATA__', () => payload(a, dir, both));
+  const out = join(dir, 'page.html'); if (existsSync(out) && !isPage(out)) throw new Error(`${out} is not from perfly, so it stays as it is`);
+  const page = readFileSync(TEMPLATE, 'utf8').replace('__PERFLY_DATA__', () => payload(a, dir, both));
   writeFileSync(out, b ? page.replace('<script id="recording"', () => `<script id="before" type="text/plain">${payload(b, before!, both)}</script>\n<script id="recording"`) : page);
   return out;
 }

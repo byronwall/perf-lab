@@ -2,7 +2,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { empty, heapsRead, pace } from './run.ts';
+import { empty, pace } from './run.ts';
 import type { Again } from './recording.ts';
 
 const lsof = (...a: string[]) => { try { return execFileSync('lsof', ['-nP', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return String((e as { stdout?: string }).stdout ?? ''); } };
@@ -25,7 +25,7 @@ async function inspector(at: number[]): Promise<string | undefined> {
   } catch {}
 }
 
-export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; noHeap?: boolean; drive?: string; again?: Again };
+export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; heap?: boolean; drive?: string; again?: Again };
 export async function attach(target: string, o: Attach): Promise<void> {
   const pid = find(target), exe = /^n(.*)$/m.exec(lsof('-a', '-p', `${pid}`, '-d', 'txt', '-Fn'))?.[1] ?? '';
   // SIGUSR1 opens the inspector of Node, and ends most other programs.
@@ -46,7 +46,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
     if (r.error || r.result.exceptionDetails) throw new Error(`the recorder did not start: ${r.error?.message ?? r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails.text}`);
     return r.result.result.value;
   };
-  const env = { PERFLY_OUT: resolve(o.out), PERFLY_ATTACH: '1', ...(o.light ? { PERFLY_MODE: 'light' } : o.noHeap ? {} : { PERFLY_HEAP: process.execPath }) };
+  const env = { PERFLY_OUT: resolve(o.out), PERFLY_ATTACH: '1', ...(o.light ? { PERFLY_MODE: 'light' } : {}), ...(o.heap ?? !o.light ? { PERFLY_HEAP: process.execPath } : {}) };
   const file = `file://${encodeURI(resolve(import.meta.dirname, '../record/node.mjs'))}?${Date.now()}`; // a new copy each time
   const command = await run(`(async () => {
     const vm = process.getBuiltinModule('vm'), env = ${JSON.stringify(env)};
@@ -64,5 +64,4 @@ export async function attach(target: string, o: Attach): Promise<void> {
     if (opened) await run(`setTimeout(() => process.getBuiltinModule('inspector').close(), 100).unref(), 1`);
   } finally { done(); ws.close(); }
   if (!existsSync(join(o.out, `proc-${pid}.json`))) throw new Error(`the recorder wrote no file. Look for failed-${pid}.txt in ${o.out}`);
-  await heapsRead(o.out);
 }

@@ -1,4 +1,8 @@
 /** Builds small recordings by hand. Times are in milliseconds here and whole microseconds in the recording. */
+import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { TEMPLATE } from '../src/page.ts';
 import type { Recording, Node, Id, IoKind } from '../src/recording.ts';
 
 export const ms = (x: number) => Math.round(x * 1000);
@@ -44,4 +48,10 @@ export function oracle() {
   b.run(cq, 74, 75); b.run(a5, 75, 76); b.run(Q2, 96, 100);
   Object.assign(b.rec.roots[A], { first: a1, last: Q2 }); Object.assign(b.rec.roots[B], { first: b1, last: b1 }); Object.assign(b.rec.roots[C], { first: c1, last: cq });
   return { rec: b.done(), A, B, C, n: { a1, Q1, F1, all, a4, a5, Q2, c1, cq, b1 } };
+}
+
+/** `--page` writes a page only when the page is built, and CI does not build before the tests. */
+export function buildPage() {
+  const repo = join(import.meta.dirname, '..');
+  if (!existsSync(TEMPLATE)) execFileSync(process.execPath, [join(repo, 'node_modules/vite/bin/vite.js'), 'build', 'page'], { cwd: repo, stdio: 'pipe' });
 }

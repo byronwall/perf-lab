@@ -1,15 +1,18 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
+import { rmSync } from 'node:fs';
+import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { load } from './load.ts';
+import { quote } from './recording.ts';
 import { visit } from './browser.ts';
-import { empty, pace, record } from './run.ts';
+import { empty, heapsLeft, heapsRead, pace, record } from './run.ts';
 import { analyze } from './engine/index.ts';
-import { writePage } from './page.ts';
+import { hasPage, writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compare, compareText } from './compare.ts';
-import { overview, root, slow } from './text.ts';
+import { heapText, overview, root, slow } from './text.ts';
 import { draw } from './picture.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
@@ -20,14 +23,17 @@ const HELP = `perfly: says what every request, click or command waited for, and 
       --seconds N                         Stops it after N seconds.
       --url URL [--click CSS]... [--show] Records a page in Chrome, with or without a server command. Each click becomes a request
                                           of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
-      --light                             Costs less: no source line for each await, and no list of what is on the heap.
-      --no-heap                           Does not look at what is on the heap of a Node program when it ends.
+      --heap                              Says which variables keep the memory of a Node program when it ends, from a heap snapshot. The program
+                                          waits for it. A program that you or perfly stops, such as a server, has it without this.
+      --no-heap                           Takes no heap snapshot of a program that is stopped.
+      --light                             Costs less: no source line for each await, and no heap snapshot without --heap.
+      --page                              Also writes the recording as a page, DIR/page.html. --open shows it too.
       --native                            Also records a native program (C, C++, Rust, Swift, Go): its stacks, and what each thread waits for.
                                           A program that Apple signs refuses it, and runs as normal.
   perfly attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.
-  perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
+  perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. Add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perfly root DIR N                     Prints where the time of request N went, step by step.
   perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
@@ -39,16 +45,16 @@ const HELP = `perfly: says what every request, click or command waited for, and 
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, tokens: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, tokens: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, heap: b, 'no-heap': b, page: b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
 
-/** What to run to record this again: what was typed, without `--out`, `--open` and the values of `--drive` and `--url`. Those two can hold a secret, so only their names are saved. */
+/** What to run to record this again: what was typed, without `--out`, `--page`, `--open` and the values of `--drive` and `--url`. Those two can hold a secret, so only their names are saved. */
 const again = () => {
   const mine = dash < 0 ? rest : rest.slice(0, dash), kept: (string | undefined)[] = [...mine];
   for (const t of args.tokens) {
-    if (t.kind !== 'option' || !['out', 'open', 'drive', 'url'].includes(t.name)) continue;
+    if (t.kind !== 'option' || !['out', 'page', 'open', 'drive', 'url'].includes(t.name)) continue;
     kept[t.index] = t.name === 'drive' || t.name === 'url' ? `--${t.name}` : undefined;
     if (t.value !== undefined && !t.inlineValue) kept[t.index + 1] = undefined; // the value is the next word
   }
@@ -57,15 +63,25 @@ const again = () => {
 
 const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
 
-function explain(dir: string) {
-  const a = analyze(load(dir));
+function explain(dir: string, late = false) {
+  const a = analyze(load(dir, !late));
   if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), cpu: a.hot(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept }, null, 1));
-  else say(overview(a, o.all ? Infinity : 6));
+  else say(overview(a, o.all ? Infinity : 6, late));
   return a;
 }
-/** After a recording: the text, then the page. A page that cannot be written does not hide the text. */
-function report(out: string) {
-  say(''); const a = explain(out); say(`\nRecording: ${out}`);
+/** How to call this perfly again: from a clone, or the package. */
+const FILE = process.argv[1], near = relative('', FILE), ME = FILE.endsWith('/src/cli.ts') ? `node ${quote(near.length < FILE.length ? near : FILE)}` : 'npx perfly';
+/** After a recording: the text as soon as it is known, then what a heap snapshot says, then the page when it was asked for. A page that cannot be written does not hide the text. */
+async function report(out: string) {
+  const late = !o.json && heapsLeft(out); if (!late) await heapsRead(out);
+  say(''); let a; try { a = explain(out, late); } finally { if (late) await heapsRead(out); }
+  if (late) { // a server behind a wrapper can write its recording after the wrapper has ended
+    const had = a.rec.threads.length; a = analyze(load(out));
+    say(a.rec.threads.length > had ? `\nA process wrote its recording after this answer. With it:\n\n${overview(a, o.all ? Infinity : 6)}` : heapText(a.rec));
+  }
+  say(`\nRecording: ${out}`);
+  if (hasPage(out)) rmSync(join(out, 'page.html')); // of the recording before this one
+  if (!o.page && !o.open) return say(`Page:      not written. To make and open it: ${ME} page ${quote(out)} --open`);
   try { const file = writePage(out, a); say(`Page:      ${file}`); if (o.open) openFile(file); } catch (e) { say(`No page: ${(e as Error).message}`); }
 }
 const openFile = (file: string) => spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [file], { stdio: 'ignore', detached: true }).unref();
@@ -79,21 +95,25 @@ function endAs(code: number | NodeJS.Signals) {
 }
 
 try {
+  if (o.heap && o['no-heap']) throw new Error('give --heap or --no-heap, not both');
+  const heap = o.heap ? true : o['no-heap'] ? false : undefined;
   if (verb === 'why') {
     const cmd = dash < 0 ? [] : rest.slice(dash + 1);
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perfly why -- node server.js');
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
-    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}`, again: again() }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined, again: again() });
+    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}`, again: again() }); try { await page!(); } finally { paced(); } await report(out); process.exit(); }
+    const code = await record(cmd, { out, title: o.title, light: o.light, heap, native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     if (code) say(`The program exited with ${code}.`);
-    // The caller sees the same end as without the recorder.
-    try { report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }
+    // The caller sees the same end as without the recorder. A second Ctrl-C does not take the answer away.
+    const stay = () => {}; process.on('SIGINT', stay);
+    try { await report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }
+    process.off('SIGINT', stay);
     endAs(code);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
-    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined, again: again() });
-    report(out);
+    await attach(pos[0], { out, title: o.title, light: o.light, heap, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined, again: again() });
+    await report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));

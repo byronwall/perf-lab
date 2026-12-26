@@ -6,7 +6,7 @@ import { AsyncLocalStorage, createHook, executionAsyncId, executionAsyncResource
 import { subscribe } from 'node:diagnostics_channel';
 import { spawn } from 'node:child_process';
 import { errorMonitor } from 'node:events';
-import { closeSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { isAbsolute, join, resolve } from 'node:path';
@@ -357,7 +357,7 @@ const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak 
 let allocated = { head: { callFrame: { functionName: '(root)' }, selfSize: 0, children: [] } }, stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (signal) notTheirs.set(executionAsyncId(), Infinity); // no listener of the program has this signal
-  if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; stopped ||= typeof signal === 'string';
+  if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; if (typeof signal === 'string') stopBy(signal);
   const end = full || now(), last = executionAsyncId();
   attempt('The recording', () => {
     hook.disable();
@@ -368,13 +368,19 @@ function finish(signal) {
   });
   delete globalThis[Symbol.for('perfly')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
-  if (READER && isMainThread && !((CHILD || process.env.PERFLY_ROOT) && end < SHORT)) snapshot();
+  if (READER && wanted && isMainThread && !((CHILD || process.env.PERFLY_ROOT) && end < SHORT)) snapshot();
 }
 
 /** What is on the heap, after the recording is safe in its file, so that neither its time nor its memory is in it. A snapshot holds the text of
  *  the program. So its file has no name while it is written: it is gone when the last process that has it open ends, also when that is
  *  killed. Another process turns it into sums, so the program waits only until it is written. `busy-*` tells perfly whom to wait for. */
-const READER = process.env.PERFLY_HEAP, SHORT = 1000; // the Node that runs perfly. A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
+const READER = process.env.PERFLY_HEAP, STOP = process.env.PERFLY_HEAP_WHEN; // the Node that runs perfly
+/** A program that ends by itself has no snapshot unless somebody asked. A SIGTERM to a child counts only when perfly stops the program. It makes the file STOP then:
+ *  another one comes from the program itself, such as a test that ends its server, and that would wait for the snapshot. Decided when the signal comes: the program can take
+ *  long to end, and get another signal. */
+let wanted = !STOP;
+function stopBy(s) { stopped = true; wanted ||= s !== 'SIGTERM' || !(CHILD || process.env.PERFLY_ROOT) || existsSync(STOP); }
+const SHORT = 1000; // A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
 function snapshot() {
   const busy = join(OUT, `busy-${ME}`), file = join(OUT, `heap-${ME}`); let fd;
   const failed = why => writeFileSync(`${file}.json`, JSON.stringify({ failed: why }));
@@ -565,7 +571,7 @@ if (OUT) {
   if (ATTACH) gaps.push('The recorder joined a program that already ran. Work that began before that has no known cause.');
   else {
   if (isMainThread) process.on('SIGUSR2', () => { finish('SIGUSR2'); process.kill(process.pid, 'SIGKILL'); });
-  if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { stopped = true; if (process.listenerCount(s) > 1) return; finish(s); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
+  if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { stopBy(s); if (process.listenerCount(s) > 1) return; finish(s); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
   }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
   globalThis[Symbol.for('perfly')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },

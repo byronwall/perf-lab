@@ -8,7 +8,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 
 const root = resolve(import.meta.dirname, '..'), out = join(root, 'tmp/site-shop');
 rmSync(out, { recursive: true, force: true });
-execFileSync(process.execPath, ['src/cli.ts', 'why', '--out', out, '--title', 'Shop demo', '--port', '4886', '--drive', 'node demo/visit.mjs', '--', 'node', 'demo/shop.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, PORT: '4886' } });
+execFileSync(process.execPath, ['src/cli.ts', 'why', '--page', '--out', out, '--title', 'Shop demo', '--port', '4886', '--drive', 'node demo/visit.mjs', '--', 'node', 'demo/shop.mjs'], { cwd: root, stdio: 'inherit', env: { ...process.env, PORT: '4886' } });
 const packed = /<script id="recording" type="text\/plain">([^<]+)<\/script>/.exec(readFileSync(join(out, 'page.html'), 'utf8'))?.[1];
 if (!packed) throw new Error('the page holds no recording');
 // The recording names files on this Mac. The site shows them as they are in the repository.

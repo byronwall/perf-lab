@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
-import { cpus } from 'node:os';
+import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ours, saveInfo, type RunInfo } from './load.ts';
 import type { Again, HeapFile } from './recording.ts';
@@ -9,10 +9,10 @@ import { nativeDone, nativeEnv } from './native.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
 
-/** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. */
-export function recorderEnv(out: string, light = false, heap = false): NodeJS.ProcessEnv {
+/** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. `stop`: only when somebody stops the program. perfly makes this file when it does. */
+export function recorderEnv(out: string, light = false, heap = false, stop?: string): NodeJS.ProcessEnv {
   const e = process.env;
-  return { ...e, PERFLY_OUT: resolve(out), PERFLY_HOME: process.cwd(), ...(light ? { PERFLY_MODE: 'light' } : heap ? { PERFLY_HEAP: process.execPath } : {}),
+  return { ...e, PERFLY_OUT: resolve(out), PERFLY_HOME: process.cwd(), ...(light ? { PERFLY_MODE: 'light' } : {}), ...(heap ? { PERFLY_HEAP: process.execPath } : {}), ...(stop ? { PERFLY_HEAP_WHEN: stop } : {}),
     NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
     PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
 }
@@ -38,6 +38,8 @@ export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'aga
 /** Makes the folder, without the files of an older recording. */
 export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (ours(out, f)) rmSync(join(out, f)); }
 
+/** Whether a snapshot is still to be read. */
+export const heapsLeft = (out: string) => readdirSync(out).some(f => f.startsWith('busy-') && ours(out, f));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
 export async function heapsRead(out: string, most = 60_000) {
@@ -51,17 +53,18 @@ export async function heapsRead(out: string, most = 60_000) {
   }
 }
 
-export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean; again?: Again };
+export type Options = { out: string; title?: string; light?: boolean; /** A snapshot of the heap at the end: always, or never. Without this, only of a program that is stopped. */ heap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean; again?: Again };
 
-/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
+/** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A heap snapshot can still be read then: see `heapsRead`. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), again: o.again });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
+  const stopping = join(tmpdir(), `perfly-stop-${process.pid}-${Date.now()}`); process.on('exit', () => rmSync(stopping, { force: true })); // a child can look for it after the command has ended
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
   const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };
-  let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
+  let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, o.heap ?? !o.light, o.heap ? undefined : stopping), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
   let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
@@ -72,7 +75,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
   const stop = () => {
     if (over || stopped || interrupted) return;
-    stopped = true; send('SIGTERM');
+    stopped = true; try { writeFileSync(stopping, ''); } catch {} send('SIGTERM');
     later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
     later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
   };
@@ -89,7 +92,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
-    const code = await done; await heapsRead(o.out);
+    const code = await done;
     if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? await native.end() : native) });
     return failed ? 1 : code;
   } finally {
