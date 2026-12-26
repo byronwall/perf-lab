@@ -41,7 +41,7 @@ export type Meta = {
   pace?: [Us, number][];
 };
 
-export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser'; /** The main loop, or a worker. */ loop: boolean };
+export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser' | 'native'; /** The main loop, or a worker. */ loop: boolean };
 
 /** The thing a person waits for: a request, a click, a command, a job. */
 export type Root = {
