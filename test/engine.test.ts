@@ -467,14 +467,15 @@ test('the whole recording: overlapping calls count once, a blocking call names n
     meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
     roots: [{ kind: 'command', name: 'job', t0: 0, t1: 1000, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
     // The code that ran was `check`. Each call has a node with the stack of the call.
-    nodes: [{ ...node(1, 0), kind: 'entry', io: undefined, creator: -1 }, node(0, 1), node(0, 100), node(1, 500), node(1, 601), node(0, 740, 'git log', 'child')], runs: [{ node: 0, thread: 0, t0: 0, t1: 10, turn: 0 }], resources: [], holds: [], pauses: [],
+    nodes: [{ ...node(1, 0), kind: 'entry', io: undefined, creator: -1 }, node(5, 1), node(5, 100), node(1, 500), node(1, 601), node(0, 740, 'git log', 'child')], runs: [{ node: 0, thread: 0, t0: 0, t1: 10, turn: 0 }], resources: [], holds: [], pauses: [],
     // Two that overlap: 0-300 and 100-400. Two that do not: 500-600 and 600-700. One that blocks.
-    spans: [span('readFile a', 0, 300), span('readFile b', 100, 400), span('stat a', 500, 600), span('stat a', 600, 700), span('readFileSync c', 800, 850), span('git log', 750, 900, 'child'), span('sh -c x', 0, 1000, 'child')],
-    frames: [own('load', 3), own('check', 9), { name: '(off CPU)', file: '', line: 0, kind: 'sys' }, { name: 'parse', file: 'node:x', line: 1, kind: 'sys' }], stacks: [[0], [1], [0, 2], [0, 3], [3]],
-    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [],
+    spans: [span('readFile a', 0, 300), span('readFile b', 100, 400), span('stat a', 500, 600), span('stat a', 600, 700), span('readFileSync c', 800, 850), span('git log', 750, 900, 'child'), span('sh -c '.padEnd(300, 'x'), 0, 1000, 'child')],
+    frames: [own('load', 3), own('check', 9), { name: '(off CPU)', file: '', line: 0, kind: 'sys' }, { name: 'parse', file: 'node:x', line: 1, kind: 'sys' }, { name: 'call', file: '/x/record/node.mjs', line: 1, kind: 'own' }], stacks: [[0], [1], [0, 2], [0, 3], [3], [1, 0], [1, 4, 0], [0, 4, 3]],
+    // The last two: code that the recorder calls, which counts, and the recorder's own work, which does not.
+    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 300, us: 35, stack: 6 }, { thread: 0, t: 340, us: 9, stack: 7 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [],
   };
   const w = analyze(rec).whole();
-  assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.oneByOne, f.by]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, false, ''], ['stat', 'check (a.mjs:9)', 200, 2, 1, true, ''], ['readFileSync', '', 50, 1, 1, false, 'job']]);
-  assert.deepEqual([w.cpu, w.unnamed, w.code], [80, 20, [{ where: 'load (a.mjs:3)', us: 60, share: 0.75 }]]);
-  assert.deepEqual(w.commands.map(c => [c.what, c.where, c.us]), [['git', 'load (a.mjs:3)', 150]]);
+  assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.overlap, f.by, f.from]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, 1, '', 'check (a.mjs:9)'], ['stat', 'check (a.mjs:9)', 200, 2, 1, 0, '', ''], ['readFileSync', '', 50, 1, 1, 0, 'job', '']]);
+  assert.deepEqual([w.sampled, w.unnamed, w.code.map(c => [c.where, c.us, c.from])], [115, 20, [['load (a.mjs:3)', 95, '']]]); // two callers, one row
+  assert.deepEqual(w.commands.map(c => [c.what, c.where, c.us, c.different]), [['sh', '', 1000, undefined], ['git', 'load (a.mjs:3)', 150, 1]]);
 });

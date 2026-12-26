@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Calls, type Finding } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Calls, type Finding, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -14,10 +14,12 @@ function mix(totals: Record<string, number>, most = 3) {
 /** Where the time of the whole recording is: what takes 5% or more, at most three lines of each. */
 function where(a: Analysis): string[] {
   const w = a.whole(), big = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3), n = (x: number) => x.toLocaleString('en');
-  const row = (k: string, x: { us: number; share: number }, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}`;
-  const calls = (l: Calls[]) => (x: Calls, i: number) => row(i ? '' : l === w.files ? 'Files' : 'Commands', x, `${n(x.calls)} × ${x.what}${x.calls > 1 ? `, ${x.different === 1 ? 'the same one' : x.different === x.calls ? 'each a different one' : `${n(x.different)} different`}${x.oneByOne ? ', one after the other' : ''}` : ''}: ${x.where || (x.by ? `${x.by}, line not recorded` : 'line not recorded')}`);
-  const out = [...big(w.code).map((x, i) => row(i ? '' : 'CPU', x, x.where)), ...big(w.files).map(calls(w.files)), ...big(w.commands).map(calls(w.commands))];
-  return out.length ? ['Where the time of the whole recording is (these overlap)', ...out, '  CPU: share of the sampled CPU time. Files and commands: share of the recording in which one was open.'] : [];
+  const row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}${x.from ? `, from ${x.from}` : ''}`;
+  const order = (x: Calls) => x.calls < 2 || x.waits ? '' : !x.overlap ? ', one after the other' : x.overlap <= 0.05 * x.calls ? `, one after the other but for ${n(x.overlap)}` : '';
+  const which = (x: Calls) => x.calls < 2 || x.waits || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
+  const calls = (k: string) => (x: Calls, i: number) => row(i ? '' : k, x, `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which(x)}${order(x)}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}`);
+  const out = [...big(w.code).map((x, i) => row(i ? '' : 'Code', x, x.where)), ...big(w.files).map(calls('Files')), ...big(w.commands).map(calls('Commands'))];
+  return out.length ? ['Where the time of the whole recording is (these overlap)', ...out, '  Code: share of the sampled time in which code ran or a call blocked it. Files and commands: share of the recording in which one was open.'] : [];
 }
 
 export function overview(a: Analysis, most = 8): string {
