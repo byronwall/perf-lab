@@ -183,7 +183,8 @@ export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.fulls(t0, t1, th).length;
   // Without one in the first half, nothing tells what stayed at the middle.
   const few = threads.some(th => full(th, end * 0.25, end * 0.75) < 3 || !full(th, 0, end / 2));
-  const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
+  // One reading at the end can hold something large that is about to go. So the last full collection must say the same, and the smaller move counts.
+  const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); if (a === undefined || b === undefined) return NaN; const late = m.fulls(end * 0.75, alive[i].end, th).at(-1), c = late === undefined ? b : m.leftOf(th, late) ?? b; return Math.abs(c - a) < Math.abs(b - a) ? c - a : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
   if (moved.length && !Number.isNaN(change)) { now.change = change; now.trend = change > much ? 'grows' : change < -much ? 'falls' : 'level'; }
   if (gone.length) now.earlier = all(gone, true);
   return now;
