@@ -6,7 +6,7 @@ import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
 import { cohort, type Cohort, type CohortItem, type Sets } from './cohort.ts';
 import { whole, type Whole } from './whole.ts';
-import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
+import { findings, maybe, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
 import { mix, stalls, type Stall } from './stalls.ts';
 import { again, type Asked } from './again.ts';
 
@@ -171,6 +171,8 @@ export function analyze(rec: Recording) {
     findings: (opts?: { replays?: number }): Finding[] => opts ? findings(g, ledgers(), R.replay, opts) : fs ??= findings(g, ledgers(), R.replay),
     /** What was asked for many times. A list apart from `findings()`: its rank is by calls, and the findings stay as they are. */
     again: (): Asked => ag ??= again(g),
+    /** Times of each thread in which its code can be on the path of these roots, and the recording does not know it. */
+    maybe: (ids: Id[]) => maybe(g, ids.map(of)),
     replay: (changes: Change[]): Replay => R.replay(changes),
     replayer: R,
     /** How far the unchanged replay of a root is from its recorded time: `off` in microseconds, `share` of that time. */

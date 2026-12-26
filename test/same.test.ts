@@ -91,17 +91,20 @@ test('statements of node:sqlite have their line, a loop of one is one span, and 
   assert.match(findings[0].evidence[0].text, /The call is in total /);
 });
 
-test('a command ends with its own last step, not with one of the recorder, so its longest piece of code is on its path', async () => {
+test('a command ends with its own last step, not with one of the recorder, and its longest piece of code is not called useless', async () => {
   // After a file read, Node tells the recorder about garbage collection in a step that comes after the last one of the program. A program
-  // with no wait ends before the step that the recorder asked for at the start. In a worker, Node has steps of its own at the end.
+  // with no wait ends before the step that the recorder asked for at the start. In a worker, Node has steps of its own at the end,
+  // on another port than the one that the program gives it. What V8 compiles is ready behind the code, and nobody knows since when.
   const step = 'function step() { let l = []; for (let i = 0; i < 4e6; i++) { l.push({ i, s: "x" + i }); if (l.length > 5000) l = []; } }', read = "require('node:fs').readFile(__filename, () => { step(); });";
-  for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read}` })) {
+  for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read}`,
+    port: "const { Worker, MessageChannel, isMainThread, workerData } = require('node:worker_threads'); if (isMainThread) { const { port1, port2 } = new MessageChannel(); new Worker(__filename, { workerData: port2, transferList: [port2] }); port1.postMessage(1); } else workerData.once('message', () => { step(); });",
+    compile: 'WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => {}); setImmediate(() => { step(); });' })) {
     const out = mkdtempSync(join(tmpdir(), 'perfly-end-')), file = join(out, 'program.cjs');
     try {
       writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', join(out, 'rec'), '--', 'node', file]);
-      const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' ? 2 : 1);
-      a.rec.roots.forEach((_, i) => {
-        const long = a.rec.runs.filter(r => a.rec.nodes[r.node].root === i).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), code = a.ledger(i).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
+      const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' || what === 'port' ? 2 : 1);
+      if (what !== 'compile') a.rec.roots.forEach((R, i) => { // the start of a worker can take longer than its code
+        const long = a.rec.runs.filter(r => a.rec.nodes[r.node].root === i && (a.rec.roots.length < 2 || r.node !== R.first)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), code = a.ledger(i).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
         assert.ok(code > 0.95 * (long.t1 - long.t0), `${what} ${i}: ${code} of ${long.t1 - long.t0} us`);
       });
       assert.deepEqual(a.findings().filter(f => f.kind === 'off-path-cpu'), [], what);

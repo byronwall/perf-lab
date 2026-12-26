@@ -2,15 +2,14 @@
 import { a, data, isOwn, later, S } from './data.ts';
 import type { Id } from '../../src/recording.ts';
 
-export type Weight = { /** All CPU. */ all: number; /** On the path of the request that ran it. */ own: number; /** While nothing says what a request waited for. */ dark: number; /** While another request was ready and waited. */ other: number; /** How long the others waited in that time, all of them added up. */ cost: number };
+export type Weight = { /** All CPU. */ all: number; /** On the path of the request that ran it. */ own: number; /** Where it can be on a path, and the recording does not know it. */ dark: number; /** While another request was ready and waited. */ other: number; /** How long the others waited in that time, all of them added up. */ cost: number };
 type Win = [number, number][];
 const joined = (w: Win): Win => { w.sort((x, y) => x[0] - y[0]); const out: Win = []; for (const x of w) { const l = out[out.length - 1]; if (l && x[0] <= l[1]) l[1] = Math.max(l[1], x[1]); else out.push([x[0], x[1]]); } return out; };
 /** For each sample: how much of it was on the path of its own request, and how much of it made another request wait. */
 const delaying = later(() => {
   const { samples, threads } = data.rec, own: Win[] = threads.map(() => []), other: Win[] = threads.map(() => []), edges: [number, number][][] = threads.map(() => []);
   for (const i of S.scope().ids) for (const s of a.ledger(i).segs) if (s.thread >= 0 && s.by.node >= 0) { if (s.cause === 'queued') { other[s.thread].push([s.t0, s.t1]); edges[s.thread].push([s.t0, 1], [s.t1, -1]); } else if (s.cause === 'run' || s.cause === 'self' || s.doing === 'run') own[s.thread].push([s.t0, s.t1]); }
-  const D = joined(S.scope().ids.flatMap(i => a.ledger(i).segs.flatMap((s): Win => s.cause === 'unknown' ? [[s.span?.[0] ?? s.t0, s.span?.[1] ?? s.t1]] : [])));
-  const O = own.map(joined), X = other.map(joined), U = threads.map(() => D), out = { own: new Float64Array(samples.length), dark: new Float64Array(samples.length), other: new Float64Array(samples.length), cost: new Float64Array(samples.length) };
+  const O = own.map(joined), X = other.map(joined), U = a.maybe(S.scope().ids).map(joined), out = { own: new Float64Array(samples.length), dark: new Float64Array(samples.length), other: new Float64Array(samples.length), cost: new Float64Array(samples.length) };
   // The waiting time up to each instant: the number of those that wait, added up over time.
   const upTo = edges.map(l => { l.sort((x, y) => x[0] - y[0]); const t = new Float64Array(l.length), sum = new Float64Array(l.length), n = new Int32Array(l.length); let d = 0, s = 0; l.forEach(([at, by], i) => { if (i) s += d * (at - l[i - 1][0]); d += by; t[i] = at; sum[i] = s; n[i] = d; }); return (at: number) => { let lo = 0, hi = t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (t[m] <= at) lo = m + 1; else hi = m; } return lo ? sum[lo - 1] + n[lo - 1] * (at - t[lo - 1]) : 0; }; });
   const over = (w: Win, at: number[], th: number, t0: number, t1: number) => { while (at[th] < w.length && w[at[th]][1] <= t0) at[th]++; let o = 0; for (let k = at[th]; k < w.length && w[k][0] < t1; k++) o += Math.min(w[k][1], t1) - Math.max(w[k][0], t0); return o; };

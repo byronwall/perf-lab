@@ -461,17 +461,15 @@ test('an answer on a socket that the caller opened, from a root that ends later:
   near(a.replay([{ speed: { node: kt }, k: 10 }]).of(A).now, ms(16), 1, 'A with a faster K');
 });
 
-test('code that ran while nobody knows what the command waited for is not called useless', () => {
-  // `work` runs for 80 ms of 100. When nothing says why the last step ran, `work` can be the reason. When the last step is the answer to a call made at 4 ms, it is not.
-  const advice = (known: boolean) => {
-    const b = builder(), r = b.root('job', 0, 100), n = b.entry(r, 0), work = b.frame('work');
-    b.run(n, 0, 5); const m = b.timer(r, 1, 5, n); b.run(m, 10, 90); b.rec.samples.push({ thread: 0, t: ms(90), us: ms(80), stack: work });
-    const last = known ? b.io(r, 'net', 4, 98, n) : b.node('immediate', r, 98, -1); b.run(last, 98, 100);
-    Object.assign(b.rec.roots[r], { first: n, last }); return analyze(b.done());
+test('code that can be on the path is not called useless when the recording does not know it', () => {
+  // `work` uses 80 ms of 100, and the last step runs after it. `work` saves nothing only if that step is an answer that is known to have come later.
+  const off = (last: 'answer' | 'nobody' | 'behind', run = true) => {
+    const b = builder(), r = b.root('job', 0, 100), n = b.entry(r, 0), m = b.timer(r, 1, 5, n), end = last === 'nobody' ? b.node('immediate', r, 98, -1) : b.io(r, 'net', 4, last === 'answer' ? 98 : -1, n);
+    b.run(n, 0, 5, 0, 0); if (run) b.run(m, 10, 90, 0, 1); b.run(end, 98, 100, 0, 2); b.rec.samples.push({ thread: 0, t: ms(90), us: ms(80), stack: b.frame('work') });
+    Object.assign(b.rec.roots[r], { first: n, last: end }); return analyze(b.done()).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
   };
-  assert.equal(advice(false).ledger(0).totals.unknown, ms(98));
-  const off = (known: boolean) => advice(known).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
-  assert.deepEqual([off(false), off(true)], [[], ['Do not optimize work. It is 100% of CPU and on no critical path.']]);
+  assert.deepEqual(off('answer'), ['Do not optimize work. It is 100% of CPU and on no critical path.']);
+  assert.deepEqual([off('nobody'), off('behind'), off('answer', false)], [[], [], []]); // no known cause; the answer can have come behind it; in no run
 });
 
 test('a function with no name on a line of a bundle: no name, and no search that takes minutes', () => {

@@ -2,7 +2,7 @@
 
    While the program runs, this only appends numbers to a log. At exit it replays the log once and writes one ProcessFile
    (src/recording.ts). Nothing is printed. A hook that fails turns itself off and leaves a line in `gaps`. */
-import { AsyncLocalStorage, AsyncResource, createHook, executionAsyncId, executionAsyncResource, triggerAsyncId } from 'node:async_hooks';
+import { AsyncLocalStorage, createHook, executionAsyncId, executionAsyncResource, triggerAsyncId } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
 import { spawn } from 'node:child_process';
 import { errorMonitor } from 'node:events';
@@ -15,7 +15,7 @@ import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { URL, fileURLToPath } from 'node:url';
 import { isProxy, isUint8Array } from 'node:util/types';
 import { runInNewContext } from 'node:vm';
-import { MessagePort, isMainThread, parentPort, threadId } from 'node:worker_threads';
+import { MessagePort, isMainThread, threadId } from 'node:worker_threads';
 
 const OUT = process.env.PERFLY_OUT;
 const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
@@ -88,12 +88,12 @@ function init(id, type, trigger, resource) {
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
   if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
-/** The steps that are not the program's: the recorder asked for them, or Node did for a worker, on a port of its own that was there before the recorder.
- *  They can come after all that the program did. */
-const notTheirs = new Set(), FIRST = new AsyncResource('PERFLY').asyncId();
+/** The steps that are not the program's: the recorder asked for them, or Node did, on its own port to a worker. They can come after all that the program did.
+ *  That port is the first resource of a worker. Every other port is the program's. */
+const notTheirs = new Set(), PORT = isMainThread ? -1 : 2;
 const hook = createHook({
   init,
-  before(id) { if (writing) return; if (id < FIRST && !isMainThread && executionAsyncResource() instanceof MessagePort && executionAsyncResource() !== parentPort) notTheirs.add(id); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  before(id) { if (writing) return; if (id === PORT && executionAsyncResource() instanceof MessagePort) notTheirs.add(id); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
   after(id) { if (writing) return; const t = now(); put(AFTER, id, 0, 0, t); memory(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
@@ -353,6 +353,7 @@ const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak 
 
 let allocated = { head: { callFrame: { functionName: '(root)' }, selfSize: 0, children: [] } }, stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
+  if (signal) notTheirs.add(executionAsyncId()); // no listener of the program has this signal
   if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; stopped ||= typeof signal === 'string';
   const end = full || now(), last = executionAsyncId();
   attempt('The recording', () => {
@@ -505,7 +506,7 @@ function build(end, last) {
   if (errors.length >= MOST_AWAITS) gaps.push(`The program made very many async steps. After the first ${MOST_AWAITS.toLocaleString('en')}, an await has no source line.`);
   if (statements > MOST_STATEMENTS) gaps.push(`The program sent very many statements to a database. After the first ${MOST_STATEMENTS.toLocaleString('en')}, a statement has no source line.`);
   // The program ends with its own last step. A step in `notTheirs` says nothing about what the program waited for.
-  const mute = new Set(Array.from(notTheirs, id => byId.get(id))), lastNode = top()?.node ?? runs.findLast(r => !mute.has(r.node))?.node ?? boot; close(end);
+  const mute = new Set(Array.from(notTheirs, id => byId.get(id))), endsIn = top()?.node, lastNode = endsIn !== undefined && !mute.has(endsIn) ? endsIn : runs.findLast(r => !mute.has(r.node))?.node ?? boot; close(end);
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
     for (const s of S) s.root = 0; for (const h of H) h.root = 0;
