@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
@@ -30,5 +30,19 @@ test('a native program with no fault: no lock and no unknown time, and the exit 
 test('a program that refuses the recorder runs as normal, and the recording says why', { skip: !mac }, () => {
   const r = why('ls', ['/bin/ls', '/nonexistent-perfly']);
   assert.equal(r.p.status, 1);
-  assert.match(load(r.out).meta.gaps.join('\n'), /Native detail is missing/);
+  const rec = load(r.out); assert.match(rec.meta.gaps.join('\n'), /Native detail is missing/); assert.equal(rec.roots[0].failed, true);
+});
+
+test('the recorder changes nothing in a program that closes every descriptor and takes SIGTERM with sigwait', { skip: !mac }, () => {
+  const data = join(dir, 'daemon.dat'), r = why('daemon', [build('daemon'), data]);
+  assert.equal(r.p.status, 0, r.p.stderr);
+  assert.equal(readFileSync(data, 'utf8'), 'record 0\nrecord 1\nrecord 2\nrecord 3\nrecord 4\n');
+  assert.match(r.p.stdout, /^clean shutdown\n/);
+  assert.match(r.text(), /main \(daemon\.c:\d+\)/); // the samples are still there
+});
+
+test('a wait for a thread goes on through the thread that ended, not through an idle one, and a function named send_ is not the network', { skip: !mac }, () => {
+  const path = why('idle', [build('idle')]).text().split('Not on the path')[0];
+  assert.match(path, /\d{3} ms  file system +read of a file, a pipe or a socket \[inferred\]/);
+  assert.doesNotMatch(path, /timer|network/);
 });
