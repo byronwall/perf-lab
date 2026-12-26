@@ -6,7 +6,6 @@ import { at, go } from './state.ts';
 import { cap, Copy, Head, hideTip, Lines, Seg, Some, tip } from './ui.tsx';
 import type { ByType, Inside, TypeRow } from '../../src/recording.ts';
 import { Bar, mem, Tag, Title } from './memory.tsx';
-import { SeenAdding, seenText } from './likely.tsx';
 import { CountedBy } from './counted.tsx';
 import { allWalk, cutShort, isWalk, knownHow, Lengths, someWalk, walkAgentText, WalkVerdict, why as walkWhy, WHY_CUT } from './walk.tsx';
 
@@ -35,7 +34,7 @@ const goes = (v: Holder) => { const most = v.frees >= v.bytes * 0.95; return `Cl
 const inIt = (v: Holder) => `In it: ${v.inside.map(x => `${KIND[x.kind].toLowerCase()} ×${count(x.n)} ${size(x.bytes)}`).join('; ')}.`;
 const agentText = (v: Holder, k: Keeps) => isWalk(v) ? walkAgentText(v, k, says(v), inIt(v)) : [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} ${k.ended ? 'kept' : 'keeps'} ${size(v.bytes)} at the end of ${k.ended ? 'its process, in' : ''} a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that ${k.n > 1 ? `${k.n} processes keep` : 'the program keeps'}. This is exact, from a heap snapshot.`,
   '', `${v.times > 1 ? `There are ${count(v.times)} such variables, all made at this line. ` : ''}${says(v)} ${goes(v).replace(/:$/, '.')}`, ...v.also.map(a => `- ${a.name} in ${a.file}${a.line ? `:${a.line}` : ''} holds ${size(a.bytes)} of the same data`),
-  inIt(v), ...(v.copies ? [`Copies of the same text take ${size(v.copies)}.`] : []), ...(v.adds.length ? [`Lines that put something in it: ${v.adds.join(', ')}.`] : []), ...seenText(v), `${verdict(k)}.`,
+  inIt(v), ...(v.copies ? [`Copies of the same text take ${size(v.copies)}.`] : []), ...(v.adds.length ? [`Lines that put something in it: ${v.adds.join(', ')}.`] : []), `${verdict(k)}.`,
   '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', 'After the change, record again and compare:', `  node src/cli.ts explain ${data.dir}`].join('\n');
 
 /* ---------- the map ---------- */
@@ -131,7 +130,7 @@ export function VariableInfo(p: { v: Holder }) {
     <Show when={v.copies >= v.bytes * 0.01}><p class="sub">The same text is there more than once. The copies take {size(v.copies)}.</p></Show>
     <Lengths v={v} />
     <Show when={v.alike >= v.bytes * 0.01}><p class="sub"><Tag k="likely" why="Their size and their first 1,024 letters are equal. The snapshot does not show the rest." /> Copies of long texts take {size(v.alike)} more.</p></Show>
-    <Show when={walk} fallback={<SeenAdding v={v} />}><CountedBy v={v} /></Show>
+    <Show when={walk}><CountedBy v={v} /></Show>
     <Show when={v.line} fallback={<p class="sub">{v.file ? 'Its line is not known. The code that ran can differ from the file, or the name is not in it.' : v.name.startsWith('globalThis') ? 'It is on the global object. Its line is not known.' : 'Its file is not known: a tool made this code while the program ran.'}</p>}><Head t="The code" sub={grows.length ? 'where it is made, and where it is filled' : 'where it is made'} /><Lines of={v} around={2} /><For each={grows.slice(0, 3)}>{line => <Lines of={{ file: v.file, line }} around={2} />}</For>
       <Show when={grows.length > 3}><p class="sub">It is also filled at line {grows.slice(3).join(', ')}.</p></Show></Show></>;
 }

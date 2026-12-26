@@ -1,6 +1,5 @@
 /** Which event added the entries of a Python list, dict, set or deque. The recorder reads its length where an event begins and ends and where a thread waits, so this is
  *  a count and not a guess. It is a change of length: an entry that came in the place of another one is not seen. */
-import { hasEvents } from './likely.ts';
 import type { Keeps } from './memory.ts';
 import type { Id, Recording, Variable } from './recording.ts';
 
@@ -46,4 +45,6 @@ export function countedLine(v: { name: string }, c: Counted) {
 }
 
 /** The lines for the terminal, under the variables. */
+/** Whether the question makes sense: a recording of one command has no events to tell apart. */
+export const hasEvents = (rec: Recording) => rec.roots.some(r => r.kind !== 'command');
 export const countedText = (rec: Recording, k: Keeps) => hasEvents(rec) ? k.variables.slice(0, 3).flatMap(v => { const c = counted(rec, v); return c ? [`  ${countedLine(v, c)}`] : []; }) : [];

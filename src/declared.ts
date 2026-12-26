@@ -2,11 +2,10 @@
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import type { View } from './kept.ts';
-import { placesOf } from './places.ts';
-import type { Place } from './recording.ts';
+import { linesOf } from './places.ts';
 import { hostOf } from './sources.ts';
 
-export type Declared = { /** As the file declares it: it can be exported with another name. */ name: string; line: number; adds: number[]; code?: Place[] };
+export type Declared = { /** As the file declares it: it can be exported with another name. */ name: string; line: number; adds: number[] };
 
 /** One file, with what each name in it means. No other file is read. */
 export function names(file: string) {
@@ -76,6 +75,6 @@ export function names(file: string) {
     // The top level of a module is a function that begins at 0.
     const fn = view && ran(view.code) && (functionAt(view) ?? (view.inside && view.line + view.column === 0 ? source : undefined)), s = top ? exported(name) : fn ? (view.inside ? within(fn, name) : around(fn, name, view.hidden)) : undefined, d = s && (s.valueDeclaration ?? s.declarations?.[0]);
     if (!d || d.getSourceFile() !== source) return;
-    const { lines, code } = placesOf({ source, checker, meaning, uses }, s, d); return { name: s.name, line: lineOf(d), adds: lines, code };
+    return { name: s.name, line: lineOf(d), adds: linesOf({ source, checker, meaning, uses }, s) };
   };
 }

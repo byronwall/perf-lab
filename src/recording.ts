@@ -151,7 +151,6 @@ export type Variable = {
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
-  /** Node: those of them that add data each time that they run, and what a CPU sample must show so that one ran. */ code?: Place[];
   /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
   /** Python: which event changed that length. */ counts?: Counts;
 };
@@ -159,17 +158,6 @@ export type Variable = {
 /** How the length of a Python list, dict, set or deque changed. `steps`: an event, and what it added and removed while it was open, in the task or thread in which it
  *  began. In place of an event: -1 other code, -2 more than one thread ran, -3 perfly did not read, to keep its cost low, -4 perfly could not say which code ran. */
 export type Counts = { /** Entries when the count began. */ before: number; steps: [Id, number, number][] };
-
-/** The first and the last. */
-export type Lines = [number, number];
-export type Place = {
-  line: number;
-  /** The function that holds the line. Empty when it has no name. `top`: the top level of the file. */ name: string; top: boolean;
-  /** The lines on which V8 can say that it begins. */ begins: Lines;
-  /** Names of the other functions that begin there, empty for those without one. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
-  /** Only when the function can run without this line: the calls that show that it came to it, which are made nowhere else in the function. */
-  only?: { calls: string[]; /** Lines with no other code of the function. */ lines: Lines };
-};
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
 export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };

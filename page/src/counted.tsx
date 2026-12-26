@@ -1,12 +1,14 @@
 /** Python: which event added the entries of a variable. They are counted, so nothing here is a guess. */
 import { For, Show } from 'solid-js';
 import { data, once } from './data.ts';
-import { any, change, counted, countedLine, countedWords, OTHER, unknown } from '../../src/counted.ts';
-import { hasEvents } from '../../src/likely.ts';
+import { any, change, counted, countedLine, countedWords, hasEvents, OTHER, unknown, type Count } from '../../src/counted.ts';
 import type { Holder } from '../../src/memory.ts';
-import { show } from './likely.tsx';
+import { go } from './state.ts';
+import { hideTip, openRoot } from './ui.tsx';
 import { Tag } from './memory.tsx';
 
+/** Shows the only event of a name, or all of them. */
+const show = ({ name, root }: Count) => { hideTip(); if (data.rec.roots.filter(r => r.name === name).length === 1) openRoot(root); else go({ k: name, m: 'events', s: undefined }); };
 const tells = once(() => hasEvents(data.rec));
 const WHY = 'perfly read the length where an event began and ended, and where a thread waited. An entry counts for an event when it came in while the event was open, in the task or thread in which the event began.';
 
