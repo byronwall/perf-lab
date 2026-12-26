@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { empty, heapsRead, pace } from './run.ts';
+import type { Again } from './recording.ts';
 
 const lsof = (...a: string[]) => { try { return execFileSync('lsof', ['-nP', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return String((e as { stdout?: string }).stdout ?? ''); } };
 const ports = (pid: number) => [...new Set([...lsof('-a', '-p', `${pid}`, '-iTCP', '-sTCP:LISTEN', '-Fn').matchAll(/:(\d+)$/gm)].map(m => +m[1]))];
@@ -24,7 +25,7 @@ async function inspector(at: number[]): Promise<string | undefined> {
   } catch {}
 }
 
-export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; noHeap?: boolean; drive?: string };
+export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; noHeap?: boolean; drive?: string; again?: Again };
 export async function attach(target: string, o: Attach): Promise<void> {
   const pid = find(target), exe = /^n(.*)$/m.exec(lsof('-a', '-p', `${pid}`, '-d', 'txt', '-Fn'))?.[1] ?? '';
   // SIGUSR1 opens the inspector of Node, and ends most other programs.
@@ -54,7 +55,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
     finally { for (const k in env) delete process.env[k]; }
     return process.argv.map(a => a.split('/').at(-1)).join(' ');
   })()`);
-  const done = pace(o.out, { title: o.title ?? command, command: `attached to ${command} (process ${pid})` });
+  const done = pace(o.out, { title: o.title ?? command, command: `attached to ${command} (process ${pid})`, again: o.again });
   const stop = new Promise<void>(ok => process.once('SIGINT', () => ok()));
   try {
     if (o.drive) await Promise.race([stop, gone, new Promise<void>(ok => spawn('/bin/sh', ['-c', o.drive!], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', () => ok()))]);

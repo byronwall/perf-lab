@@ -10,14 +10,14 @@ import { Dot, Head, hideTip, Some, tip } from '../ui.tsx';
 
 const C = () => data.compare!.result;
 /** Loads the page again with the other recording. */
-export const switchTo = (which: 'before' | 'after', open?: string) => { const h = new URLSearchParams(); if (which === 'before') h.set('d', 'before'); if (open) h.set('f', open); location.hash = h.toString(); location.reload(); };
+export const switchTo = (which: 'before' | 'after', open?: string) => { const h = new URLSearchParams(); if (which === 'before') h.set('d', 'before'); if (open) h.set('f', open); if (at('v') === 'off') h.set('v', 'off'); location.hash = h.toString(); location.reload(); };
 export const isBefore = () => new URLSearchParams(location.hash.slice(1)).get('d') === 'before';
 
-/** The chosen row. `c` holds the name of a kind, or `cost ` and the key of a thing that costs time. */
+/** The chosen row. `w` holds the name of a kind, or `cost ` and the key of a thing that costs time. */
 const LOST = 'cost ';
-const chosenLost = () => { const c = at('c'); return c?.startsWith(LOST) ? C().lost.find(x => x.key === c.slice(LOST.length)) : undefined; };
-const chosenKind = () => C().changes.find(x => x.name === at('c')) ?? C().changes[0];
-const pick = (c: string) => go({ c }, 'replace');
+const chosenLost = () => { const c = at('w'); return c?.startsWith(LOST) ? C().lost.find(x => x.key === c.slice(LOST.length)) : undefined; };
+const chosenKind = () => C().changes.find(x => x.name === at('w')) ?? C().changes[0];
+const pick = (w: string) => go({ w }, 'replace');
 /** Down and up go from row to row, and the focus is the selection. */
 const keys = (e: KeyboardEvent) => { const d = e.key === 'ArrowDown' ? 1 : e.key === 'ArrowUp' ? -1 : 0; if (!d) return; const l = [...(e.currentTarget as HTMLElement).querySelectorAll<HTMLElement>('.cmprow')], n = l[l.indexOf(document.activeElement as HTMLElement) + d]; if (n) { e.preventDefault(); n.focus(); } };
 
@@ -39,7 +39,7 @@ export default function Compare() {
         <Plot x={x} s={s()} /><Show when={means()}><Means x={x} top={top} /></Show></button>}</Some>
       <Key />
       <Show when={C().lost.length}><section class="cmplost"><Head t="What costs time" n={C().lost.length} sub={`for each ${noun(1)} of its kind, or for each from outside when kinds share it, before above after`} />
-        <Some of={C().lost} most={10}>{x => { const key = LOST + x.key; return <button class="row cmprow lostrow" classList={{ on: at('c') === key }} aria-pressed={at('c') === key} onClick={() => pick(key)} onFocus={() => pick(key)}><Dot c={x.cause} /><span class="wrap">{x.name}</span><span class="sub num">{x.by}</span>
+        <Some of={C().lost} most={10}>{x => { const key = LOST + x.key; return <button class="row cmprow lostrow" classList={{ on: at('w') === key }} aria-pressed={at('w') === key} onClick={() => pick(key)} onFocus={() => pick(key)}><Dot c={x.cause} /><span class="wrap">{x.name}</span><span class="sub num">{x.by}</span>
           <span class="pairbar"><i style={{ width: `${(x.cost[0] ?? 0) / longest * 100}%`, background: P().busy }} /><i style={{ width: `${(x.cost[1] ?? 0) / longest * 100}%`, background: P().muted }} /></span><span class="num r"><span class="sub">{costOf(x, 0)}</span> → <b>{costOf(x, 1)}</b></span></button>; }}</Some></section></Show>
     </Show></div>;
 }
@@ -74,7 +74,7 @@ function KindInfo(p: { x: Change }) {
 }
 function LostInfo(p: { x: Lost }) {
   const x = p.x, here = isBefore() ? 0 : 1;
-  const open = (i: 0 | 1) => i === here ? go({ v: undefined, f: x.found[i]!.id, s: undefined, r: undefined, c: undefined }) : switchTo(i ? 'after' : 'before', x.found[i]!.id);
+  const open = (i: 0 | 1) => i === here ? go({ v: undefined, f: x.found[i]!.id, s: undefined, r: undefined, w: undefined }) : switchTo(i ? 'after' : 'before', x.found[i]!.id);
   const Found = (q: { i: 0 | 1; t: string }) => <><Head t={q.t} /><Show when={x.found[q.i]} fallback={<p class="sub">No finding is about it. {x.cost[q.i] ? 'It still costs the time above.' : ''}</p>}>{f => <><p class="wrap">{f().title}</p><div class="acts"><button class="btn" onClick={() => open(q.i)}>Open this finding</button></div></>}</Show></>;
   return <><div class="kick">{x.by}</div><h3 class="wrap">{x.name}</h3>
     <dl class="kv2"><dt>For each</dt><dd class="num">{costOf(x, 0)} → {costOf(x, 1)}</dd><dt>Count</dt><dd class="num">{count(x.count[0])} → {count(x.count[1])}</dd></dl>

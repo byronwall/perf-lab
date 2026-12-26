@@ -1,7 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { gunzipSync } from 'node:zlib';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { analyze } from '../src/engine/index.ts';
@@ -10,6 +12,8 @@ import { slow } from '../src/text.ts';
 import { load } from '../src/load.ts';
 import { recorderEnv } from '../src/run.ts';
 import { builder, ms, oracle } from './build.ts';
+import { checkIt } from '../page/src/again.ts';
+import { TEMPLATE } from '../src/page.ts';
 
 type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
 /** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
@@ -106,4 +110,41 @@ test('slow: each function has its own time, and code that ran is not named by th
   const text = slow(analyze(b.done()), 'GET /split');
   assert.match(text, /\+100 ms  timer: loadUser \(app.js:1\) 25 ms, loadCart \(app.js:1\) 25 ms, loadTax \(app.js:1\) 25 ms, loadAds \(app.js:1\) 25 ms\n/);
   assert.match(text, /\+40 ms  own code: render \(app.js:1\) 40 ms\n/);
+});
+
+test('compare: the commands of the text for an agent record the same program again and compare the two', async () => {
+  const home = mkdtempSync(join(tmpdir(), "perfly it's $HOME ")), out = join(home, 'first');
+  const cli = join(import.meta.dirname, '../src/cli.ts'), sh = (line: string) => execFileSync('/bin/sh', ['-c', line.replace('npx perfly', `"${process.execPath}" "${cli}"`)], { encoding: 'utf8', stdio: 'pipe' });
+  try {
+    // `why` writes a page only when the page is built, and CI does not build before the tests.
+    const repo = join(import.meta.dirname, '..');
+    if (!existsSync(TEMPLATE)) execFileSync(process.execPath, [join(repo, 'node_modules/vite/bin/vite.js'), 'build', 'page'], { cwd: repo, stdio: 'pipe' });
+    execFileSync(process.execPath, [cli, 'why', '--out', out, '--title', 'two words', '--', process.execPath, '-e', 'if (process.argv[1] !== "a b; $x") throw 1', 'a b; $x'], { cwd: home, stdio: 'pipe' });
+    const rec = load(out), meta = rec.meta, lines = checkIt(rec, out).filter(l => l.startsWith('  '));
+    assert.equal(lines.length, 2);
+    sh(lines[0].trim());
+    assert.equal(load(`${out}-after`).meta.command, meta.command);
+    assert.match(sh(lines[1].trim()), /two words/);
+
+    // The value of --drive can hold a secret: no file of the recording or its page gets it, and the command does not run without it.
+    const port = await new Promise<number>(ok => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); }); });
+    const server = [process.execPath, '-e', `require('node:http').createServer().listen(${port})`];
+    for (const [i, drive] of [['--drive', 'true MARKER-7f3a'], ['--drive=true MARKER-7f3a']].entries()) {
+      const dir = join(home, `driven${i}`);
+      execFileSync(process.execPath, [cli, 'why', '--out', dir, '--port', `${port}`, ...drive, '--', ...server], { cwd: home, stdio: 'pipe' });
+      const files = readdirSync(dir);
+      assert.ok(files.includes('page.html') && files.includes('run.json'));
+      for (const f of files) {
+        const text = readFileSync(join(dir, f), 'utf8'), packed = [...text.matchAll(/type="text\/plain">([A-Za-z0-9+/=]{200,})</g)].map(m => gunzipSync(Buffer.from(m[1], 'base64')).toString());
+        if (f === 'page.html') assert.equal(packed.length, 1);
+        assert.ok(![text, ...packed].some(t => t.includes('MARKER-7f3a')), f);
+      }
+      const record = checkIt(load(dir), dir).find(l => l.startsWith('  cd '))!;
+      assert.match(record, /--drive "\$\{PUT_THE_DRIVE_COMMAND_HERE:\?\}"/);
+      assert.throws(() => sh(record.trim()), /PUT_THE_DRIVE_COMMAND_HERE/);
+      assert.ok(!existsSync(`${dir}-after`));
+      sh(record.trim().replace('"${PUT_THE_DRIVE_COMMAND_HERE:?}"', 'true'));
+      assert.ok(existsSync(join(`${dir}-after`, 'run.json')));
+    }
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

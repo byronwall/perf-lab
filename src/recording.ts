@@ -30,10 +30,13 @@ export type Recording = {
   kept: Kept[];
 };
 
+export type Again = { cwd: string; args: string[] };
 export type Meta = {
   title: string;
   command: string;
   date: string;
+  /** The arguments of `perfly` that made the recording, without `--out` and `--open`, and the folder it ran in. */
+  again?: Again;
   /** Length of the recording. */
   end: Us;
   machine: string;
