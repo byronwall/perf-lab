@@ -4,7 +4,7 @@ import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
-import { advice, hot, parts, start, type Where } from './hot.ts';
+import { advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
 
@@ -445,7 +445,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
         if (h.recorder && h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? of : 'in that stretch'}. That is not counted as own code.`);
         const narrow = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : '', first = at ?? big[0];
-        f.next = !whole && narrow || (first ? advice(first) : narrow || 'Take a CPU profile of this request. CPU is the path here.');
+        // In Python a thread that waits for work is off the CPU too, so there only the stretch of own code counts.
+        const python = rec.threads[s.thread].runtime === 'python', wait = blocked(g, s.thread, whole && !python ? 0 : a, whole && !python ? rec.meta.end : b);
+        if (wait && wait.us >= 0.05 * top.us) ev(`The thread waited for ${ms(wait.us)} in ${wait.where}. That is in this time, and it is not CPU time.`);
+        f.next = wait && wait.us > (first?.us ?? fn?.us ?? 0) ? `Shorten the wait in ${wait.where}. The thread does no work there for ${ms(wait.us)}.` : !whole && narrow || (first ? advice(first) : narrow || 'Take a CPU profile of this request. CPU is the path here.');
         break;
       }
       case 'serial-awaits': {

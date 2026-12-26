@@ -2,7 +2,7 @@
 // patients/truth.json, and from a second run of a generated world. None come from the engine's own output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, ledger, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
+import { analyze, ledger, blocked, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
@@ -551,6 +551,14 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   assert.deepEqual(h.self.map(x => [x.where, x.us, x.from]), [['scan (p.js:1)', 60, 'parse (p.js:1)'], ['print (a.mjs:1)', 25, 'wrap (a.mjs:1)'], ['parse (p.js:1)', 10, 'wrap (a.mjs:1)']]);
   assert.deepEqual(h.packs.map(x => [x.name, x.us]), [['@x/lib', 70], ['', 25]]);
   assert.equal(h.rows.filter(r => r.depth === 0).reduce((a, r) => a + r.us, 0) + h.gc + h.runtime, h.sampled);
+  assert.deepEqual(blocked(analyze(rec).graph, 0, 0, 550), { where: 'main (a.mjs:1)', us: 350 }); // the wait is from 200 to 900
+});
+
+test('CPU time: in Python a generator expression that spans lines is one row, and two of them are two', () => {
+  const gen = (line: number, def: number) => ({ name: 'run.<locals>.<genexpr>', file: '/app/a.py', line, kind: 'own' as const, def }), f = (name: string, line: number) => ({ name, file: '/app/a.py', line, kind: 'own' as const });
+  const b = builder(); b.rec.threads[0].runtime = 'python'; b.rec.frames.push(f('run', 5), gen(6, 6), gen(8, 6), f('keep', 1), gen(9, 9), f('run', 9)); b.rec.stacks.push([0, 1], [0, 2, 3], [5, 4]);
+  b.rec.samples.push(...[40, 30, 30].map((us, i) => ({ thread: 0, t: 100 * (i + 1), us, stack: i })));
+  assert.deepEqual(analyze(b.rec).hot().rows.map(r => [r.depth, r.where, r.us]), [[0, 'run (a.py:5)', 100], [1, 'run.<locals>.<genexpr> (a.py:6)', 70], [2, 'keep (a.py:1)', 30], [1, 'run.<locals>.<genexpr> (a.py:9)', 30]]);
 });
 
 test('CPU time: work of Node has words, a function with two callers in one chain is one row, and rows never add up to more than their parent', () => {

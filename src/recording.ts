@@ -107,7 +107,7 @@ export type Hold = { resource: Id; /** The root that asked. */ root: Id; request
 export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number>; /** Where the call was made. The recorder for Node has it. */ stack?: Id };
-export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
+export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys'; /** Where the code of a lambda or a generator expression of Python begins. `line` is the one that ran. */ def?: number };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
 /** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */

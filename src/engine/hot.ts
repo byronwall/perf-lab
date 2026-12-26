@@ -42,8 +42,8 @@ export type Where = { threads?: Id[]; t0: Us; t1: Us };
 export function hot(g: Graph, only?: Where): Hot {
   const { rec } = g, first = new Map<string, Id>(), python = rec.threads.map(t => t.runtime === 'python'), isNative = rec.threads.map(t => t.runtime === 'native');
   // One place for a function: Node writes a file as a path, and after an await as an address. Python's samples have the line that ran, so there the line
-  // is no part of the place, but for a function with no name of its own, such as `main.<locals>.<genexpr>`.
-  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${py && !/<\w+>$/.test(f.name) ? '' : `\n${f.line}`}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
+  // is no part of the place, but a function with no name of its own, such as `main.<locals>.<genexpr>`, has the line where it begins.
+  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${!py ? `\n${f.line}` : /<(?!module)\w+>$/.test(f.name) ? `\n${f.def ?? f.line}` : ''}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
   const sys = (i: Id) => rec.frames[i].kind === 'sys', file = (i: Id) => rec.frames[i].file;
   /** The stack as a person reads it. A frame of the runtime between two functions of the program only passes the call on, so it goes. What the runtime does itself stays, and loading a module is one thing. */
   const seen = new Map<string, number[]>();
@@ -110,6 +110,16 @@ export function hot(g: Graph, only?: Where): Hot {
   const recorder = rec.meta.apart && rec.threads.reduce((a, _, i) => !only?.threads || only.threads.includes(i) ? a + recorderIn(rec, i, only?.t0 ?? -Infinity, only?.t1 ?? Infinity) : a, 0);
   const runsOn = !python.includes(true) ? 'Node' : python.every(p => p) ? 'Python' : 'Node or Python';
   return { sampled, gc, runtime, loading, ...(recorder === undefined ? {} : { recorder }), native, runsOn, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
+}
+
+/** Where a thread waited the longest in a call that blocks it, such as a command that the program waits for. The ledger has that time in the program's own code. */
+export function blocked({ rec }: Graph, thread: Id, t0: Us, t1: Us): { where: string; us: Us } | undefined {
+  const sums = new Map<string, Us>(); let most: { where: string; us: Us } | undefined;
+  for (const s of rec.samples) {
+    const us = s.thread === thread && offCpu(rec, s.stack) ? Math.min(s.t, t1) - Math.max(s.t - s.us, t0) : 0, at = us > 0 ? rec.stacks[s.stack].findLast(i => rec.frames[i].kind !== 'sys' && !RECORDER.test(rec.frames[i].file)) : undefined; if (at === undefined) continue;
+    const where = /^\(?anonymous\)?$|^$/.test(rec.frames[at].name) ? fnName(rec, at) : frameText(rec, at), sum = (sums.get(where) ?? 0) + us; sums.set(where, sum); if (!most || sum > most.us) most = { where, us: sum };
+  }
+  return most;
 }
 
 /** Whether there is enough to show: a millisecond of samples, and one row. */

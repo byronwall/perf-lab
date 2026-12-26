@@ -2645,7 +2645,10 @@ def write():
         key = (i, line_at(code, lasti))
         if key not in frame_at:
             frame_at[key] = len(frames)
-            frames.append({'name': code.co_qualname, 'file': code.co_filename, 'line': key[1], 'kind': frame_kind(code.co_filename)})
+            f = {'name': code.co_qualname, 'file': code.co_filename, 'line': key[1], 'kind': frame_kind(code.co_filename)}
+            if code.co_name.startswith('<') and code.co_name != '<module>':
+                f['def'] = code.co_firstlineno
+            frames.append(f)
         return frame_at[key]
 
     def stack_of(s, off=0):

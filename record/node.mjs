@@ -205,7 +205,7 @@ let sent = {}, statements = 0;
 const sqlOf = q => { const t = typeof q === 'string' ? q : field(q, 'text'); return typeof t === 'string' && t.trim() ? t : 'a statement'; };
 function query(owner, method, of) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
-  const w = { perflyCall(...a) {
+  const w = { perflyQuery(...a) {
     if (writing) return f.apply(this, a);
     const [text, db] = of(this, a), more = sent.mark === count && sent.text === text && sent.db === db, t = now();
     if (!more) sent = { text, db, mark: -1, s: openSpan(text, { io: 'db', db: idOf(db), times: 0, us: 0 }, ++statements <= MOST_STATEMENTS) };
@@ -213,7 +213,7 @@ function query(owner, method, of) {
     try { return f.apply(this, a); } finally {
       if (x.s >= 0 && !writing) { const e = now(), k = spans[x.s].attrs; k.times++; k.us += (e - t) * 1000; if (more && x.mark === count) cur[at - 1] = e; else put(SPANEND, x.s, 0, 0, e); x.mark = count; }
     }
-  } }.perflyCall;
+  } }.perflyQuery;
   like(w, f); w.__perf = true; owner[method] = w;
 }
 
@@ -287,11 +287,11 @@ function hooks() {
     let q; process.emitWarning = (...a) => { held.push(a); }; try { q = get('node:sqlite'); } finally { process.emitWarning = warn; }
     if (!q) return;
     const sql = new WeakMap(), D = q.DatabaseSync.prototype, prep = D.prepare, store = D.createTagStore; let tags = false;
-    D.prepare = like({ perflyCall(t, ...a) { late(); const s = prep.call(this, t, ...a); sql.set(s, [t, this]); return s; } }.perflyCall, prep);
+    D.prepare = like({ perflyQuery(t, ...a) { late(); const s = prep.call(this, t, ...a); sql.set(s, [t, this]); return s; } }.perflyQuery, prep);
     query(D, 'exec', (d, a) => { late(); return [sqlOf(a[0]), d]; });
     for (const m of ['applyChangeset', 'deserialize']) query(D, m, d => [m, d]);
     for (const m of ['all', 'get', 'run', 'iterate']) query(q.StatementSync.prototype, m, s => sql.get(s) ?? ['statement', q]);
-    if (store) D.createTagStore = like({ perflyCall(...a) { const s = store.apply(this, a); if (!tags) { tags = true; for (const m of ['all', 'get', 'run', 'iterate']) query(Object.getPrototypeOf(s), m, (x, a) => [a[0]?.join?.('?') ?? 'statement', x]); } return s; } }.perflyCall, store);
+    if (store) D.createTagStore = like({ perflyQuery(...a) { const s = store.apply(this, a); if (!tags) { tags = true; for (const m of ['all', 'get', 'run', 'iterate']) query(Object.getPrototypeOf(s), m, (x, a) => [a[0]?.join?.('?') ?? 'statement', x]); } return s; } }.perflyQuery, store);
   });
   syncBuiltinESMExports();
 
@@ -521,10 +521,9 @@ function build(end, last) {
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
     // A sample is the recorder's own work when its innermost frame of the recorder is no wrapper and no code of the program is above it. All other samples
-    // stay, without the recorder's frames. The profiler has no frame for some calls of Node, such as a statement of SQLite: their time is in the wrapper
-    // itself. A wrapper alone takes under 3% of the recorder's time, also in a program with 4,000 file reads.
+    // stay, without the recorder's frames. The profiler has no frame for a statement of SQLite: its time is in `perflyQuery` itself.
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); }
-      const i = l.findLastIndex(f => mine(f) || frames[f].file === 'node:internal/async_hooks'), above = l.slice(i + 1), passes = above.some(f => frames[f].kind !== 'sys') || i >= 0 && mine(l[i]) && frames[l[i]].name === 'perflyCall', waits = i >= 0 && mine(l[i]) && frames[l[i]].name === 'perflyWait';
+      const i = l.findLastIndex(f => mine(f) || frames[f].file === 'node:internal/async_hooks'), above = l.slice(i + 1), at = i >= 0 && mine(l[i]) ? frames[l[i]].name : '', passes = above.some(f => frames[f].kind !== 'sys') || at === 'perflyQuery' || at === 'perflyCall' && above.length > 0, waits = at === 'perflyWait';
       const s = i < 0 ? stackOf(l) : passes ? stackOf(l.filter(f => !mine(f))) : waits ? stackOf([...l.filter(f => !mine(f)), frame('(off CPU)', '', 0)]) : -1; memo.set(id, s); return s; };
     const last = us(end); // the profiler goes on while the recording is made, and that is no time of the program
     t = p.startTime; p.samples.forEach((id, i) => {
@@ -539,7 +538,7 @@ function build(end, last) {
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that a wrapper passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || frames[l[k]].name === 'perflyCall' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
