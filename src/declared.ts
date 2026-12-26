@@ -31,11 +31,12 @@ export function names(file: string) {
   };
   /** Whether the file is the code that ran. tsx and other tools change it on the way, and a file can be edited. Node puts blanks in the place of types, and
    *  the address of the file at the end.
-   *  The snapshot has only the first letters of the code, and its size: one or two bytes for each letter, after 16 bytes, in steps of 8. */
+   *  The snapshot has only the first letters of the code, and its size: one or two bytes for each letter, after 16 bytes, in steps of 8.
+   *  A very large text is outside of the heap: exactly 32 bytes more than its letters. */
   const ran = ({ start, bytes }: View['code']) => {
     const { length } = source.text, n = Math.min(start.length, 1000, length), address = `\n\n//# sourceURL=${pathToFileURL(file)}`.length;
     for (let i = 0; i < n; i++) if (start[i] !== source.text[i] && start[i] !== ' ' && start[i] !== ';') return false;
-    return n > 0 && (bytes < 1000 || [length, length * 2, length + address, (length + address) * 2].some(b => bytes - 16 >= b && bytes - 16 < b + 8));
+    return n > 0 && (bytes < 1000 || [length, length * 2, length + address, (length + address) * 2].some(b => bytes - 16 >= b && bytes - 16 < b + 8 || bytes - 32 === b));
   };
   /** The function that begins at a place and has this name. */
   const functionAt = ({ name, line, column }: View) => {
