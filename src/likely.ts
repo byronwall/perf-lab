@@ -85,7 +85,7 @@ export function restsOn(f: Filled, v: Pick<Variable, 'line' | 'code'>): string {
   const code = 'the code that adds to it', seen = f.how === 'began' ? 'was seen to begin async work' : 'was seen running', other = 'Code in other files can add to it too';
   if (f.of.length) return f.of[0].share !== undefined ? `Share of the ${f.hits.toLocaleString('en')} times that ${code} ${seen}.`
     : `${upper(code)} ${f.how === 'few' ? `was seen only ${times(f.hits)}. That is too few for a share.${f.outside ? ` ${other}.` : ''}` : `${seen} ${times(f.hits)}. ${f.outside ? `${other}, so there is no share.` : `There is no share, because ${those(f.also)} ran the same function, and nothing shows if that added.`}`}`;
-  if (f.how === 'maybe') return `Not known. ${upper(those(f.also))} ran a function that can add to it. Nothing shows that it did.`;
+  if (f.how === 'maybe') return `Not known. ${upper(those(f.also))} ran a function that can add to it. Nothing shows that ${f.also.length > 1 ? 'they' : 'it'} did.`;
   if (f.how === 'around') return `Not known. Only the function around it was seen running, in ${those(f.also)}.`;
   return v.line && !v.code ? 'Not known. For Python, nothing here says which event ran the code that adds to it.' : !v.code ? 'Not known, because its line is not known.' : v.code.places.length ? `Not known. ${upper(code)} was never seen running.${f.outside ? ` ${other}.` : ''}` : `Not known. No line in its file was found that adds to it.${f.outside ? ` ${other}.` : ''}`;
 }

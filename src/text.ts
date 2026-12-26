@@ -1,5 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict, type Keeps } from './memory.ts';
+import { filledBy, fillers, hasEvents, leftBehind } from './likely.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
@@ -22,6 +23,11 @@ export function overview(a: Analysis, most = 8): string {
   const walked = (k: Keeps) => k.pids.every(pid => rec.kept.find(x => x.pid === pid)?.walk);
   const words = (k: Keeps) => walked(k) ? `Module variables ${k.ended ? 'held' : 'hold'} ${rec.kept.some(x => x.walk?.cut) ? 'at least ' : ''}${size(k.total)}` : verdict(k);
   const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''));
+  if (kept?.variables.some(v => v.code) && hasEvents(rec)) {
+    const of = kept.variables.map(v => filledBy(rec, v.pid, v)), l = leftBehind(kept, of);
+    for (const [i, v] of kept.variables.slice(0, 3).entries()) if (of[i].of.length) out.push(`  ${v.name} is likely filled by ${fillers(of[i])}${of[i].of[0].share === undefined ? ' (too little is known for a share)' : `, of ${of[i].hits} times that its code was seen`}`);
+    out.push(`  Left behind, likely: ${[...l.rows.slice(0, 3).map(r => `${r.name || 'code outside any event'} about ${size(r.bytes)}`), ...(l.rows.length > 3 ? [`others about ${size(l.rows.slice(3).reduce((s, r) => s + r.bytes, 0))}`] : []), `not known ${size(l.unknown)}`].join(', ')}, of ${size(l.total)} in variables`);
+  }
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);

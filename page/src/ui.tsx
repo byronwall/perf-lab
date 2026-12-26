@@ -13,6 +13,8 @@ type Float = { x: number; y: number; /** A card can be entered. */ card?: DOMRec
 const [float, setFloat] = createSignal<Float>();
 let timer = 0;
 export const hideTip = () => { clearTimeout(timer); setFloat(undefined); };
+// Back and forward change the page under the pointer, and what a card belongs to can be gone.
+addEventListener('popstate', hideTip);
 export const tip = (e: { clientX: number; clientY: number }, body: () => JSX.Element, w = 260) => { clearTimeout(timer); setFloat({ x: e.clientX, y: e.clientY, w, body }); };
 const later = (f: () => void, wait: number) => { clearTimeout(timer); timer = window.setTimeout(f, wait); };
 /** Props for an element with a card. It opens after the pointer rests, and at once when another card is open. */

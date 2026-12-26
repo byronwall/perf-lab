@@ -9,6 +9,7 @@ import { evs, stepMode, type Ev } from './evs.ts';
 import { at, go, range } from './state.ts';
 import { card, Code, Head, hideTip, Place, RootCard, Seg, Some, threadOf, tip } from './ui.tsx';
 import { holder, KeptList, showKept, snapshot, VariableInfo } from './kept.tsx';
+import { LeftBehind } from './likely.tsx';
 import { onlyWalk, why as walkWhy } from './walk.tsx';
 import { place, short } from './lane.ts';
 import type { Id } from '../../src/recording.ts';
@@ -74,14 +75,15 @@ export function MemoryFacts(p: { i: Id }) {
 const makers = once(() => allocators(data.rec));
 export const seesAllocs = () => makers().sum > 0;
 export const allocator = (f: Id) => { const k = fnKey(f), bytes = makers().list.reduce((s, x) => s + (fnKey(x.f) === k ? x.bytes : 0), 0); return bytes ? { bytes, share: bytes / makers().sum } : undefined; };
-export function WhatAllocates(p: { most: number }) {
-  const { list, rest, sum } = makers();
-  return <Show when={sum > 0}><Head t="What allocates" sub="whole recording"><Tag k="sampled" /></Head><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
+/** With a range, each slice of the sampler that has a part in it counts whole. */
+export function WhatAllocates(p: { most: number; t?: string; range?: [number, number] }) {
+  const { list, rest, sum, from, to } = p.range ? allocators(data.rec, undefined, p.range) : makers(), more = p.range && sum > 0 && (from < p.range[0] || to > p.range[1]) ? [Math.min(from, p.range[0]), Math.max(to, p.range[1])] : undefined;
+  return <Show when={sum > 0} fallback={p.range && <p class="sub">No sample shows which function made objects in this time.</p>}><Head t={p.t ?? 'What allocates'} sub={p.range ? undefined : 'whole recording'}><Tag k="sampled" /></Head><Show when={more}>{m => <p class="sub">From {ms(m()[0])} to {ms(m()[1])}, more than is selected: the samples are kept in slices of time.</p>}</Show><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
     <Show when={rest > sum * 0.01}><div class="line sub"><span class="cut">Libraries and the runtime</span><span class="grow" /><span class="num share">{pct(rest / sum)}</span><span class="num bytes">{size(rest)}</span></div></Show></Show>;
 }
 
 /* ---------- the list "Memory" ---------- */
-export const Title = (p: { t: string; tag: keyof typeof KNOWN; why?: string; sub?: string }) => <div class="head"><h2>{p.t}</h2><Tag k={p.tag} why={p.why} /><Show when={p.sub}><span class="sub cut">{p.sub}</span></Show></div>;
+export const Title = (p: { t: string; tag?: keyof typeof KNOWN; why?: string; sub?: string }) => <div class="head"><h2>{p.t}</h2><Show when={p.tag}>{k => <Tag k={k()} why={p.why} />}</Show><Show when={p.sub}><span class="sub cut">{p.sub}</span></Show></div>;
 export const Bar = (p: { name: string; /** The name is one of the code. */ mono?: boolean; note?: string; bytes: number; top: number; plus?: boolean; pick: () => void; why?: string; card?: () => JSX.Element }) => <button class="row mrow" title={p.why} {...p.card ? card(p.card) : {}} onClick={() => p.pick()}>
   <span class="cut"><span class={p.mono ? 'mono' : 'strong'}>{p.name}</span> <span class="sub num">{p.note}</span></span><span class="num r">{p.plus ? '+' : ''}{size(p.bytes)}</span><i class="meterbar"><i style={{ width: `${p.bytes / p.top * 100}%` }} /></i></button>;
 /** Large allocations of one function in the events of one name, as one line. The largest stands for them. */
@@ -102,11 +104,12 @@ function Made(p: ListOf) {
   return <div class="memlist">
     <Show when={m.hasHeap} fallback={<div class="verdict"><h1>{m.hasRam ? `Up to ${size(ram.v)} of RAM` : 'No memory was read'}</h1><p class="sub">This program tells its RAM, not its heap. {gc.n ? `${many(gc.n, 'collection')} took ${ms(gc.us)}.` : ''}</p></div>}>
       <div class="verdict"><h1>It made {size(made)}</h1><p class="sub">Collections freed {size(m.freed(t0, t1))}{gc.n ? ` and stopped it for ${ms(gc.us)}, ${pct(gc.us / (t1 - t0 || 1))} of the time` : ''}.{m.freedByUs(t0, t1) >= 1e5 ? ` The collections that perfly ran freed ${size(m.freedByUs(t0, t1))} more.` : ''}</p></div></Show>
+    <Show when={!S.scope().range}><LeftBehind keep={p.keep} /></Show>
     <Show when={big.length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="function is likely" />
       <Some of={big} most={4} keep={`${p.keep}|big`}>{g => <Bar name={bigName(g.b)} note={`${g.n > 1 ? `×${g.n} ` : ''}${g.b.root >= 0 ? data.rec.roots[g.b.root].name : `no ${noun(1)}`}`} why={g.n > 1 ? `${g.n} times. The largest is ${size(g.b.bytes)}, and a click shows it.` : undefined} bytes={g.bytes} top={big[0].bytes} pick={() => go({ s: `g:${g.b.i}` })} />}</Some></Show>
     <Show when={most().length}><Title t={m.hasHeap ? 'Made most' : 'Raised RAM most'} tag="measured" why={m.hasHeap ? 'The heap is read between the steps of the program. What it grew by counts for the event that ran.' : 'How far RAM rose above where it stood when the event began. Events that ran together share a rise.'} />
       <Some of={most()} most={5} keep={`${p.keep}|m`}>{e => <Bar name={e.name} note={`#${e.root}`} bytes={of(e)} top={top()} card={() => <RootCard i={e.root} />} pick={() => p.open(e)} />}</Some></Show>
-    <Show when={seesAllocs()} fallback={<p class="sub">This recorder does not see which function makes objects.</p>}><div class="pad0"><WhatAllocates most={8} /></div></Show>
+    <Show when={seesAllocs()} fallback={<p class="sub">This recorder does not see which function makes objects.</p>}><div class="pad0"><WhatAllocates most={8} t="Functions that made it" range={S.scope().range ?? undefined} /></div></Show>
     <Show when={m.hasHeap && (m.hasRam || out >= 5e6)}><Head t="Outside the heap" /><dl class="kv2 wide">
       <Show when={out >= 5e6}><dt>Buffers</dt><dd class="num">{size(out)} <span class="sub">at most</span></dd></Show>
       <Show when={m.hasRam}><dt>Most RAM</dt><dd class="num">{size(ram.v)} <span class="sub">at {ms(ram.t)}, with the recorder{m.rams.size > 1 ? `, ${m.rams.size} processes` : ''}</span></dd></Show></dl></Show></div>;

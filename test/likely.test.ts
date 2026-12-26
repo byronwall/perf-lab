@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { filledBy, leftBehind, rises, type Filled } from '../src/likely.ts';
+import { filledBy, leftBehind, restsOn, rises, type Filled } from '../src/likely.ts';
 import { load } from '../src/load.ts';
 import { allocators, keeps, memory } from '../src/memory.ts';
 import { names } from '../src/declared.ts';
@@ -45,6 +45,7 @@ async function run(text: string) {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-likely-')), file = join(dir, 'program.mjs'), out = join(dir, 'out'); writeFileSync(file, text);
   try {
     assert.equal(await record([process.execPath, file], { out }), 0); const rec = load(out), k = rec.kept[0];
+    for (const v of k.variables) assert.deepEqual(v.adds, [...new Set(v.code!.places.map(p => p.line))], 'the lines on the page are the lines behind the event');
     const of = k.variables.map(v => filledBy(rec, k.pid, v));
     return { rec, k, of, by: (name: string): Filled => of[k.variables.findIndex(v => v.name === name)] };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -70,9 +71,11 @@ test('likely: two events that always run together, and one that adds', async () 
 });
 
 test('likely: an event that only reads is not named', async () => {
-  const { by } = await run(READS), pages = by('pages'), notes = by('notes'), open = by('open');
+  const { k, of, by } = await run(READS), pages = by('pages'), notes = by('notes'), open = by('open');
   // `draw` is called only on the way to the line that adds, so it shows who added. `read` was in the same function for longer.
   assert.deepEqual(pages.of.map(x => x.name), ['warm']); assert.deepEqual(pages.also.map(x => x.name), ['read']); assert.equal(pages.of[0].share, undefined);
+  // It says what it rests on, and does not count `read` for what stays.
+  assert.deepEqual(leftBehind(k, of).rows, []); assert.match(restsOn(pages, k.variables.find(v => v.name === 'pages')!), /^The code that adds to it was seen .* no share|too few for a share/);
   // Nothing in `notes` shows that a call added, unless a sample hit `row` under it. Then it was `warm`.
   assert.ok(notes.of.every(x => x.name === 'warm' && x.share === undefined)); assert.ok(notes.also.some(x => x.name === 'read'));
   // Other files can add to what is exported, so there is a name and no share.
