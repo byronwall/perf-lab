@@ -19,7 +19,8 @@ const HELP = `perf-lab: says what every request, click or command waited for, an
       --seconds N                         Stops it after N seconds.
       --url URL [--click CSS]... [--show] Records a page in Chrome, with or without a server command. Each click becomes a request
                                           of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
-      --light                             Costs less: no source line for each await.
+      --light                             Costs less: no source line for each await, and no list of what is on the heap.
+      --no-heap                           Does not look at what is on the heap of a Node program when it ends.
   perf-lab attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perf-lab explain DIR [--all] [--json]   Prints the findings of a recording again.
@@ -31,7 +32,7 @@ const HELP = `perf-lab: says what every request, click or command waited for, an
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
@@ -66,14 +67,14 @@ try {
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
     if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
     try { report(out); } catch (e) { console.error(`perf-lab: ${(e as Error).message}`); }
     endAs(code);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
-    await attach(pos[0], { out, title: o.title, light: o.light, drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
+    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
     report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }

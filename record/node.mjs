@@ -4,13 +4,14 @@
    (src/recording.ts). Nothing is printed. A hook that fails turns itself off and leaves a line in `gaps`. */
 import { AsyncLocalStorage, createHook, executionAsyncId } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
+import { spawn } from 'node:child_process';
 import { errorMonitor } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
-import { GCProfiler, setFlagsFromString } from 'node:v8';
+import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
 
@@ -185,10 +186,11 @@ function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) p
  *  it was, so that it can be taken off. */
 let heldSpans = 0, heldStacks = 0, gcStats = [];
 const pack = x => Buffer.from(JSON.stringify(x)); // a function of its own: here the text would stay alive during the next collection
+/** What is on the heap after a full collection. The inspector's own command collects later, not now. */
+function used() { setFlagsFromString('--expose-gc'); try { runInNewContext('gc')(); } finally { setFlagsFromString('--no-expose-gc'); } return process.memoryUsage().heapUsed; }
 function measure() {
   gcStats = collector.stop().statistics; const n = errors.length, lists = [spans, roots, holds]; if (!n) return;
   if (process.memoryUsage().heapUsed > 1e9) throw new Error('the heap is over 1 GB. Its numbers include the recorder');
-  setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc'), used = () => { gc(); return process.memoryUsage().heapUsed; }; // the inspector's own command collects later, not now
   const h0 = used(), saved = lists.map(pack);
   for (const l of lists) l.length = 0; ends.clear();
   try {
@@ -197,7 +199,7 @@ function measure() {
     const texts = pack([...ids.keys()]); ids.clear(); errors.length = 0;
     heldSpans = Math.max(0, h0 - h1); heldStacks = Math.max(0, h1 - used());
     const made = JSON.parse(texts).map(stack => ({ stack })); for (const k of which) errors.push(made[k]);
-  } finally { setFlagsFromString('--no-expose-gc'); lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); }
+  } finally { lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); }
 }
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
@@ -213,8 +215,26 @@ function finish(signal) {
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
-  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; // an attached program goes on
-  if (gaps.some(g => g.startsWith('The recording'))) try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {}
+  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
+  if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
+  if (READER && isMainThread && !(process.env.PERF_LAB_ROOT && end < SHORT)) snapshot();
+}
+
+/** What is on the heap, after the recording is safe in its file, so that neither its time nor its memory is in it. A snapshot holds the text of
+ *  the program. So its file has no name while it is written: it is gone when the last process that has it open ends, also when that is
+ *  killed. Another process turns it into sums, so the program waits only until it is written. `busy-*` tells perf-lab whom to wait for. */
+const READER = process.env.PERF_LAB_HEAP, SHORT = 1000; // the Node that runs perf-lab. A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
+function snapshot() {
+  const busy = join(OUT, `busy-${ME}`), file = join(OUT, `heap-${ME}`); let fd;
+  const failed = why => writeFileSync(`${file}.json`, JSON.stringify({ failed: why }));
+  try {
+    writeFileSync(busy, `${process.pid}`);
+    if (used() > 1e9) return failed('it is over 1 GB'); // without what making the recording left behind
+    fd = openSync(file, 'wx+', 0o600); unlinkSync(file); writeHeapSnapshot(`/dev/fd/${fd}`);
+    const reader = spawn(READER, [join(import.meta.dirname, '../src/read-heap.ts'), OUT, ME, `${process.pid}`], { detached: true, stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+    reader.on('error', () => {}); reader.unref(); if (!reader.pid) return failed('its reader did not start');
+    writeFileSync(busy, `${reader.pid}`);
+  } catch (e) { try { failed(`it was not written (${e.code ?? e.name})`); } catch {} } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 // ---- at exit: the log becomes nodes and runs ----

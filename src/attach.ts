@@ -1,8 +1,8 @@
 /** Records a Node program that already runs, through its inspector. The program does not restart and goes on afterwards. */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
-import { pace } from './run.ts';
+import { empty, heapsRead, pace } from './run.ts';
 
 const lsof = (...a: string[]) => { try { return execFileSync('lsof', ['-nP', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (e) { return String((e as { stdout?: string }).stdout ?? ''); } };
 const ports = (pid: number) => [...new Set([...lsof('-a', '-p', `${pid}`, '-iTCP', '-sTCP:LISTEN', '-Fn').matchAll(/:(\d+)$/gm)].map(m => +m[1]))];
@@ -24,7 +24,7 @@ async function inspector(at: number[]): Promise<string | undefined> {
   } catch {}
 }
 
-export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; drive?: string };
+export type Attach = { out: string; title?: string; seconds?: number; light?: boolean; noHeap?: boolean; drive?: string };
 export async function attach(target: string, o: Attach): Promise<void> {
   const pid = find(target), exe = /^n(.*)$/m.exec(lsof('-a', '-p', `${pid}`, '-d', 'txt', '-Fn'))?.[1] ?? '';
   // SIGUSR1 opens the inspector of Node, and ends most other programs.
@@ -35,8 +35,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
     for (let i = 0; i < 40 && !url; i++) { await sleep(50); url = await inspector(ports(pid).filter(p => !old.includes(p))); }
     if (!url) throw new Error(`process ${pid} did not open its inspector. Another program may have port 9229.`);
   }
-  mkdirSync(o.out, { recursive: true });
-  for (const f of readdirSync(o.out)) if (/^proc-.*\.json$/.test(f)) rmSync(join(o.out, f));
+  empty(o.out);
   const ws = new WebSocket(url); let n = 0; const waits = new Map<number, (m: any) => void>();
   await new Promise((ok, no) => { ws.onopen = ok; ws.onerror = () => no(new Error('the inspector refused the connection')); });
   ws.onmessage = e => { const m = JSON.parse(String(e.data)); waits.get(m.id)?.(m); waits.delete(m.id); };
@@ -46,7 +45,7 @@ export async function attach(target: string, o: Attach): Promise<void> {
     if (r.error || r.result.exceptionDetails) throw new Error(`the recorder did not start: ${r.error?.message ?? r.result.exceptionDetails.exception?.description ?? r.result.exceptionDetails.text}`);
     return r.result.result.value;
   };
-  const env = { PERF_LAB_OUT: resolve(o.out), PERF_LAB_ATTACH: '1', ...(o.light ? { PERF_LAB_MODE: 'light' } : {}) };
+  const env = { PERF_LAB_OUT: resolve(o.out), PERF_LAB_ATTACH: '1', ...(o.light ? { PERF_LAB_MODE: 'light' } : o.noHeap ? {} : { PERF_LAB_HEAP: process.execPath }) };
   const file = `file://${encodeURI(resolve(import.meta.dirname, '../record/node.mjs'))}?${Date.now()}`; // a new copy each time
   const command = await run(`(async () => {
     const vm = process.getBuiltinModule('vm'), env = ${JSON.stringify(env)};
@@ -64,4 +63,5 @@ export async function attach(target: string, o: Attach): Promise<void> {
     if (opened) await run(`setTimeout(() => process.getBuiltinModule('inspector').close(), 100).unref(), 1`);
   } finally { done(); ws.close(); }
   if (!existsSync(join(o.out, `proc-${pid}.json`))) throw new Error(`the recorder wrote no file. Look for failed-${pid}.txt in ${o.out}`);
+  await heapsRead(o.out);
 }
