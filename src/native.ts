@@ -10,7 +10,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
+import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { Frame, Id, IoKind, Node, ProcessFile, Run, Sample } from './recording.ts';
 
@@ -19,7 +19,7 @@ const SOURCE = resolve(import.meta.dirname, '../record/native/sampler.c');
 const SAMPLER = /\/native-sampler-\w+\.dylib$/, FILE = /^(\d+)(?:-(\d+))?\.txt$/;
 
 /** The environment that loads the sampler and the folder for its files, or why it cannot. The library is built once, with the compiler of the Mac.
- *  The folder is new and only ours, so that the caller can remove it whole. */
+ *  The folder is new and only ours, so that the caller can remove it whole. It is not in the temporary folder, which the program can list or empty. */
 export function nativeEnv(): { env: NodeJS.ProcessEnv; dir: string } | { failed: string } {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { failed: 'the native recorder needs macOS on Apple silicon' };
   // Two versions of perfly can share one Mac, so the name says which source it is. A rename puts it there whole.
@@ -31,7 +31,7 @@ export function nativeEnv(): { env: NodeJS.ProcessEnv; dir: string } | { failed:
       renameSync(`${lib}.${process.pid}`, lib);
     }
   } catch (e) { return { failed: `the sampler did not build (${String((e as Error).message).split('\n')[0]}). It needs the command line tools: xcode-select --install` }; }
-  let dir; try { dir = mkdtempSync(join(resolve(tmpdir()), 'perfly-sampler-')); } catch (e) { return { failed: `there is no folder for the sampler (${(e as Error).message})` }; }
+  let dir; try { dir = mkdtempSync(join(resolve(lib, '..'), 'samples-')); } catch (e) { return { failed: `there is no folder for the sampler (${(e as Error).message})` }; }
   return { dir, env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), STACKS_OUT: dir } };
 }
 

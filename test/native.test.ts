@@ -10,7 +10,7 @@ import { root } from '../src/text.ts';
 
 const mac = process.platform === 'darwin' && process.arch === 'arm64', cli = join(import.meta.dirname, '../src/cli.ts'), dir = mkdtempSync(join(tmpdir(), 'perfly-native-'));
 const build = (name: string) => { const out = join(dir, name); execFileSync('cc', ['-g', '-O1', '-fno-omit-frame-pointer', '-o', out, join(import.meta.dirname, `native/${name}.c`)]); return out; };
-const why = (name: string, cmd: string[]) => { const out = join(dir, `rec-${name}`), p = spawnSync(process.execPath, [cli, 'why', '--native', '--out', out, '--', ...cmd], { encoding: 'utf8' }); return { out, p, text: () => root(analyze(load(out)), 0) }; };
+const why = (name: string, cmd: string[], env = {}) => { const out = join(dir, `rec-${name}`), p = spawnSync(process.execPath, [cli, 'why', '--native', '--out', out, '--', ...cmd], { encoding: 'utf8', env: { ...process.env, ...env } }); return { out, p, text: () => root(analyze(load(out)), 0) }; };
 
 test('a native program: the lock that a thread holds in a sleep is on the path, with its line', { skip: !mac }, () => {
   const r = why('faulty', [build('faulty'), dir]), text = r.text();
@@ -47,4 +47,9 @@ test('a wait for a thread goes on through the thread that ended, not through an 
   const path = why('idle', [build('idle')]).text().split('Not on the path')[0];
   assert.match(path, /\d{3} ms  file system +read of a file, a pipe or a socket \[inferred\]/);
   assert.doesNotMatch(path, /timer|network/);
+});
+
+test('the samples are not in the temporary folder of the program', { skip: !mac }, () => {
+  const tmp = join(dir, 'tmp'); mkdirSync(tmp);
+  assert.doesNotMatch(why('tmp', ['/bin/ls', '-A', tmp], { TMPDIR: tmp }).p.stdout, /^(perfly-sampler|samples)-/m);
 });
