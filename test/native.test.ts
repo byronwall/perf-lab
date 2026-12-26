@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
@@ -27,10 +27,12 @@ test('a native program with no fault: no lock and no unknown time, and the exit 
   assert.doesNotMatch(text, /unknown [1-9]\d%/);
 });
 
-test('a program that refuses the recorder runs as normal, and the recording says why', { skip: !mac }, () => {
+test('a program that refuses the recorder runs as normal, the recording says why, and the files of others in the folder stay', { skip: !mac }, () => {
+  const theirs = ['native/1.txt', 'proc-notes.json'].map(f => join(dir, 'rec-ls', f)); mkdirSync(join(dir, 'rec-ls/native'), { recursive: true }); for (const f of theirs) writeFileSync(f, 'mine');
   const r = why('ls', ['/bin/ls', '/nonexistent-perfly']);
   assert.equal(r.p.status, 1);
   const rec = load(r.out); assert.match(rec.meta.gaps.join('\n'), /Native detail is missing/); assert.equal(rec.roots[0].failed, true);
+  assert.deepEqual(theirs.filter(f => !existsSync(f)), []);
 });
 
 test('the recorder changes nothing in a program that closes every descriptor and takes SIGTERM with sigwait', { skip: !mac }, () => {
