@@ -27,7 +27,7 @@ export function load(folder: string): Recording {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
-  const out: Recording = { meta: { ...info, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
+  const out: Recording = { meta: { ...info, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];

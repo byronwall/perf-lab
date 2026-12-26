@@ -14,7 +14,7 @@ export type HotSelf = { where: string; frame: Id; file: string; line: number; pa
 export type Hot = {
   /** The CPU time in the samples. `gc` and `runtime` are parts of it with no function. */ sampled: Us; gc: Us; runtime: Us;
   /** The part in which Node found, read, compiled or changed the code of a module. */ loading: Us;
-  /** The recorder's own work. It is in no other number here. */ recorder: Us;
+  /** The recorder's own work. It is in no other number here. Absent when the recording does not tell it. */ recorder?: Us;
   /** Samples of native threads, which are in no other number here: in a call that waits they are not CPU time, and nothing here tells them apart yet. */ native: Us;
   /** The least part of `sampled` that a row has. */ floor: number;
   rows: HotRow[]; self: HotSelf[];
@@ -35,11 +35,14 @@ export const packOf = (f: Frame): string => f.kind === 'own' ? '' : f.kind === '
 type Tree = { at: number; us: Us; self: Us; kids: Map<number, Tree> };
 const word = (w: string) => -1 - WORDS.indexOf(w);
 
-/** `only`: one stretch of time, such as the code of one request, and one thread or all. A sample counts when it ends in the stretch. */
-export function hot(g: Graph, only?: { thread?: Id; t0: Us; t1: Us }): Hot {
+/** A stretch of time, such as the code of one request, and the threads in which to look. No threads: all. */
+export type Where = { threads?: Id[]; t0: Us; t1: Us };
+/** `only`: the part of each sample that lies there. */
+export function hot(g: Graph, only?: Where): Hot {
   const { rec } = g, first = new Map<string, Id>(), python = rec.threads.map(t => t.runtime === 'python'), isNative = rec.threads.map(t => t.runtime === 'native');
-  // One place for a function: Node writes a file as a path, and after an await as an address. Python's samples have the line that ran.
-  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${py ? '' : `\n${f.line}`}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
+  // One place for a function: Node writes a file as a path, and after an await as an address. Python's samples have the line that ran, so there the line
+  // is no part of the place, but for a function with no name of its own, such as `main.<locals>.<genexpr>`.
+  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${py && !/<\w+>$/.test(f.name) ? '' : `\n${f.line}`}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
   const sys = (i: Id) => rec.frames[i].kind === 'sys', file = (i: Id) => rec.frames[i].file;
   /** The stack as a person reads it. A frame of the runtime between two functions of the program only passes the call on, so it goes. What the runtime does itself stays, and loading a module is one thing. */
   const seen = new Map<string, number[]>();
@@ -57,23 +60,23 @@ export function hot(g: Graph, only?: { thread?: Id; t0: Us; t1: Us }): Hot {
   };
   const root: Tree = { at: NaN, us: 0, self: 0, kids: new Map() }, own = new Map<number, { us: Us; from: Map<number, Us> }>(), packs = new Map<string, Us>();
   let sampled = 0, gc = 0, runtime = 0, loading = 0, native = 0;
-  const out = (s: { thread: Id; t: Us }) => only && ((only.thread !== undefined && s.thread !== only.thread) || s.t <= only.t0 || s.t > only.t1);
   for (const s of rec.samples) {
-    if (offCpu(rec, s.stack) || out(s)) continue;
-    if (isNative[s.thread]) { native += s.us; continue; }
+    const us = !only ? s.us : only.threads && !only.threads.includes(s.thread) ? 0 : Math.min(s.t, only.t1) - Math.max(s.t - s.us, only.t0);
+    if (us <= 0 || offCpu(rec, s.stack)) continue;
+    if (isNative[s.thread]) { native += us; continue; }
     const all = rec.stacks[s.stack] ?? [], cut = all.findLastIndex(i => RECORDER.test(file(i)));
     // The recorder's own work: no code of the program is above its frame.
     if (cut >= 0 && !all.slice(cut + 1).some(i => !sys(i))) continue;
     const st = cut < 0 ? all : all.filter(i => !RECORDER.test(file(i))), leaf = rec.frames[st[st.length - 1]], py = python[s.thread];
-    sampled += s.us;
-    if (!leaf || leaf.name === '(program)') { runtime += s.us; continue; }
-    if (leaf.name === '(garbage collector)') { gc += s.us; continue; }
+    sampled += us;
+    if (!leaf || leaf.name === '(program)') { runtime += us; continue; }
+    if (leaf.name === '(garbage collector)') { gc += us; continue; }
     const key = `${s.stack}|${py}`; let path = seen.get(key); if (!path) seen.set(key, path = read(st, py));
-    let n = root; n.us += s.us;
-    for (const k of path) { let c = n.kids.get(k); if (!c) n.kids.set(k, c = { at: k, us: 0, self: 0, kids: new Map() }); c.us += s.us; n = c; }
-    n.self += s.us; if (n.at < 0 && n.at !== word(TOP)) loading += s.us;
-    const e = own.get(n.at) ?? { us: 0, from: new Map() }, up = path.length > 1 ? path[path.length - 2] : NaN; e.us += s.us; own.set(n.at, e); e.from.set(up, (e.from.get(up) ?? 0) + s.us);
-    packs.set(packOf(leaf), (packs.get(packOf(leaf)) ?? 0) + s.us);
+    let n = root; n.us += us;
+    for (const k of path) { let c = n.kids.get(k); if (!c) n.kids.set(k, c = { at: k, us: 0, self: 0, kids: new Map() }); c.us += us; n = c; }
+    n.self += us; if (n.at < 0 && n.at !== word(TOP)) loading += us;
+    const e = own.get(n.at) ?? { us: 0, from: new Map() }, up = path.length > 1 ? path[path.length - 2] : NaN; e.us += us; own.set(n.at, e); e.from.set(up, (e.from.get(up) ?? 0) + us);
+    packs.set(packOf(leaf), (packs.get(packOf(leaf)) ?? 0) + us);
   }
   const place = (at: number) => { const f = rec.frames[at]; return at < 0 ? { where: WORDS[-1 - at], frame: -1, file: '', line: 0, kind: 'sys' as const, pack: 'runtime' } : { where: /^\(?anonymous\)?$|^$/.test(f.name) ? fnName(rec, at) : frameText(rec, at), frame: at, file: f.file, line: f.line, kind: f.kind, pack: packOf(f) }; };
   const program = (at: number) => at >= 0 && !sys(at), most = (n: Tree) => { let m: Tree | undefined; for (const c of n.kids.values()) if (!m || c.us > m.us) m = c; return m; };
@@ -103,8 +106,8 @@ export function hot(g: Graph, only?: { thread?: Id; t0: Us; t1: Us }): Hot {
     const { where, frame, file, line, pack } = place(at), from = [...e.from].reduce((a, b) => b[1] > a[1] ? b : a)[0];
     return { where, frame, file, line, pack, us: e.us, share: e.us / sampled, from: Number.isNaN(from) ? '' : place(from).where };
   });
-  const recorder = !only || only.thread === undefined ? rec.threads.reduce((a, _, i) => a + recorderIn(rec, i, only?.t0 ?? -Infinity, only?.t1 ?? Infinity), 0) : recorderIn(rec, only.thread, only.t0, only.t1);
-  return { sampled, gc, runtime, loading, recorder, native, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
+  const recorder = rec.meta.apart && rec.threads.reduce((a, _, i) => !only?.threads || only.threads.includes(i) ? a + recorderIn(rec, i, only?.t0 ?? -Infinity, only?.t1 ?? Infinity) : a, 0);
+  return { sampled, gc, runtime, loading, ...(recorder === undefined ? {} : { recorder }), native, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
 }
 
 /** Whether there is enough to show: a millisecond of samples, and one row. */

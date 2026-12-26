@@ -7,7 +7,7 @@
  *  the recorded times: the unchanged replay is the recording. A change moves a run in the order only as far as it moves its ready time. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
 import { inQueue, DUST, graph, ready, pieces, runHolding, runBefore, runAfter, firstRun, recorderIn, runOfRoot, offCpu, type Graph, type Cause } from './graph.ts';
-import { ledger, waitCause, type Ledger } from './ledger.ts';
+import { ledger, waitCause, without, type Ledger } from './ledger.ts';
 
 export type Change =
   /** Make it k times faster (k below 1: slower; Infinity: remove it). `node`: the wait of a timer or I/O node, the code of any other
@@ -704,12 +704,12 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     const limit = (i: Id): Limit | undefined => {
       if (invalid || roots[i].t1 < 0 || Number.isNaN(A.el[i])) return undefined;
       // The branch that held a join back, when one did. Else the cause that grew the most; else the largest wait that is left.
-      const was = ledgerOf(i), now = ledger(recording(), i), sum = new Map<string, Limit>();
+      const then = recording(), was = without(g, ledgerOf(i)), now = without(graph(then), ledger(then, i)), sum = new Map<string, Limit>();
       let soft: Limit | undefined;
-      for (const s of now.segs) { const by = s.cause === 'run' ? undefined : A.softBy.get(startsAt(s.node, s.t1)); if (by !== undefined) { const n = runs[by].node; soft = { cause: nodes[n].kind === 'timer' || nodes[n].io ? waitCause(g, n) : 'run', root: nodes[n].root, resource: -1, node: n, was: 0, now: s.t1 - s.t0 }; } }
+      for (const s of now.segs) { const by = s.cause === 'run' || s.cause === 'recorder' ? undefined : A.softBy.get(startsAt(s.node, s.t1)); if (by !== undefined) { const n = runs[by].node; soft = { cause: nodes[n].kind === 'timer' || nodes[n].io ? waitCause(g, n) : 'run', root: nodes[n].root, resource: -1, node: n, was: 0, now: s.t1 - s.t0 }; } }
       if (soft && of(i).low < of(i).now - EPS) return soft;
       const key = (s: Ledger['segs'][number]) => `${s.cause}|${s.by.root}|${s.by.resource}`;
-      for (const s of now.segs) { const k = key(s), x = sum.get(k); if (x) x.now += s.t1 - s.t0; else sum.set(k, { cause: s.cause, root: s.by.root, resource: s.by.resource, node: s.by.node, was: 0, now: s.t1 - s.t0 }); }
+      for (const s of now.segs) if (s.cause !== 'recorder') { const k = key(s), x = sum.get(k); if (x) x.now += s.t1 - s.t0; else sum.set(k, { cause: s.cause, root: s.by.root, resource: s.by.resource, node: s.by.node, was: 0, now: s.t1 - s.t0 }); }
       for (const s of was.segs) { const x = sum.get(key(s)); if (x) x.was += s.t1 - s.t0; }
       let best: Limit | undefined;
       for (const x of sum.values()) if (x.now - x.was > (best ? best.now - best.was : 0.01 * (now.t1 - now.t0))) best = x;

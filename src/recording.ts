@@ -20,7 +20,7 @@ export type Recording = {
   stacks: Id[][];
   /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
   samples: Sample[];
-  /** When the recorder's own work took the thread, from samples. It is in no sample above. Only the recorder for Node tells it. Sorted by thread, then t. */
+  /** When the recorder's own work took the thread, from samples. It is in no sample above. Only the recorder for Node tells it: see `Meta.apart`. Sorted by thread, then t. */
   recorder: Omit<Sample, 'stack'>[];
   /** Sorted by thread, then t. */
   memory: Memory[];
@@ -41,6 +41,8 @@ export type Meta = {
   noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** The recorder of at least one process told how long its own work took. Absent: that time is not known, and it is in the code of the program. */
+  apart?: true;
   /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
   pace?: [t: Us, loop: number, made?: number][];
 };

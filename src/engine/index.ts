@@ -21,7 +21,7 @@ export { blame } from './blame.ts';
 export type { Blame, BlameRow, BlameGroup, How } from './blame.ts';
 export { cohort } from './cohort.ts';
 export type { Whole, Place, Calls } from './whole.ts';
-export type { Hot, HotRow, HotSelf } from './hot.ts';
+export type { Hot, HotRow, HotSelf, Where } from './hot.ts';
 export { hot, advice, kinds, parts, shows, start, tag } from './hot.ts';
 export type { Cohort, CohortRow, CohortItem, Sets } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';

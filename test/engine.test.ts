@@ -2,7 +2,7 @@
 // patients/truth.json, and from a second run of a generated world. None come from the engine's own output.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { analyze, ledger, cohort, parts, start, type Seg, type Change } from '../src/engine/index.ts';
+import { analyze, ledger, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
@@ -556,7 +556,7 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
 test('CPU time: work of Node has words, a function with two callers in one chain is one row, and rows never add up to more than their parent', () => {
   const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
   const rec: Recording = {
-    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
+    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [], apart: true }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
     roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], memory: [], allocs: [], kept: [], recorder: [{ thread: 0, t: 500, us: 40 }, { thread: 0, t: 900, us: 10 }],
     // 0 to 3 are Node: it runs a module, finds one, takes types out, and calls back. 4 and 5 the top level of two modules, 6 to 8 functions, 9 a callback
     frames: [f('run', 'node:internal/modules/esm/module_job', 'sys'), f('evaluate', '', 'sys'), f('resolve', 'node:internal/modules/esm/resolve', 'sys'), f('transformSync', 'node:internal/deps/amaro/dist/index', 'sys'),
@@ -570,6 +570,8 @@ test('CPU time: work of Node has words, a function with two callers in one chain
   assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us]), [
     [0, 'the top-level code of modules', 142], [1, 'walk (a.mjs:1)', 90], [2, 'hit (a.mjs:1)', 60], [2, 'evaluate (a.mjs:1)', 30], [1, 'the function at b.mjs:1', 40],
     [0, "Node's loading of modules", 58], [1, "Node's removal of types", 28]]);
+  // One stretch of time has the part of each sample that lies in it: 30 of walk's first 60, all 12, and 5 of the 40 in b.mjs.
+  const some = hot(analyze(rec).graph, { t0: 70, t1: 265 }); assert.deepEqual([some.sampled, some.packs], [47, [{ name: '', us: 47, share: 1 }]]);
   // The top level is divided by its rows, so it is no place to start.
   assert.equal(start(h), undefined); assert.deepEqual(parts(h).map(r => r.us), [90, 58, 40]);
 });

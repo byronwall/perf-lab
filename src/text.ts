@@ -23,7 +23,7 @@ function cpu(a: Analysis): string[] {
     '  A row is a function and all that it calls. A row under it is a part of it.', ''];
 }
 /** What the list of CPU time leaves out. */
-export const aside = (h: Hot) => [h.recorder >= 1000 ? `perfly itself used ${ms(h.recorder)} more. That is not in these numbers.` : '', h.native >= 1000 ? 'Native threads are not in it.' : ''].filter(Boolean).join(' ');
+export const aside = (h: Hot) => [(h.recorder ?? 0) >= 1000 ? `perfly itself used ${ms(h.recorder!)} more. That is not in these numbers.` : '', h.native >= 1000 ? 'Native threads are not in it.' : ''].filter(Boolean).join(' ');
 
 /** Calls for files and commands: what takes 5% or more of the recording, at most three. */
 export const large = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3);

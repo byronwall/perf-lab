@@ -4,7 +4,7 @@ import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
-import { advice, hot, parts, start } from './hot.ts';
+import { advice, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
 
@@ -43,8 +43,8 @@ export type Finding = {
   minor: boolean;
   /** The time of the finding in each affected root, largest first. */
   cost: { root: Id; us: Us }[];
-  /** Own code: the stretch whose CPU samples the finding speaks of. */
-  cpu?: 'whole' | { thread: Id; t0: Us; t1: Us };
+  /** Own code: the CPU samples that the finding speaks of: all, those of one command, or one stretch of a request. */
+  cpu?: 'whole' | Where;
   /** What the findings are ranked by: the saving, or for "each 10% off" findings half of the time. */
   weight: number;
 };
@@ -437,14 +437,15 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
         // The recording has the samples of a CPU profile. A command is its whole recording; a request is its longest stretch of code.
-        const whole = roots[ex].kind === 'command', part = { thread: s.thread, t0: a, t1: b }, h = whole ? hot(g) : hot(g, part), at = start(h), big = at ? [] : parts(h);
-        const of = whole ? 'of the recording' : 'of that stretch', list = (l: typeof big) => l.map(r => `${r.where} ${Math.round(100 * r.share)}%`).join(', ');
-        if (h.rows.length) f.cpu = whole ? 'whole' : part;
+        const whole = roots[ex].kind === 'command', threads = whole ? rec.threads.flatMap((t, i) => t.pid === rec.threads[s.thread].pid ? [i] : []) : [s.thread];
+        const part: Finding['cpu'] = !whole ? { threads, t0: a, t1: b } : threads.length === rec.threads.length ? 'whole' : { threads, t0: 0, t1: rec.meta.end }, h = hot(g, part === 'whole' ? undefined : part), at = start(h), big = at ? [] : parts(h);
+        const of = part === 'whole' ? 'of the recording' : whole ? 'of this command' : 'of that stretch', list = (l: typeof big) => l.map(r => `${r.where} ${Math.round(100 * r.share)}%`).join(', ');
+        if (h.rows.length) f.cpu = part;
         if (at) ev(`Samples put ${Math.round(100 * at.share)}% of the CPU time ${of} in ${at.where}${at.pack ? `, in ${at.pack}` : ''}.`);
         else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
-        if (h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? 'of the recording' : 'in that stretch'}. That is not counted as own code.`);
+        if (h.recorder && h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? of : 'in that stretch'}. That is not counted as own code.`);
         const narrow = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : '', first = at ?? big[0];
-        f.next = !whole && narrow || (first ? `${advice(first)}${whole ? ' The list of CPU time has the rest.' : ''}` : narrow || 'Take a CPU profile of this request. CPU is the path here.');
+        f.next = !whole && narrow || (first ? `${advice(first)}${part === 'whole' ? ' The list of CPU time has the rest.' : ''}` : narrow || 'Take a CPU profile of this request. CPU is the path here.');
         break;
       }
       case 'serial-awaits': {
@@ -635,6 +636,8 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   const wins: [Us, Us][][] = Array.from({ length: T }, () => []);
   let n = 0;
   for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1 + (s.ours ?? 0)]); }
+  // Nothing says what the end of an unknown time waited for, so code that ran in it can be on the path.
+  for (const L of ledgers) for (const s of L.segs) if (s.cause === 'unknown' && !s.idle) for (const w of wins) w.push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1]);
   for (const w of wins) { w.sort((a, b) => a[0] - b[0]); let k = 0; for (const x of w) { if (k && x[0] <= w[k - 1][1]) w[k - 1][1] = Math.max(w[k - 1][1], x[1]); else w[k++] = x; } w.length = k; }
   const total = new Map<Id, number>(), on = new Map<Id, number>(), at = new Int32Array(T);
   let all = 0;
