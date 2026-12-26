@@ -127,7 +127,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const us = Math.min(samples[lo].t, s.t1) - Math.max(samples[lo].t - samples[lo].us, s.t0);
         let v = 0;
         incl[0] += us;
-        const st = rec.stacks[samples[lo].stack];
+        const st = rec.stacks[samples[lo].stack] ?? [];
         seen.clear();
         for (const x of st) if (rec.frames[x].kind === 'own' && !seen.has(g.fn[x])) { seen.add(g.fn[x]); all.set(g.fn[x], (all.get(g.fn[x]) ?? 0) + us); }
         for (const x of st) {
