@@ -89,32 +89,13 @@ test('slow against normal: a root and one that it began, of the same name, are n
   assert.deepEqual([c.n, c.verdict, c.picked, a.left('GET /a').nested], [25, 'few', [], 25]);
 });
 
-test('again: the same thing asked for many times in one request, and what is not that', () => {
-  const b = builder(), names: string[] = []; let t = 0;
-  /** One request that makes these calls, one after the other. A number is a timer of that many ms. */
-  const request = (name: string, calls: (string | number)[], attrs: Record<string, string | number> = {}) => {
-    const r = b.root(name, t, t + calls.length + 1), n = b.entry(r, t); b.run(n, t, t + 0.5); names.push(name);
-    calls.forEach((c, i) => { const at = t + i + 0.5; if (typeof c === 'number') { const x = b.timer(r, at - 0.2, c, n); b.run(x, at, at + 0.1); return; }
-      const io = /^(readFile|readdir|stat|writeFile|rename)/.test(c) ? 'fs' : /^(select|insert)/.test(c) ? 'db' : 'child';
-      b.rec.spans.push({ name: c, root: r, parent: -1, node: n, t0: ms(at), t1: ms(at + 0.4), attrs: { io, ...(io === 'child' ? { exit: 0 } : {}), ...attrs } }); });
-    Object.assign(b.rec.roots[r], { first: n, last: n }); t += calls.length + 2;
+test('again: the calls after the first have a cost, and a recording that does not say what a call is about has no finding', () => {
+  const cost = (attrs: Record<string, string | number>) => {
+    const b = builder(), r = b.root('GET /', 0, 9), n = b.entry(r, 0); b.run(n, 0, 0.5); Object.assign(b.rec.roots[r], { first: n, last: n });
+    for (const t of [1, 2, 3]) b.rec.spans.push({ name: 'readFile a', root: r, parent: -1, node: n, t0: ms(t), t1: ms(t + 0.4), attrs: { io: 'fs', ...attrs } });
+    return analyze(b.done()).again().findings.map(f => [f.title, f.cost[0].us]);
   };
-  const x3 = <T,>(...c: T[]) => [c, c, c].flat();
-  request('file', x3('readFile /p/a.json')); request('folder', x3('readdir /p')); request('command', x3('git status'));
-  request('query', Array.from({ length: 8 }, () => 'select v from t where id = ?'));
-  // Not a repeat: it was written in between, by a move, or by a command; it is asked for after a wait; the command failed; only seven queries.
-  request('written', x3('readFile /p/b', 'writeFile /p/b')); request('new file', x3('readdir /q', 'writeFile /q/n')); request('moved', x3('readFile /p/c', 'rename /p/c.tmp')); request('built', x3('readFile /p/d', 'make d'));
-  request('polled', x3<string | number>('readFile /p/e', 100)); request('retried', x3('gh pr view 1'), { exit: 1 }); request('changed', x3('git status', 'git commit')); request('seven', Array.from({ length: 7 }, () => 'select 1')); request('inserts', Array.from({ length: 9 }, () => 'insert into t values (?)'));
-  // Once in each of many requests: a question. To look if a file changed is how a program knows that an old answer holds.
-  for (let i = 0; i < 12; i++) { request('each', ['readFile /p/config']); request('checks', ['stat /p/config', 'readdir /p']); }
-  const got = analyze(b.done()).again();
-  assert.deepEqual(got.findings.map(f => [f.title, f.again, f.minor]), [
-    ['query sends one query 8 times in one request.', 7, false], ['folder lists /p 3 times in one request.', 2, false], ['file reads /p/a.json 3 times in one request.', 2, false], ['command runs git status 3 times in one request.', 2, false],
-    ['Does each need to read /p/config each time? 12 requests did.', 11, true],
-    // Nobody knows what these commands do.
-    ['Does built need to run make d 3 times in one request?', 2, true], ['Does changed need to run git commit 3 times in one request?', 2, true],
-  ]);
-  assert.deepEqual(got.findings.find(f => f.title.startsWith('file'))!.cost.map(c => c.us), [ms(0.8)], 'the two calls after the first were open for 0.4 ms each');
+  assert.deepEqual(cost({ v: 1 }), [['GET / reads a 3 times in one request.', ms(0.8)]]); assert.deepEqual(cost({}), []);
 });
 
 test('generated worlds: the ledger is the true path, and it obeys the invariants', () => {

@@ -31,7 +31,7 @@ export function overview(a: Analysis, most = 8): string {
 
 /** What was asked for many times, and what of it a recording cannot show. */
 function asked(a: Analysis, most: number): string[] {
-  const { asks, findings: fs, hidden } = a.again(), n = Math.min(fs.length, Math.max(3, most / 2)), none = a.rec.threads.some(t => t.runtime === 'node') ? hidden ? `Not listed: ${hidden.toLocaleString('en')} more, asked for while a command ran or a file was open for writing. The recorder does not see what those change.` : '' : 'Only the recorder for Node sees files, commands and queries.';
+  const { asks, findings: fs, hidden } = a.again(), n = Math.min(fs.length, Math.max(3, most / 2)), none = a.rec.threads.some(t => t.runtime === 'node') ? hidden ? `Not listed: ${hidden.toLocaleString('en')} more. The recorder can not tell if the answer was the same each time: something could have changed that it does not see, or it does not know all that the call was given.` : '' : 'Only the recorder for Node sees files, commands and queries.';
   if (!fs.length) return [`Asked again: ${asks ? `nothing, in ${asks.toLocaleString('en')} recorded reads, commands and queries` : 'not known, since no read, command or query was recorded'}. ${none}`.trim(), ''];
   return [`Asked again, by the number of calls. ${none}`.trim(), '', ...fs.slice(0, n).flatMap(f => [finding(a, f), '']), ...(fs.length > n ? [`${fs.length - n} more: --all`, ''] : [])];
 }

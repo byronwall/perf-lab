@@ -1,5 +1,5 @@
 /** Two recordings of one program: what changed for each kind of request, which cause it came from, and which findings are gone or new. */
-import { countKey, mid, times } from './engine/again.ts';
+import { mid, times, type Asked } from './engine/again.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Cause, type Finding } from './engine/index.ts';
 
 export type Change = {
@@ -59,12 +59,21 @@ export function compare(before: Analysis, after: Analysis): Comparison {
   return { pace, changes: changes.sort((x, y) => weigh(y) - weigh(x)), gone: fa.filter(f => !kb.has(f.key)), fresh: fb.filter(f => !ka.has(f.key)), still: fa.flatMap(f => kb.has(f.key) ? [[f, kb.get(f.key)!] as [Finding, Finding]] : []) };
 }
 
+const up = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
+/** The text names something that the program made only in this recording, and in the other it made something else in the same folder. That can be
+ *  one thing that gets a new name each time, so it says nothing. */
+const chance = (text: string, here: Asked, there: Asked) => {
+  const beside = new Set([...there.made].filter(p => !here.made.has(p)).map(up));
+  return [text, ...text.split(/[\s'"=:,;()]+/)].some(t => { for (let p = t; p; p = up(p)) if (here.made.has(p) && !there.made.has(p) && beside.has(up(p))) return true; return false; });
+};
+
 /** Repeats that a change made fewer or more. The calls are counted in both recordings, also where they are no repeat, so what differs only in
  *  the caller, or in what else ran at that time, is no change. Half or double is. A kind of request that one recording does not have says nothing. */
 export function repeats(before: Analysis, after: Analysis): { less: string[]; more: string[] } {
   const A = before.again(), B = after.again(), has = [before, after].map(a => new Set(a.rec.roots.map(r => r.name))), out = { less: [] as [number, string][], more: [] as [number, string][] };
-  for (const k of new Set([...A.findings, ...B.findings].filter(f => !f.minor && has.every(h => h.has(f.name))).flatMap(f => f.whats.map(w => countKey(f.name, f.verb, w))))) {
-    const was = A.counts.get(k) ?? 0, now = B.counts.get(k) ?? 0;
+  for (const k of new Set([...A.findings, ...B.findings].filter(f => !f.minor && has.every(h => h.has(f.name))).flatMap(f => f.labels))) {
+    const a = A.counts.get(k), b = B.counts.get(k), was = a?.n ?? 0, now = b?.n ?? 0;
+    if (!a && chance(b!.text, B, A) || !b && chance(a!.text, A, B)) continue;
     if (now * 2 <= was || was * 2 <= now) out[now < was ? 'less' : 'more'].push([Math.abs(now - was), `${mid(k)}: ${was ? times(was) : 'not at all'} in one request before, ${now ? times(now) : 'not at all'} now.`]);
   }
   const text = (l: [number, string][]) => l.sort((x, y) => y[0] - x[0]).map(x => x[1]);

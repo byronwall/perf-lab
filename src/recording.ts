@@ -35,6 +35,8 @@ export type Meta = {
   /** Length of the recording. */
   end: Us;
   machine: string;
+  /** The folder where the command began. */
+  home?: string;
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
   /** How long one fixed piece of work took at each time, in microseconds. Longer means that the machine was busy or slow. */

@@ -43,7 +43,7 @@ test('compare: repeats by request and file, whoever asked, and only when the num
   /** One request that reads these files, each as often as it says. */
   const reads = (caller: string, files: Record<string, number>) => {
     const b = builder(), r = b.root('GET /two', 0, 100), n = b.entry(r, 0), stack = b.frame(caller); let t = 1; b.run(n, 0, 1); Object.assign(b.rec.roots[r], { first: n, last: n });
-    for (const [f, k] of Object.entries(files)) for (let i = 0; i < k; i++, t++) b.rec.spans.push({ name: `readFile ${f}`, root: r, parent: -1, node: n, t0: ms(t), t1: ms(t + 0.5), attrs: { io: 'fs' }, stack });
+    for (const [f, k] of Object.entries(files)) for (let i = 0; i < k; i++, t++) b.rec.spans.push({ name: `readFile ${f}`, root: r, parent: -1, node: n, t0: ms(t), t1: ms(t + 0.5), attrs: { io: 'fs', v: 1 }, stack });
     return analyze(b.done());
   };
   const was = reads('lint', { a: 3, b: 3, n: 20 });
