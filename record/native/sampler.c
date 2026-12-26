@@ -34,6 +34,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <mach-o/dyld.h>
@@ -56,11 +57,16 @@
    keeper.c made the memory <name>, which counts the processes. Each one makes its own piece. Memory takes no space until it is written. */
 #define CLOSED (1u << 30) /* the keeper has removed the names */
 static char *map;
-static const size_t size = 4ull << 30;
+static size_t size;
 
 static int map_samples(const char *name) {
     char own[64];
+    struct rlimit most;
     map = NULL;
+    /* The limit of the program for a file is also one for shared memory. More would send it SIGXFSZ. */
+    size = 4ull << 30;
+    if (!getrlimit(RLIMIT_FSIZE, &most) && most.rlim_cur < size) size = (size_t)most.rlim_cur & ~(size_t)0xffff;
+    if (!size) return 0;
     int fd = shm_open(name, O_RDWR);
     if (fd < 0) return 0;
     _Atomic unsigned *count = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
