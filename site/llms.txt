@@ -1,4 +1,4 @@
-# Perfly
+# perfly
 
 > Records a Node, Python or browser program without a change to its code, says what each request, click or command waited for and who caused it, and predicts what a fix would save. macOS, Node 24. Everything stays on the machine.
 

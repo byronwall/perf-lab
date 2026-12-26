@@ -1,10 +1,10 @@
-# Perfly
+# perfly
 
 Says what every request, click or command waited for, who caused the wait, and what a fix would save.
 
 **Problem:** A profiler shows where the CPU was busy. Most slow requests are slow because they wait: for another request's code on the event loop, for a lock, for a pool with two places, for steps that run one after another. A flame graph shows none of that.
 
-**Solution:** Perfly records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
+**Solution:** perfly records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
 
 **First step:** `node src/cli.ts why -- node server.js`
 
