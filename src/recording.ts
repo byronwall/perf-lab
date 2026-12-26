@@ -35,8 +35,8 @@ export type Meta = {
   /** Length of the recording. */
   end: Us;
   machine: string;
-  /** For each process: its program, and the runtime with its flags and settings. Absent when a process did not note them. */
-  settings?: { of: string; set: string }[];
+  /** For each process: its program, and what it noted. */
+  noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
   /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
@@ -136,6 +136,9 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; /** The runtime, its version and flags, the variables that change it, and whether the recorder was in its light mode. */ settings?: string; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+/** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
+ *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
+export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

@@ -26,15 +26,15 @@ export function bars(x: Change, s: Scale, least = 4): Bar[] {
 }
 export function Spread(p: { x: Change; s: Scale; h: number; least?: number; r?: number }) {
   const mid = () => p.h / 2, r = () => p.r ?? 4.5, gap = () => r() / 2, B = createMemo(() => bars(p.x, p.s, p.least)), most = () => Math.max(1, ...B().flatMap(b => b.n)), tall = (n: number) => n ? Math.max(1.5, n / most() * (mid() - gap() - 6)) : 0;
-  const both = () => p.x.count[0] > 0 && p.x.count[1] > 0, X = (us: number) => p.s.X(us), a = () => X(p.x.p50[0]), b = () => X(p.x.p50[1]);
+  const both = () => p.x.ok[0] > 0 && p.x.ok[1] > 0, X = (us: number) => p.s.X(us), a = () => X(p.x.p50[0] ?? 0), b = () => X(p.x.p50[1] ?? 0);
   return <>
     <For each={p.s.marks}>{v => <line x1={X(v)} x2={X(v)} y1="0" y2={p.h} stroke={P().grid} />}</For>
     <Show when={p.x.machine}>{m => <rect x={X(m()[0])} y={mid() - r() - 2.5} width={Math.max(1, X(m()[1]) - X(m()[0]))} height={2 * r() + 5} rx="2" fill={P().band} />}</Show>
     <For each={B()}>{q => <><Show when={q.n[0]}><rect x={q.x} y={mid() - gap() - tall(q.n[0])} width={Math.max(1, q.w - 1)} height={tall(q.n[0])} fill={P().busy} /></Show><Show when={q.n[1]}><rect x={q.x} y={mid() + gap()} width={Math.max(1, q.w - 1)} height={tall(q.n[1])} fill={P().muted} /></Show></>}</For>
-    <Show when={p.x.count[0] > 1}><line x1={X(p.x.p95[0])} x2={X(p.x.p95[0])} y1="2" y2={mid() - gap()} stroke={P().subtle} stroke-dasharray="2 2" /></Show>
-    <Show when={p.x.count[1] > 1}><line x1={X(p.x.p95[1])} x2={X(p.x.p95[1])} y1={mid() + gap()} y2={p.h - 2} stroke={P().ink} stroke-dasharray="2 2" /></Show>
+    <Show when={p.x.ok[0] > 1}><line x1={X(p.x.p95[0]!)} x2={X(p.x.p95[0]!)} y1="2" y2={mid() - gap()} stroke={P().subtle} stroke-dasharray="2 2" /></Show>
+    <Show when={p.x.ok[1] > 1}><line x1={X(p.x.p95[1]!)} x2={X(p.x.p95[1]!)} y1={mid() + gap()} y2={p.h - 2} stroke={P().ink} stroke-dasharray="2 2" /></Show>
     <Show when={both() && Math.abs(a() - b()) > 1}><line x1={a()} x2={b()} y1={mid()} y2={mid()} stroke={P().muted} stroke-width={r() / 1.8} /></Show>
-    <Show when={p.x.count[0]}><circle cx={a()} cy={mid()} r={r()} fill={P().panel} stroke={P().subtle} stroke-width={r() / 2.4} /></Show>
-    <Show when={p.x.count[1]}><circle cx={b()} cy={mid()} r={r()} fill={P().ink} stroke={P().panel} stroke-width="1" /></Show>
+    <Show when={p.x.ok[0]}><circle cx={a()} cy={mid()} r={r()} fill={P().panel} stroke={P().subtle} stroke-width={r() / 2.4} /></Show>
+    <Show when={p.x.ok[1]}><circle cx={b()} cy={mid()} r={r()} fill={P().ink} stroke={P().panel} stroke-width="1" /></Show>
   </>;
 }

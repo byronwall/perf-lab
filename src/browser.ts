@@ -36,7 +36,7 @@ export async function visit(v: Visit): Promise<void> {
     sock.onmessage = e => { const m = JSON.parse(String(e.data)); if (!m.id) return on.get(m.method)?.(m.params); const w = wait.get(m.id); wait.delete(m.id); if (m.error) w?.[1](new Error(m.error.message)); else w?.[0](m.result); };
     const send = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((ok, no) => { wait.set(++n, [ok, no]); sock.send(JSON.stringify({ id: n, method, params, sessionId })); });
     const { targetInfos } = await send('Target.getTargets'), { sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find((t: any) => t.type === 'page').targetId, flatten: true });
-    const settings = `${(await send('Browser.getVersion')).product} ${size.join('x')}${v.show ? ' --show' : ''}${v.slow ? ` --slow ${v.slow}` : ''}`;
+    const by = `${(await send('Browser.getVersion')).product} ${size.join('x')}${v.show ? ' --show' : ''}${v.slow ? ` --slow ${v.slow}` : ''}`;
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
     const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`).catch(() => false);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
@@ -75,7 +75,7 @@ export async function visit(v: Visit): Promise<void> {
     taken = await js('__perfly.take()') as Taken; left.set(taken.doc, taken);
     const { profile } = await cdp('Profiler.stop'), made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
-    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made), settings }));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }

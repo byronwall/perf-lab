@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { analyze } from '../src/engine/index.ts';
@@ -12,14 +12,14 @@ import { builder, oracle } from './build.ts';
 
 type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
 /** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
-function program(events: Event[], unit = 1000, set = 'Node') {
+function program(events: Event[], unit = 1000, by = 'Node') {
   const b = builder(); let free = 0;
   for (const { name = 'job', t, code, db = 0, calls = 0, failed = false, open, status, url, parent = -1 } of events) {
     const at = Math.max(t, free), end = at + code + db, r = b.root(name, t, open ? -1 : end), k = b.entry(r, t); free = at + code; b.run(k, at, free);
     let last = k; for (let i = 0; i < calls; i++) { last = b.io(r, 'fs', free, end, k); b.run(last, end, end); }
     Object.assign(b.rec.roots[r], { first: k, last: open ? -1 : last, failed, parent, attrs: { ...(status && { status }), ...(url && { url }) } });
   }
-  b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 5 ? 1000 : unit, 300]); b.rec.meta.settings = [{ of: 'app.js', set }];
+  b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 5 ? 1000 : unit, 300]); b.rec.meta.noted = [{ of: 'app.js', by }];
   return analyze(b.done());
 }
 const every = (gap: number, e: Omit<Event, 't'>, n = 20) => Array.from({ length: n }, (_, i): Event => ({ ...e, t: i * gap }));
@@ -28,7 +28,7 @@ const list = (c: ReturnType<typeof compare>) => c.differs.map(d => `${d.what}: $
 test('compare: the median, the calls and what the machine alone can move, and never a cause', () => {
   const c = compare(program(every(100, { code: 5, db: 40, calls: 4 })), program(every(100, { code: 5, db: 20, calls: 2 }), 1300)), [x] = c.changes;
   assert.equal(c.title, 'job: the median went from 45 ms to 25 ms, 44% less');
-  assert.deepEqual([x.calls, x.causes[0], x.machine], [[{ what: 'file operations', was: '4', now: '2' }], { cause: 'fs', was: 40_000, now: 20_000 }, [45_000, 58_500]]);
+  assert.deepEqual([x.calls, x.causes[0], x.machine], [[{ what: 'file operations', was: '4', now: '2', other: true }], { cause: 'fs', was: 40_000, now: 20_000 }, [45_000, 58_500]]);
   assert.doesNotMatch(compareText(c), /faster|slower|because|caused|verdict|explain/i);
   assert.match(compare(program(every(100, { code: 5 }, 1)), program(every(100, { code: 9 }, 1))).title, /it took 5 ms, then 9 ms, 80% more/);
 });
@@ -54,14 +54,27 @@ test('compare: what failed has no time, and what others waited for behind it has
 test('compare: answers are named only where events have a status', () => {
   const mixed = (status: number[]) => program(every(50, { code: 5 }).map((e, i) => ({ ...e, status: status[i % status.length] })));
   assert.deepEqual(list(compare(mixed([200]), mixed([200, 404]))), ['job: status 200 20 → 10, status 404 0 → 10']);
-  assert.deepEqual(list(compare(program(every(50, { code: 5 })), program(every(50, { code: 5 }).map((e, i) => ({ ...e, failed: i < 3 }))))), []);
+  assert.deepEqual(list(compare(program(every(50, { code: 5 })), program(every(50, { code: 5 }).map((e, i) => ({ ...e, failed: i < 3 }))))), ['job: failed 0 → 3']);
 });
 
-test('compare: the recorder notes the flags of NODE_OPTIONS, and a difference is named', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'perfly-settings-')), file = join(dir, 'app.mjs'); writeFileSync(file, 'let n = 0; for (let i = 0; i < 1e5; i++) n += i;');
-  const run = (name: string, flags: string) => { const out = join(dir, name), env = recorderEnv(out, true); execFileSync('mkdir', [out]); execFileSync(process.execPath, [file], { env: { ...env, NODE_ENV: '', UV_THREADPOOL_SIZE: '', NODE_OPTIONS: `${env.NODE_OPTIONS} ${flags}` } }); return analyze(load(out)); };
+test('compare: what the rows show to differ is in the summary, and a time that was not measured is null', () => {
+  const calls = (more: number) => program(every(50, { code: 2 }, 1000).map((e, i) => ({ ...e, calls: i < more ? 2 : 1 })));
+  assert.deepEqual(list(compare(calls(1), calls(2))), ['job: file operations 1.001 → 1.002 for each']);
+  const some = (bad: number) => program([{ t: 0, code: 90 }, ...every(20, { code: 5, name: 'kid', parent: 0 }, 4).map((e, i) => ({ ...e, failed: i < bad }))]), c = compare(some(0), some(4)), kid = c.changes.find(x => x.name === 'kid')!;
+  assert.deepEqual([kid.ran, kid.ok, kid.failed, kid.p50[1], kid.p95[1], kid.mean[1], kid.causes.every(k => k.now === null)], [[4, 4], [4, 0], [0, 4], null, null, null, true]);
+  assert.match(list(c).join('\n'), /kid: failed 0 → 4/); assert.match(compareText(c), /ran 4 → 4, ended well 4 → 0, failed 0 → 4/);
+  assert.deepEqual(list(compare(program(every(50, { code: 2 }), 1000, 'Node v24 light'), program(every(50, { code: 2 }), 1000, 'Node v24'))), ['Settings: Node v24 (recorded with --light)  →  Node v24']);
+});
+
+test('compare: the recorders note what changes the runtime, and no value that can be a path or a secret', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-settings-')), js = join(dir, 'app.mjs'), py = join(dir, 'app.py'), M = 'MARKqz317'; writeFileSync(js, 'let n = 0; for (let i = 0; i < 1e5; i++) n += i;'); writeFileSync(py, 'print(1)');
+  const run = (name: string, cmd: string[], more: Record<string, string>, node = '') => { const out = join(dir, name); execFileSync('mkdir', [out]); const env = recorderEnv(out, true); execFileSync(cmd[0], cmd.slice(1), { env: { ...env, ...more, NODE_OPTIONS: `${env.NODE_OPTIONS} ${node}`, PYTHONPATH: `${env.PYTHONPATH}${more.PYTHONPATH ? `:${more.PYTHONPATH}` : ''}` } }); assert.doesNotMatch(readdirSync(out).map(f => readFileSync(join(out, f), 'utf8')).join(), /MARKqz317/); return analyze(load(out)); };
+  const said = (a: ReturnType<typeof analyze>, b: typeof a) => list(compare(a, b)).find(s => s.startsWith('Settings')) ?? '';
   try {
-    const text = list(compare(run('a', ''), run('b', '--max-semi-space-size=1'))).find(s => s.startsWith('Settings')) ?? ''; assert.match(text, /NODE_OPTIONS=.*--max-semi-space-size=1/); assert.doesNotMatch(text, /record\/node\.mjs/);
+    const node = said(run('a', ['node', js], {}), run('b', ['node', js], { NODE_ENV: M, NODE_AUTH_TOKEN: M }, `--max-semi-space-size=1 --title=${M}`));
+    assert.match(node, /NODE_OPTIONS=--max-semi-space-size=1 --title=\(not stored\) NODE_ENV=\(not stored\)/); assert.doesNotMatch(node, /record\/node\.mjs|--import/);
+    const [none, one, two] = [run('c', ['python3', py], {}), run('d', ['python3', py], { PYTHONPATH: `/tmp/${M}`, PYTHON_SERVICE_TOKEN: M, PYTHONMALLOC: 'debug' }), run('e', ['python3', py], { PYTHONPATH: `/tmp/${M}/2`, PYTHONMALLOC: 'debug' })];
+    assert.doesNotMatch(said(none, none), /./); assert.match(said(none, one), /PYTHONMALLOC=debug PYTHONPATH=\(not stored\)$/); assert.equal(said(one, two), 'Settings: PYTHONPATH has another value');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

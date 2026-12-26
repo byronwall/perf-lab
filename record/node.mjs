@@ -18,8 +18,21 @@ import { isMainThread, threadId } from 'node:worker_threads';
 const OUT = process.env.PERFLY_OUT;
 const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
 const LIGHT = process.env.PERFLY_MODE === 'light'; // no stack for each await
-/** What changes the speed of the same code, as the program began: the runtime, its flags, and these variables without what perfly added. */
-const SETTINGS = [`Node ${process.version}`, ...process.execArgv, ...['NODE_OPTIONS', 'NODE_ENV', 'UV_THREADPOOL_SIZE'].flatMap(k => { const v = (process.env[k] ?? '').replace(/--import "[^"]*\/record\/node\.mjs"/, '').trim(); return v ? [`${k}=${v}`] : []; }), ...(LIGHT ? ['(recorded with --light)'] : [])].join(' ');
+/** What changes the speed of the same code, as the program began. An option or a variable can hold a path or a secret, so a value is kept only when it is a number of a known option or a known word.
+ *  Any other value leaves its name and a mark of 24 bits, which tells two values apart and does not give them back. `by`: the runtime and its flags. */
+function noteSettings() {
+  const hidden = {}, settings = {}, NONE = '(not stored)', { NODE_OPTIONS = '', NODE_ENV, UV_THREADPOOL_SIZE } = process.env;
+  const hide = (name, v) => { (hidden[name] ??= []).push(v); return NONE; }, mark = s => { let h = 0x811c9dc5; for (const b of Buffer.from(s)) h = Math.imul(h ^ b, 0x01000193) >>> 0; return ((h >>> 24) ^ (h & 0xffffff)).toString(16).padStart(6, '0'); };
+  const NUMBER = /^--(max-old-space-size|max-semi-space-size|min-semi-space-size|initial-old-space-size|max-heap-size|initial-heap-size|semi-space-growth-factor|stack-size|stack-trace-limit|v8-pool-size|max-http-header-size|heapsnapshot-near-heap-limit)$/;
+  // Node starts only with option names that it knows, so a name is safe. A word that is no name is the value of the name before it.
+  const flags = (words, of = '') => words.reduce((out, w) => { const m = /^(-[a-z]{1,2}|--[a-z][\w-]*)(?:=(.*))?$/is.exec(w), last = m ? m[1] : out.at(-1)?.split('=')[0] ?? ''; if (!m) out.pop(); const v = m ? m[2] : w; out.push(v === undefined ? last : `${last}=${NUMBER.test(last.replaceAll('_', '-')) && /^\d+(\.\d+)?$/.test(v) ? v : hide(of + last, v)}`); return out; }, []).join(' ');
+  const options = flags((NODE_OPTIONS.replace(/--import "[^"]*\/record\/node\.mjs"/, '').match(/(?:[^\s"\\]|\\.|"(?:\\.|[^"\\])*")+/g) ?? []).map(w => w.replace(/\\(.)|"/g, '$1')), 'NODE_OPTIONS ');
+  if (options) settings.NODE_OPTIONS = options;
+  if (NODE_ENV) settings.NODE_ENV = /^(production|development|test)$/.test(NODE_ENV) ? NODE_ENV : hide('NODE_ENV', NODE_ENV);
+  if (UV_THREADPOOL_SIZE) settings.UV_THREADPOOL_SIZE = /^\d{1,4}$/.test(UV_THREADPOOL_SIZE) ? UV_THREADPOOL_SIZE : hide('UV_THREADPOOL_SIZE', UV_THREADPOOL_SIZE);
+  return { by: [`Node ${process.version}`, flags(process.execArgv), LIGHT ? 'light' : ''].filter(Boolean).join(' '), settings, marks: Object.fromEntries(Object.entries(hidden).map(([k, v]) => [k, mark(v.join('\n'))])) };
+}
+const NOTED = noteSettings();
 const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
@@ -386,7 +399,7 @@ function build(end, last) {
     const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perfly/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
-  return { pid: process.pid, argv: process.argv, settings: SETTINGS, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
+  return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 
