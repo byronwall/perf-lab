@@ -8,6 +8,7 @@ An object counts once, for the variable that reaches the most. The result has th
 import _ast
 import _collections
 import _thread
+import functools
 import gc
 import itertools
 import operator
@@ -28,6 +29,7 @@ CLASS_NAME, QUALNAME, SUBCLASSES = type.__dict__['__name__'].__get__, type.__dic
 PLAIN = (property, types.GetSetDescriptorType, types.MemberDescriptorType)  # of a class, and no data
 WRAPPERS = tuple((t, t.__dict__['__func__'].__get__) for t in (staticmethod, classmethod))
 C_METHOD = type(object.__sizeof__)
+CACHED = type(functools.lru_cache(len))
 # A walk does not go into code, classes or modules.
 NOT_DATA = (types.ModuleType, type, types.FunctionType, types.CodeType, types.FrameType, types.BuiltinFunctionType, types.MethodType)
 KINDS = ('text', 'objects', 'lists', 'numbers', 'buffers')
@@ -108,8 +110,24 @@ def script(d):
     return loader.__dict__.get('path')
 
 
+def spawned(d):
+    """The variables of the main file in a process that multiprocessing started. It runs the file, and then makes the module `d` from a copy of the
+    variables. The functions use the first ones: what they set with `global`, such as in the initializer of a Pool, is not in `d`."""
+    todo = list(d.values())
+    for v in todo:  # it grows
+        if issubclass(type(v), type):
+            own = CLASS_DICT(v)
+            if own.get('__module__') == '__mp_main__':
+                todo.extend(own.values())
+        while type(v) in (types.FunctionType, CACHED):
+            if type(v) is types.FunctionType and v.__globals__.get('__name__') == '__mp_main__':
+                return v.__globals__
+            v = v.__dict__.get('__wrapped__')
+    return d
+
+
 def own_modules():
-    """The modules of the program's own files: their variables and their file."""
+    """The modules of the program's own files: their variables, their file and their name."""
     for name, m in list(sys.modules.items()):
         if not issubclass(type(m), types.ModuleType):
             continue
@@ -128,6 +146,8 @@ def own_modules():
             had = modules[id(m)] = raw, file
         file = had[1]
         if file is not None:
+            if d.get('__name__') == '__mp_main__':  # also the name of the module of its classes
+                d, name = spawned(d), '__mp_main__'
             yield d, file, name
 
 
@@ -690,7 +710,7 @@ def kept(limit, t, stopped=False):
     over = lambda: time.thread_time() > cpu or clock() > wall
     groups, words, cut = variables(lambda: time.thread_time() > cpu - limit / 2 or clock() > wall)  # the walk has the other half at least
     # The variables of a module, held as data, are not one variable's.
-    shut = {id(MODULE_DICT(m)) for m in list(sys.modules.values()) if issubclass(type(m), types.ModuleType)}
+    shut = {id(MODULE_DICT(m)) for m in list(sys.modules.values()) if issubclass(type(m), types.ModuleType)} | {id(d) for d, _, _ in own_modules()}
     up = False
     for k, g in enumerate(groups):
         up = up or k > 0 and over()
@@ -776,8 +796,10 @@ def announce(out):
     """Tells perfly to wait for this process: the program that perfly started can end before it."""
     try:
         os.makedirs(out, exist_ok=True)
-        with open(os.path.join(out, f'busy-{os.getpid()}'), 'w') as f:
+        path = os.path.join(out, f'busy-{os.getpid()}')
+        with open(path + '.tmp', 'w') as f:
             f.write(str(os.getpid()))
+        os.replace(path + '.tmp', path)  # it never shows without the pid
     except OSError:
         pass
 

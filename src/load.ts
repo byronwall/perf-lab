@@ -20,16 +20,34 @@ export function load(folder: string): Recording {
   return rec;
 }
 
+type Part = [number, number]; // from, to
 /** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
- *  the times of the parent, and of the parent's parent. */
+ *  the times of the parent, and of the parent's parent. A part of it in which the parent or a process below it ran code or had a request open is
+ *  time of the program, and stays. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
-  const waits = new Map<string, [number, number][]>(), parent = new Map(files.map(([key, p]) => [key, files.find(([, x]) => x.pid === p.ppid)?.[0]]));
-  for (const [key, p] of files) { const us = took.get(key); if (us) for (let k = parent.get(key), n = 0; k && n < files.length; k = parent.get(k), n++) (waits.get(k) ?? waits.set(k, []).get(k)!).push([p.end, p.end + us]); }
-  for (const list of waits.values()) { list.sort((a, b) => a[0] - b[0]); for (let i = 1; i < list.length; i++) list[i] = [Math.max(list[i][0], list[i - 1][1]), Math.max(list[i][1], list[i - 1][1])]; } // no part goes out two times
+  const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), parent = new Map(files.map(([key, p]) => [key, files.find(([, x]) => x.pid === p.ppid)?.[0]]));
+  const add = (to: Map<string, Part[]>, key: string, parts: Part[]) => to.set(key, (to.get(key) ?? []).concat(parts));
+  const above = (key: string) => { const out: string[] = []; for (let k = parent.get(key); k && !out.includes(k); k = parent.get(k)) out.push(k); return out; };
+  for (const [key, p] of files) { const us = took.get(key); if (us) for (const k of above(key)) add(waits, k, [[p.end, p.end + us]]); }
+  const from = Math.min(...[...waits.values()].flat().map(w => w[0]));
+  if (waits.size) for (const [key, p] of files) {
+    const mine = [...p.runs, ...p.roots.filter(r => r.kind !== 'command')].filter(x => x.t1 > from).map((x): Part => [x.t0, x.t1]);
+    for (const k of [key, ...above(key)]) if (waits.has(k)) add(used, k, mine);
+  }
+  for (const [key, list] of waits) {
+    const stays = joined(used.get(key) ?? []);
+    waits.set(key, joined(list).flatMap(([a, b]) => { const out: Part[] = []; for (const [c, d] of stays) if (d > a && c < b) { if (c > a) out.push([a, c]); a = d; } return a < b ? [...out, [a, b]] : out; }));
+  }
   return {
     at: (key: string, t: number) => waits.get(key)?.reduce((x, [a, b]) => x - Math.max(0, Math.min(t, b) - a), t) ?? t,
     inside: (key: string, t: number) => !!waits.get(key)?.some(([a, b]) => t > a && t < b),
   };
+}
+/** In order, with what overlaps made one. */
+function joined(parts: Part[]) {
+  const out: Part[] = [];
+  for (const [a, b] of parts.sort((x, y) => x[0] - y[0])) { const l = out.at(-1); if (l && a <= l[1]) l[1] = Math.max(l[1], b); else out.push([a, b]); }
+  return out;
 }
 
 export function merge(files: [string, ProcessFile][], info: RunInfo, cut = without(files, new Map())): Recording {

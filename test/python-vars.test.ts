@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { counted, leftByCount } from '../src/counted.ts';
 import { load } from '../src/load.ts';
-import { record, recorderEnv } from '../src/run.ts';
+import { heapsRead, record, recorderEnv } from '../src/run.ts';
 
 const want = process.env.PERFLY_PYTHON ?? 'python3';
 const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
@@ -255,4 +255,73 @@ test('which event filled a variable: each count is the one that the source gives
   // Two threads that never wait: what one of them added is not told from the other. No count can be more than the truth.
   const plain = of('PLAIN'); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), plain.entries); assert.ok(lost('PLAIN').both > 0);
   assert.equal(leftByCount(rec, { variables: k.variables.map(v => ({ ...v, pid: k.pid, end: k.end })) }).find(x => x.name === 'join')?.variables.includes('ROOMS'), false);
+});
+
+test('a worker that is told to stop again and again keeps its recording, and perfly does not wait for one that is dead', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'parent.py'), out = join(dir, 'out');
+  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = ['x' * 50_000]\ntime.sleep(60)\n");
+  writeFileSync(file, `import signal, subprocess, sys, time
+told = []
+signal.signal(signal.SIGTERM, lambda *a: told.append(1))
+worker = subprocess.Popen([sys.executable, 'worker.py'])
+while not told:
+    time.sleep(.0005)
+while worker.poll() is None:
+    worker.terminate()
+    time.sleep(.0005)
+`);
+  await record(['/bin/sh', '-c', `cd '${dir}' && exec '${python}' parent.py`], { out, seconds: 1 });
+  const rec = load(out);
+  assert.ok(rec.roots.some(r => r.name.includes('worker.py')));
+  assert.ok(rec.kept.some(k => k.variables[0].name === 'ROWS'));
+  // It died before its pid was in the file.
+  const dead = spawnSync('true').pid, t = Date.now();
+  writeFileSync(join(out, `busy-${dead}`), '');
+  await heapsRead(out);
+  assert.ok(Date.now() - t < 1000);
+  assert.match(readFileSync(join(out, `heap-${dead}.json`), 'utf8'), /was stopped/);
+  rmSync(dir, { recursive: true });
+});
+
+test('a program that waits for a worker that reads its variables is not ended before that', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'parent.py'), out = join(dir, 'out');
+  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = [{'id': i} for i in range(400_000)]\ntime.sleep(60)\n");
+  writeFileSync(file, "import signal, subprocess, sys\nsignal.signal(signal.SIGTERM, lambda *a: None)\nsubprocess.Popen([sys.executable, 'worker.py']).wait()\n");
+  await record(['/bin/sh', '-c', `cd '${dir}' && exec '${python}' parent.py`], { out, seconds: 1.5, patience: 500 });
+  const rec = load(out), took = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!.walk!.took;
+  rmSync(dir, { recursive: true });
+  assert.ok(took > 500_000, `it reads for longer than the program can take to stop: ${took}`);
+  assert.ok(rec.roots.some(r => r.name.includes('parent.py')));
+});
+
+test('a request that the parent serves while its stopped worker reads its variables keeps its time', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), E = 1e6, none = { gaps: [], parents: {}, nodes: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [] };
+  const file = (pid: number, ppid: number, end: number, more: object) => writeFileSync(join(dir, `proc-${pid}.json`), JSON.stringify({ ...none, pid, ppid, argv: [], start: E, end: E + end, threads: [{ name: 'main', pid }], runs: [], roots: [], ...more }));
+  file(1, 0, 400, { roots: [{ kind: 'http', name: 'GET /', thread: 0, t0: E + 90, t1: E + 200, first: -1, last: -1 }], runs: [{ node: 0, thread: 0, t0: E + 90, t1: E + 120 }, { node: 0, thread: 0, t0: E + 350, t1: E + 400 }] });
+  file(2, 1, 100, {});
+  writeFileSync(join(dir, 'heap-2.json'), JSON.stringify({ kept: { pid: 2, variables: [], walk: { took: 230 } } })); // from 100 to 330
+  const rec = load(dir);
+  rmSync(dir, { recursive: true });
+  assert.deepEqual([rec.roots[0].t0, rec.roots[0].t1], [90, 200]);
+  assert.deepEqual(rec.runs.map(r => [r.t0, r.t1]), [[90, 120], [220, 270]], 'only the 130 after the request go out');
+});
+
+test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), out = join(dir, 'out');
+  writeFileSync(file, `import multiprocessing as mp, time
+TABLE = None
+class Store:
+    rows = {}
+def init(n):
+    global TABLE
+    TABLE = ['x' * 1000 for i in range(n)]
+    Store.rows['a'] = 'r' * 3000
+if __name__ == '__main__':
+    with mp.get_context('spawn').Pool(1, init, (100,)) as p:
+        time.sleep(60)
+`);
+  await record([python, file], { out, seconds: 2 });
+  const worker = load(out).kept.find(k => k.variables.some(v => v.name === 'TABLE'))!;
+  rmSync(dir, { recursive: true });
+  assert.deepEqual(worker.variables.map(v => [v.name, v.line, v.times, v.largest.entries]), [['Store.rows', 4, 1, 1], ['TABLE', 2, 1, 100]]);
 });
