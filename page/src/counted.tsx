@@ -22,7 +22,7 @@ export function CountedBy(p: { v: Holder }) {
   const c = counted(data.rec, p.v.pid, p.v);
   return <Show when={tells()}><div class="head"><h2>Filled by</h2><Show when={c?.of.length}><Tag k="measured" why={WHY} /></Show></div>
     <Show when={c} fallback={<p class="sub">Not known. perfly counts only the entries of a list, dict, set or deque.</p>}>{c => <>
-      <For each={c().of}>{x => <div class="line"><Event name={x.name} root={x.root} /><Show when={x.all > 1}><span class="sub num cut">in {count(x.in)} of {count(x.all)}</span></Show><span class="grow" /><span class="num">{change(c(), x)}</span></div>}</For>
+      <For each={c().of}>{x => <div class="line"><Event name={x.name} root={x.root} /><Show when={x.all > 1 && !c().lost.length}><span class="sub num cut">in {count(x.in)} of {count(x.all)}</span></Show><span class="grow" /><span class="num">{change(c(), x)}</span></div>}</For>
       <Show when={c().of.length && c().lost.length}><div class="line"><span class="sub">Not known</span><span class="grow" /><span class="num">{change(c(), unknown(c()))}</span></div></Show>
       <p class="sub">{countedWords(c())}</p></>}</Show></Show>;
 }
