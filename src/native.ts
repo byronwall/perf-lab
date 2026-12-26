@@ -138,7 +138,7 @@ function convert(file: string, from: From): ProcessFile | string {
     const inner: string[] = []; // the system functions at the inner end, the innermost first. After them comes the code that called them.
     for (let k = 0; k < Math.min(s.pcs.length, 6); k++) { const path = images.get(imageOf(s.pcs[k])) ?? '/usr/lib/'; if (!system(path)) break; inner.push(names.get(k ? s.pcs[k] + 1 : s.pcs[k]) ?? ''); }
     if (!inner.length) return undefined;
-    if (s.pcs.slice(0, 6).some(a => SAMPLER.test(images.get(imageOf(a)) ?? ''))) return { ...io('other', 'the sampler: a fork waits until it is between two samples'), type: inner[0] };
+    if (/^__psynch_mutexwait$/.test(inner[0]) && s.pcs.slice(0, 6).some(a => SAMPLER.test(images.get(imageOf(a)) ?? ''))) return { ...io('other', 'the sampler: a fork waits until it is between two samples'), type: inner[0] };
     for (const [call, by, w] of RULES) if (call.test(inner[0]) && (!by || inner.some(n => by.test(n)))) return { ...w, type: inner[0] };
     // The kernel says that the thread waits, and no rule has the name. A new thread that has not run yet is no wait.
     const name = inner[0] || 'a system function with no name'; return s.waits && !/^_*(thread_start|start_wqthread|bsdthread)/.test(name) ? { ...io('other', `waits in ${name}`, false), type: name } : undefined;
@@ -156,7 +156,7 @@ function convert(file: string, from: From): ProcessFile | string {
     for (let t = to, slack = 5e6; t > from; slack = 1e6) {
       const near = lives.filter(l => l.end !== undefined && l.thread !== thread && !used.has(l.thread) && l.born < t && l.end >= from && l.end <= t + slack).sort((a, b) => Math.abs(a.end! - t) - Math.abs(b.end! - t))[0];
       if (near) used.add(near.thread);
-      const a = near ? Math.max(from, near.born) : from; parts.unshift({ from: a, to: near ? Math.max(t, near.end!) : t, by: near?.thread ?? -1 }); t = a; // the last sample of the wait can come before its end
+      const a = near ? Math.max(from, near.born) : from; parts.unshift({ from: a, to: near && t === to ? Math.max(t, near.end!) : t, by: near?.thread ?? -1 }); t = a; // the last sample of the wait can come before its end
     }
     return parts;
   };
@@ -169,7 +169,7 @@ function convert(file: string, from: From): ProcessFile | string {
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
     let open: { from: number; to: number; w: Wait; key: string; stack: Id } | undefined;
     const close = () => {
-      if (!open) return; const o = open; open = undefined;
+      if (!open) return; const o = open; open = undefined; o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // a wait before it went on to the end of a thread
       if (!o.w.sure) guessed++;
       const detail = o.w.sure ? o.w.detail : `${o.w.detail} [inferred]`;
       for (const p of o.w.detail === JOIN ? joined(th, o.from, o.to) : [{ from: o.from, to: o.to, by: -1 }]) {
@@ -202,6 +202,8 @@ function convert(file: string, from: From): ProcessFile | string {
     for (const x of ends.values()) if (nodes[x.first].creator === j.node) nodes[x.first].creator = n.creator;
     nodes[j.node] = { ...n, kind: 'reaction', type: 'pthread_join [inferred]', trigger: wait, io: undefined }; guessed++;
   }
+  // Main can end first, with pthread_exit. Then the program ends with its last thread.
+  if (lives[0].end !== undefined) for (const [th, e] of ends) { const t = lives[th].end ?? order[th][1].at(-1)!.t; if (t > lastNs) { lastNs = t; last = e.node; } }
   for (const f of frames) if (f.name.startsWith('0x')) { stripped = true; break; }
   const begin = us(from.first ?? startNs), stop = full && from.over ? from.over : us(lastNs), gaps: string[] = ['A native program: waits are seen each millisecond, so a shorter wait is missing, and nothing says who ended a wait.'];
   if (from.first) gaps.push(`The program replaced itself with ${basename(prog)} (exec) after ${Math.round((startNs - from.first) / 1e6)} ms. What it did before that is not shown.`);

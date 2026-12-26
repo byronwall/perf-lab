@@ -379,7 +379,7 @@ static void thread_event(unsigned event, pthread_t t, void *at, size_t n) {
 
 /* A fork copies the locks as they are. If our thread held one of libc or dyld at that moment, nothing in the child could take it, and the child
    would stop at its next printf. So a fork waits until our thread is between two ticks. */
-static void before_fork(void) { pthread_mutex_lock(&ticking); }
+static void before_fork(void) { pthread_mutex_lock(&ticking); __asm__(""); } /* no tail call: src/native.ts looks for this frame, so that the wait is not called a lock of the program */
 static void parent_forked(void) { pthread_mutex_unlock(&ticking); }
 
 static void begin(void) {
