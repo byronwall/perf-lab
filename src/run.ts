@@ -19,15 +19,17 @@ export function recorderEnv(out: string, light = false, heap = false): NodeJS.Pr
 const open = (port: number) => new Promise<boolean>(ok => { const s = connect(port, '127.0.0.1'); s.once('connect', () => { s.destroy(); ok(true); }); s.once('error', () => ok(false)); });
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
-/** A fixed piece of work, about 1 ms, and how long it took in microseconds. It runs in this process, not in the program. */
-function unit() { const t = performance.now(); let h = 1; for (let i = 0; i < 1_000_000; i++) h = Math.imul(h ^ i, 16777619); kept ^= h; return (performance.now() - t) * 1000; }
+/** Two fixed pieces of work, and how long each took in microseconds: a loop with numbers, about 1 ms, and one that makes objects, about 0.3 ms. A busy machine slows the second more: 2 times where the loop took 1.4. They run in this process, not in the program. */
+const clock = (f: () => number) => { const t = performance.now(); kept ^= f(); return Math.round((performance.now() - t) * 1000); };
+const loop = () => clock(() => { let h = 1; for (let i = 0; i < 1_000_000; i++) h = Math.imul(h ^ i, 16777619); return h; }), objects = () => clock(() => (JSON.parse(TEXT) as { k: number }[]).map(x => ({ ...x, h: x.k * 2 })).length);
+const TEXT = JSON.stringify(Array.from({ length: 1500 }, (_, k) => ({ k, name: `row ${k}` })));
 let kept = 0;
 
 /** Writes run.json, and measures the pace of the machine until the function that it returns is called. */
 export function pace(out: string, what: { title: string; command: string }): () => void {
   const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
-  for (let i = 0; i < 20; i++) unit(); // compiled before the first one counts
-  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), Math.round(unit())]); }, 100);
+  for (let i = 0; i < 30; i++) { loop(); objects(); } // compiled before the first one counts
+  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), loop(), objects()]); }, 100);
   saveInfo(out, info);
   return () => { clearInterval(beat); saveInfo(out, info); };
 }
