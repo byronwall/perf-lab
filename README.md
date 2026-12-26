@@ -1,33 +1,34 @@
-# perf-lab
+# perfly
 
 Says what every request, click or command waited for, who caused the wait, and what a fix would save.
 
 **Problem:** A profiler shows where the CPU was busy. Most slow requests are slow because they wait: for another request's code on the event loop, for a lock, for a pool with two places, for steps that run one after another. A flame graph shows none of that.
 
-**Solution:** perf-lab records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
+**Solution:** perfly records every async step of a program that you did not change, and which step let it go on. Then it walks back from the end of each request. Each microsecond gets one cause and one culprit, so the parts add up to the whole time. A replay of the recording says what a fix would save, and what then limits it.
 
 **First step:** `node src/cli.ts why -- node server.js`
 
 ## Record
 
 ```bash
-perf-lab why -- node build.js                                    # a command
-perf-lab why --port 3000 --drive 'node load.mjs' -- node server.js   # a server, and what to do with it
-perf-lab why --url http://localhost:3000 --click '#save' -- node server.js   # real clicks in Chrome, linked to the server
-perf-lab why -- python app.py                                    # Python 3.11 or later
-perf-lab attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
+perfly why -- node build.js                                    # a command
+perfly why --port 3000 --drive 'node load.mjs' -- node server.js   # a server, and what to do with it
+perfly why --url http://localhost:3000 --click '#save' -- node server.js   # real clicks in Chrome, linked to the server
+perfly why -- python app.py                                    # Python 3.11 or later
+perfly attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
 ```
 
-`perf-lab` is `node ~/Projects/perf-lab/src/cli.ts`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
+`perfly` is `node src/cli.ts` in a clone of this repository. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
 
 ## Read
 
 - `why` prints the findings, ranked by what they would save, and writes `page.html` beside the recording.
 - `page.html` opens on the timeline of all events: requests, clicks and jobs, or the steps of one command. Drag on it to zoom. A small copy stays on top: drag its window to move in time, click it to go back. Click an event to see where its time went, then click a part of it to read the cause, the code and the fix on the right. The fixes are listed there too, for the part of the time in view.
-- `perf-lab root DIR N` prints where the time of one request went.
+- `perfly root DIR N` prints where the time of one request went.
 - Memory is a lane of the timeline and of each event. Click it to open it: what the heap held, what stayed, and the large allocations with the likely function. The list Memory says what each event allocated, what collections took, and which functions make the objects.
-- `perf-lab compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two. `perf-lab page AFTER --before BEFORE` shows the same as a page.
-- `perf-lab explain DIR --json` is for a program or an agent.
+- For Node, the list Memory also says what is on the heap at the end, exactly: a map and a list of the variables with their file and line. Click one to see its size, its entries, who else holds the same data, what goes when it lets go, and the lines that fill it. This is from one heap snapshot at the end of the recording. `--no-heap` takes none.
+- `perfly compare BEFORE AFTER` says what a change did: the times, the cause that moved, the findings that are gone. It gives no verdict when the machine was busier in one of the two. `perfly page AFTER --before BEFORE` shows the same as a page.
+- `perfly explain DIR --json` is for a program or an agent.
 
 Each number says how it is known. **measured**: the recorder saw it. **inferred**: it follows from what the recorder saw. **bound**: the true value is at most this. What nothing explains is `unknown`; it is never spread over the other causes.
 
@@ -37,7 +38,7 @@ A saving is a prediction from a replay of the recording. In a test on the demo s
 
 The recorder needs no change to the program. With the SDK it can use your words. Without a recorder the SDK only calls your functions, so it can stay in the code.
 
-| | JavaScript (`sdk/js`) | Python (`sdk/python/perf_lab.py`) |
+| | JavaScript (`sdk/js`) | Python (`sdk/python/perfly.py`) |
 |---|---|---|
 | A named part | `span('render page', () => render(items))` | `with span('render page'):` |
 | A job that somebody waits for | `root('nightly totals', () => totals())` | `with root('nightly totals'):` |
@@ -50,15 +51,28 @@ With facts, the page can say "the slow 5% are the cache misses".
 
 ## What it costs, and what it cannot see
 
-- Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change with the `perf-lab` skill's `run`.
+- Node: about 10 to 25% more CPU for requests of 12 ms, and 2 to 3 times for a server that does almost nothing but await. `--light` costs less and leaves out the line of each await. Read shares and causes from a recording; time a change without the recorder.
 - A large program (over 150,000 steps) is stored with the microtasks of one burst joined.
 - Memory: Node and Chrome give the heap, the collections and what allocates. Python gives only the RAM of the process. In Node, the heap and the buffers leave out what the recorder keeps, but RAM includes it. What an event allocated is an estimate: the heap is read between steps, at most once a millisecond. A recording from before memory was added must be made again.
+- The heap snapshot: each main process of Node takes one when it ends, or when `attach` stops. The program waits for the write only. Another process reads it and stores sums: names of variables and types, places, counts and sizes, and no data of the program. Data that a CommonJS module exports under keys that are not in its code is listed as `module.exports`, without the keys. The snapshot file has no name while it is written and read, so nothing is left when a process is killed. If the reading fails, the recording is whole and says so.
+
+  | Program (M3 Pro) | On the heap | The program waits | Then the reading | RAM of the reader |
+  |---|---|---|---|---|
+  | Small | a few MB | 0.17 s | 0.07 s | |
+  | A large server, much of it long texts | 162 MB | 0.9 s | 0.8 s | up to about 560 MB |
+  | Many small objects | about 150 MB | 4.4 to 4.8 s | 3.5 s | 1.47 GB |
+
+  The number of objects sets the cost, more than their size. Almost all of the wait is V8, which makes the snapshot.
+
+  There is none with `--light`, for a heap over 1 GB, for a child process that lived less than a second (also one of `spawnSync`), for worker threads and for Chrome. A program that waits for a recorded child waits for its snapshot too. A process that ended before the recording did is listed on its own, at its own end.
+- A variable has a line only when its file is the code that ran. With tsx, Vite and other tools that change the code, it has its name and no line.
+- What stays on the heap is drawn only where full collections ran. Between two that are more than a quarter of the recording apart there is no line, and the trend needs three in the middle half.
 - Not seen: who holds Python's GIL, time in the kernel before a server reads a request (unless the caller is recorded too), other languages, and services on other machines.
 
 ## How it is built
 
 `record/` holds the recorders, which only append to a log and write one file for each process at exit. `src/load.ts` joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (slow against typical), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
 
-`pnpm test` and `pnpm check`.
+`pnpm test` and `pnpm check`. A change that the package ships needs a changeset: see [.changeset/README.md](.changeset/README.md).
 
-`site/` is the landing page, [byronwall.github.io/perf-lab](https://byronwall.github.io/perf-lab/). `pnpm site` builds it, and a push to `main` publishes it. [site/README.md](site/README.md) says how to make its recording and pictures again.
+`site/` is the landing page, [byronwall.github.io/perfly](https://byronwall.github.io/perfly/). `pnpm site` builds it, and a push to `main` publishes it. [site/README.md](site/README.md) says how to make its recording and pictures again.

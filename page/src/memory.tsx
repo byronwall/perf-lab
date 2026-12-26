@@ -7,7 +7,8 @@ import { colorOf, P } from './look.ts';
 import { fnKey } from './weights.ts';
 import { evs, stepMode, type Ev } from './evs.ts';
 import { at, go, range } from './state.ts';
-import { card, Code, Head, hideTip, Place, RootCard, Some, threadOf, tip } from './ui.tsx';
+import { card, Code, Head, hideTip, Place, RootCard, Seg, Some, threadOf, tip } from './ui.tsx';
+import { holder, KeptList, showKept, snapshot, VariableInfo } from './kept.tsx';
 import { place, short } from './lane.ts';
 import type { Id } from '../../src/recording.ts';
 
@@ -26,10 +27,10 @@ export const laneOpen = () => tracked() && at('l') === '1';
 export const eventLaneOpen = () => tracked() && at('le') === '1';
 /** The list on the right says what the open lane shows. */
 export const openLaneNow = () => { hideTip(); go({ l: 1, m: 'memory', s: undefined }); };
-export const closeLane = () => { hideTip(); go({ l: undefined, m: at('m') === 'memory' ? undefined : at('m'), s: /^[ag]:/.test(at('s') ?? '') ? undefined : at('s') }); };
+export const closeLane = () => { hideTip(); go({ l: undefined, m: at('m') === 'memory' ? undefined : at('m'), s: /^[agh]:/.test(at('s') ?? '') ? undefined : at('s') }); };
 
 /* ---------- how a number is known ---------- */
-const KNOWN = { measured: ['Measured', 'Read from the running program.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'] } as const;
+const KNOWN = { measured: ['Measured', 'Read from the running program.'], exact: ['Exact', 'Counted object by object, in a snapshot of the heap at the end of the process.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'] } as const;
 export const Tag = (p: { k: keyof typeof KNOWN; why?: string }) => <span class={`tag ${p.k}`} onPointerMove={e => tip(e, () => <><b>{KNOWN[p.k][0]}</b><div>{p.why ?? KNOWN[p.k][1]}</div></>, 260)} onPointerLeave={hideTip}>{KNOWN[p.k][0]}</span>;
 export const WHY_BIG = 'The size and the time are measured. The function is likely: it is the one that was on the CPU the most in that time.';
 
@@ -79,13 +80,19 @@ export function WhatAllocates(p: { most: number }) {
 }
 
 /* ---------- the list "Memory" ---------- */
-const Title = (p: { t: string; tag: keyof typeof KNOWN; why?: string; sub?: string }) => <div class="head"><h2>{p.t}</h2><Tag k={p.tag} why={p.why} /><Show when={p.sub}><span class="sub cut">{p.sub}</span></Show></div>;
-const Bar = (p: { name: string; note?: string; bytes: number; top: number; plus?: boolean; pick: () => void; why?: string; card?: () => JSX.Element }) => <button class="row mrow" title={p.why} {...p.card ? card(p.card) : {}} onClick={() => p.pick()}>
-  <span class="cut"><span class="strong">{p.name}</span> <span class="sub num">{p.note}</span></span><span class="num r">{p.plus ? '+' : ''}{size(p.bytes)}</span><i class="meterbar"><i style={{ width: `${p.bytes / p.top * 100}%` }} /></i></button>;
+export const Title = (p: { t: string; tag: keyof typeof KNOWN; why?: string; sub?: string }) => <div class="head"><h2>{p.t}</h2><Tag k={p.tag} why={p.why} /><Show when={p.sub}><span class="sub cut">{p.sub}</span></Show></div>;
+export const Bar = (p: { name: string; /** The name is one of the code. */ mono?: boolean; note?: string; bytes: number; top: number; plus?: boolean; pick: () => void; why?: string; card?: () => JSX.Element }) => <button class="row mrow" title={p.why} {...p.card ? card(p.card) : {}} onClick={() => p.pick()}>
+  <span class="cut"><span class={p.mono ? 'mono' : 'strong'}>{p.name}</span> <span class="sub num">{p.note}</span></span><span class="num r">{p.plus ? '+' : ''}{size(p.bytes)}</span><i class="meterbar"><i style={{ width: `${p.bytes / p.top * 100}%` }} /></i></button>;
 /** Large allocations of one function in the events of one name, as one line. The largest stands for them. */
 const together = (l: BigAt[]) => { const by = new Map<string, { b: BigAt; n: number; bytes: number }>(); for (const b of l) { const k = `${b.frame >= 0 ? fnKey(b.frame) : ''}|${b.root < 0 ? '' : data.rec.roots[b.root].name}`, had = by.get(k); if (had) { had.n++; had.bytes += b.bytes; } else by.set(k, { b, n: 1, bytes: b.bytes }); } return [...by.values()].sort((x, y) => y.bytes - x.bytes); };
+type ListOf = { of: Ev[]; open: (e: Ev) => void; keep: string };
+export const memoryMode = () => !snapshot() || at('q') === 'made' || at('t') && at('q') !== 'kept' ? 'made' : 'kept';
+/** With a snapshot there are two lists. A zoom asks what made it, because the snapshot knows only the end. */
+export function MemoryList(p: ListOf) {
+  return <Show when={snapshot()} fallback={<Made {...p} />}>{k => <><div class="modes"><Seg of={[['kept', 'What is in it'], ['made', 'What made it']]} on={memoryMode()} pick={q => go({ q }, 'replace')} /></div><Show when={memoryMode() === 'kept'} fallback={<Made {...p} />}><KeptList k={k()} keep={p.keep} /></Show></>}</Show>;
+}
 /** What made the memory, in the time that is shown. */
-export function MemoryList(p: { of: Ev[]; open: (e: Ev) => void; keep: string }) {
+function Made(p: ListOf) {
   const [t0, t1] = S.scope().range ?? [0, END()], m = mem(), ram = m.peakRam(t0, t1), gc = collected(t0, t1), made = m.madeAll(t0, t1), of = madeBy();
   const out = Math.max(0, ...data.rec.memory.filter(x => x.t >= t0 && x.t <= t1).map(x => x.buffers));
   // In a zoom, a large allocation counts only what it made inside the zoom.
@@ -107,9 +114,9 @@ export function MemoryList(p: { of: Ev[]; open: (e: Ev) => void; keep: string })
 /* ---------- one large allocation, one moment ---------- */
 /** A time in words, on the clock of what is shown: of the event that is open, else of the recording. */
 const clock = (t: number) => { const r = at('r'), d = t - (r === undefined ? 0 : data.rec.roots[+r]?.t0 ?? 0); return d < 0 ? `${ms(-d)} before it began` : `at ${ms(d)}`; };
-/** A part of the inspector that the lane selects: `g:` a large allocation, `a:` a time. */
-export const memoryPart = (s: string) => { const m = /^([ag]):(\d+)$/.exec(s); return m && tracked() && (m[1] === 'a' || bigs()[+m[2]]) ? s : undefined; };
-export const MemoryPart = (p: { s: string; open: (e: Ev) => void }) => <Show when={p.s[0] === 'g'} fallback={<Moment t={+p.s.slice(2)} open={p.open} />}><BigInfo b={bigs()[+p.s.slice(2)]} /></Show>;
+/** A part of the inspector that the lane selects: `g:` a large allocation, `a:` a time, `h:` a variable. */
+export const memoryPart = (s: string) => { const m = /^([agh]):(\d+)$/.exec(s); return m && tracked() && (m[1] === 'a' || (m[1] === 'h' ? holder(+m[2]) : bigs()[+m[2]])) ? s : undefined; };
+export const MemoryPart = (p: { s: string; open: (e: Ev) => void }) => <Show when={p.s[0] === 'g'} fallback={<Show when={p.s[0] === 'h' && holder(+p.s.slice(2))} fallback={<Moment t={+p.s.slice(2)} open={p.open} />}>{v => <VariableInfo v={v()} />}</Show>}><BigInfo b={bigs()[+p.s.slice(2)]} /></Show>;
 function BigInfo(p: { b: BigAt }) {
   const b = p.b, r = b.root >= 0 ? data.rec.roots[b.root] : undefined, inEvent = () => data.rec.roots[+at('r')!] !== undefined, gap = Math.max(b.t1 - b.t0, 2000);
   const zoom = () => go(inEvent() ? { z: range(Math.max(0, b.t0 - gap - data.rec.roots[+at('r')!].t0), b.t1 + gap - data.rec.roots[+at('r')!].t0) } : { t: range(Math.max(0, b.t0 - gap), Math.min(END(), b.t1 + gap)) });
@@ -126,9 +133,10 @@ function Moment(p: { t: number; open: (e: Ev) => void }) {
   // With nothing there at all, the program was not running.
   const none = () => now === 0 ? p.t > Math.min(...data.rec.memory.map(x => x.t)) ? 'The program had ended.' : 'Nothing was read yet.' : undefined;
   return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />{clock(p.t)}</span><div class="save"><div><strong class="num">{size(now)}</strong></div><span class="sub">{heap ? 'on the heap in all' : 'of RAM in all, with the recorder'}</span></div></div>
-    <Show when={known && now > 0} fallback={<p class="sub">{none() ?? 'No full collection had run yet, so what stays is not known.'}</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
+    <Show when={known && now > 0} fallback={<p class="sub">{none() ?? (m.collections(0, p.t).some(g => g.detail === 'major') ? 'No full collection ran near this time, so what stays is not known.' : 'No full collection had run yet, so what stays is not known.')}</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
       <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(Math.max(0, now - stays - unknown))}</dd>
-        <Show when={unknown >= 1e5}><dt>Not known</dt><dd class="num">{size(unknown)} <span class="sub">no full collection ran there</span></dd></Show></dl></Show>
+        <Show when={unknown >= 1e5}><dt>Not known</dt><dd class="num">{size(unknown)} <span class="sub">no full collection ran near it</span></dd></Show></dl></Show>
+    <Show when={snapshot() && now > 0}><p class="sub">What was in it then is not known. {snapshot()!.ended ? 'Each snapshot is from the end of its process. ' : `The snapshot is at ${ms(END())}, the end. `}<button class="link" onClick={showKept}>Show the snapshot</button></p></Show>
     <Show when={big.length}><Title t="In the second before" tag="measured" why={WHY_BIG} sub="function is likely" /><Some of={big} most={4}>{b => <Bar name={bigName(b)} note={eventName(b.root)} plus bytes={b.bytes} top={big[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>
     <Show when={open.length} fallback={<p class="sub">No {noun(1)} was open.</p>}><Head t="Open at that moment" n={open.length} sub={heap ? 'and all that each made' : 'and how far RAM rose in each'} /><Some of={open} most={5}>{e => <button class="row two" {...card(() => <RootCard i={e.root} />)} onClick={() => p.open(e)}><span class="cut">{e.name} <span class="sub num">#{e.root}</span></span><span class="num">{size(of(e))}</span></button>}</Some></Show></>;
 }

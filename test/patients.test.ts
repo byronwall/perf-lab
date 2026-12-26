@@ -1,5 +1,5 @@
 // Records the two stock patients, drives the planted faults, and asks the engine about each route.
-// The expected answers are in patients/truth.json and patients/truth-python.json. PERF_LAB_PYTHON picks the interpreter.
+// The expected answers are in patients/truth.json and patients/truth-python.json. PERFLY_PYTHON picks the interpreter.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -11,11 +11,11 @@ import { recorderEnv } from '../src/run.ts';
 import { analyze, type Analysis, type Finding, type Cause } from '../src/engine/index.ts';
 
 const repo = join(import.meta.dirname, '..');
-const want = process.env.PERF_LAB_PYTHON ?? 'python3';
+const want = process.env.PERFLY_PYTHON ?? 'python3';
 const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
 
 async function record(cmd: string[]): Promise<{ a: Analysis; out: string }> {
-  const out = mkdtempSync(join(tmpdir(), 'perf-lab-patient-'));
+  const out = mkdtempSync(join(tmpdir(), 'perfly-patient-'));
   const server = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(out), PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
   let text = '';
   const port = await new Promise<string>((ok, no) => {

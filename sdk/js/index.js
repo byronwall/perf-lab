@@ -1,5 +1,5 @@
-// Looked up at each call: `perf-lab attach` can load the recorder long after this module.
-const KEY = Symbol.for('perf-lab'), rec = () => globalThis[KEY];
+// Looked up at each call: `perfly attach` can load the recorder long after this module.
+const KEY = Symbol.for('perfly'), rec = () => globalThis[KEY];
 export const recording = () => !!rec();
 
 const args = (facts, fn) => typeof facts === 'function' ? [{}, facts] : [facts, fn];

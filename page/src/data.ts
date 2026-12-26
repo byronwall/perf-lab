@@ -70,11 +70,11 @@ const short = (t: string) => { if (!calls.size || !t.includes(' ')) return t; co
 export const callName = (io?: { detail: string }) => io ? calls.get(io.detail) ?? io.detail : '';
 
 /* ---------- places in the code ---------- */
-const RECORDER = /\/perf-lab\/record\//;
+const RECORDER = /\/perfly\/record\//;
 export const isOwn = (f: Frame) => f.kind === 'own' && !RECORDER.test(f.file) && !f.file.startsWith('async node:');
 /** The place that made a node: the innermost frame of the user's own code. -1 when there is none. */
 export const placeOf = (stack: Id): Id => { const f = site(data.rec, stack); return f >= 0 && isOwn(data.rec.frames[f]) ? f : -1; };
-export const fileOf = (f: Frame) => (f.file.split('/').pop() ?? '').replace(/^\((.*)\)$/, '$1');
+export const fileOf = (f: { file: string }) => (f.file.split('/').pop() ?? '').replace(/^\((.*)\)$/, '$1');
 /** The engine's name, so that the page and the command line say the same. A function with no name is called by its place. */
 export const fnName = (f: Id): string => nameOf(data.rec, f);
 const byPlace = (f: Id) => fnName(f).startsWith('the function at ');
@@ -87,7 +87,7 @@ export const fnText = (f: Id): string => { const x = data.rec.frames[f]; return 
 export function named(t: string): string {
   return !t.includes('anonymous') ? t : t.replace(/(^|[ (])\(?anonymous\)?((?: → [^ ]+)?) \(([^\s()]+:\d+)\)/g, '$1the function at $3$2');
 }
-export const linesAt = (f: Frame, around = 6) => {
+export const linesAt = (f: { file: string; line: number }, around = 6) => {
   const s = data.sources[f.file]?.find(s => s.from <= f.line && f.line < s.from + s.lines.length);
   if (!s) return undefined;
   const from = Math.max(s.from, f.line - around), to = Math.min(s.from + s.lines.length - 1, f.line + around);

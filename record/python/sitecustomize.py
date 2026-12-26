@@ -1,4 +1,4 @@
-"""Loads the perf-lab recorder, then the sitecustomize that this file hides, if there is one."""
+"""Loads the perfly recorder, then the sitecustomize that this file hides, if there is one."""
 import os
 import sys
 
@@ -17,10 +17,10 @@ def _next():
 
 
 # Python starts these helpers for itself. They do no work of the app.
-if os.environ.get('PERF_LAB_OUT') and not any('multiprocessing.resource_tracker' in a for a in sys.orig_argv):
+if os.environ.get('PERFLY_OUT') and not any('multiprocessing.resource_tracker' in a for a in sys.orig_argv):
     try:
-        import perf_lab_record
-        perf_lab_record.install()
+        import perfly_record
+        perfly_record.install()
     except Exception as e:  # never stop the app
-        sys.stderr.write(f'perf-lab: the recorder did not start: {e!r}\n')
+        sys.stderr.write(f'perfly: the recorder did not start: {e!r}\n')
 _next()

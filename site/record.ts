@@ -12,7 +12,7 @@ execFileSync(process.execPath, ['src/cli.ts', 'why', '--out', out, '--title', 'S
 const packed = /<script id="recording" type="text\/plain">([^<]+)<\/script>/.exec(readFileSync(join(out, 'page.html'), 'utf8'))?.[1];
 if (!packed) throw new Error('the page holds no recording');
 // The recording names files on this Mac. The site shows them as they are in the repository.
-const text = gunzipSync(Buffer.from(packed, 'base64')).toString().replaceAll(root, '/perf-lab').replaceAll(homedir(), '/home');
+const text = gunzipSync(Buffer.from(packed, 'base64')).toString().replaceAll(root, '/perfly').replaceAll(homedir(), '/home');
 if (/\/Users\/|\/var\/folders/.test(text)) throw new Error(`a local path is left: ${/.{40}(\/Users\/|\/var\/folders).{60}/.exec(text)?.[0]}`);
 const file = join(root, 'site/demo/shop.txt'); writeFileSync(file, gzipSync(text, { level: 9 }).toString('base64'));
 console.log(`${file}: ${(readFileSync(file).length / 1e6).toFixed(2)} MB`);

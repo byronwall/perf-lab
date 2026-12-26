@@ -1,15 +1,17 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { saveInfo, type RunInfo } from './load.ts';
+import type { HeapFile } from './recording.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
 
-export function recorderEnv(out: string, light = false): NodeJS.ProcessEnv {
+/** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. */
+export function recorderEnv(out: string, light = false, heap = false): NodeJS.ProcessEnv {
   const e = process.env;
-  return { ...e, PERF_LAB_OUT: resolve(out), ...(light ? { PERF_LAB_MODE: 'light' } : {}),
+  return { ...e, PERFLY_OUT: resolve(out), ...(light ? { PERFLY_MODE: 'light' } : heap ? { PERFLY_HEAP: process.execPath } : {}),
     NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
     PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
 }
@@ -31,9 +33,22 @@ export function pace(out: string, what: { title: string; command: string }): () 
 }
 
 /** Makes the folder, without the files of an older recording. */
-export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^proc-.*\.json$/.test(f)) rmSync(join(out, f)); }
+export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+$/.test(f)) rmSync(join(out, f)); }
 
-export type Options = { out: string; title?: string; light?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+/** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
+export async function heapsRead(out: string, most = 60_000) {
+  for (const f of readdirSync(out).filter(f => /^busy-\d+$/.test(f))) {
+    const file = join(out, f), heap = join(out, `heap-${f.slice(5)}.json`), end = Date.now() + most, pid = () => +readFileSync(file, 'utf8');
+    while (!existsSync(heap) && alive(pid()) && Date.now() < end) await sleep(20);
+    // A reader that hangs is ours to stop. While the file still has the pid of the program, that one writes.
+    if (!existsSync(heap) && pid() > 0 && pid() !== +f.slice(5)) try { process.kill(pid(), 'SIGKILL'); } catch {}
+    if (!existsSync(heap)) writeFileSync(heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
+    rmSync(file);
+  }
+}
+
+export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
@@ -41,7 +56,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
-  const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light), stdio: 'inherit', detached: alone });
+  const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light, !o.noHeap), stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
@@ -65,11 +80,11 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       if (o.port) while (!over && !await open(o.port)) { if (Date.now() > end) { interrupted = false; stop(); throw new Error(`port ${o.port} did not open in 60 s`); } await sleep(50); }
       if (over) throw new Error('the program ended before the requests could start');
       // A drive that fails still leaves a recording worth reading, so the server stops as usual.
-      const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perf-lab: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
+      const go = o.drive, code = typeof go === 'function' ? await go().then(() => 0, e => { console.error(`perfly: ${e.message}`); failed = true; return 0; }) : await new Promise<number>(ok => spawn('/bin/sh', ['-c', go], { stdio: ['ignore', 'inherit', 'inherit'] }).once('exit', c => ok(c ?? 1)));
       if (code) console.error(`The --drive command exited with ${code}.`);
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
-    const code = await done;
+    const code = await done; await heapsRead(o.out);
     return failed ? 1 : code;
   } finally { process.off('SIGINT', ctrlC); paced(); }
 }

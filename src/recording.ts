@@ -24,6 +24,8 @@ export type Recording = {
   memory: Memory[];
   /** What made objects on the heap, over the whole recording. Sampled, so the bytes are an estimate. */
   allocs: Alloc[];
+  /** What was on the heap at the end, for each process that has a snapshot. */
+  kept: Kept[];
 };
 
 export type Meta = {
@@ -103,12 +105,35 @@ export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
 export type Alloc = { stack: Id; bytes: number };
 
+/** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
+ *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
+export type Kept = {
+  pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
+  /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
+  /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
+  rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
+};
+/** All variables that one declaration made, such as four caches from four calls of one function. */
+export type Variable = {
+  name: string; file: string; /** 0: not found in the file. */ line: number; /** How many there are. */ times: number;
+  /** What counts for it: all that it reaches, except what a variable that reaches more has. */ bytes: number;
+  /** What goes when only these let go, which is less when others keep the same data. */ frees: number;
+  /** Of the largest of them: such as Map or the name of a class, its bytes, and its entries when they can be counted. */ largest: { what: string; bytes: number; entries?: number; /** How the entries are known: Node does not show small whole numbers. */ sure?: 'exact' | 'least' | 'most' };
+  inside: { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number }[];
+  /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
+  /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
+  /** Lines that put something in it. */ adds: number[];
+};
+
+/** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
+export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
+
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
 
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
- *  which a child reads from the environment variable PERF_LAB_ROOT or the request header `x-perf-lab-root`. */
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+ *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

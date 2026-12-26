@@ -4,20 +4,21 @@
    (src/recording.ts). Nothing is printed. A hook that fails turns itself off and leaves a line in `gaps`. */
 import { AsyncLocalStorage, createHook, executionAsyncId } from 'node:async_hooks';
 import { subscribe } from 'node:diagnostics_channel';
+import { spawn } from 'node:child_process';
 import { errorMonitor } from 'node:events';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
-import { GCProfiler, setFlagsFromString } from 'node:v8';
+import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { isMainThread, threadId } from 'node:worker_threads';
 
-const OUT = process.env.PERF_LAB_OUT;
-const ATTACH = !!process.env.PERF_LAB_ATTACH; // loaded into a program that already runs: `perf-lab attach`
-const LIGHT = process.env.PERF_LAB_MODE === 'light'; // no stack for each await
-const MOST = +(process.env.PERF_LAB_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
+const OUT = process.env.PERFLY_OUT;
+const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
+const LIGHT = process.env.PERFLY_MODE === 'light'; // no stack for each await
+const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
@@ -86,6 +87,7 @@ const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
 const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (roots.length ? undefined : ME + ':command') : `${ME}:${r}`; };
+const CHILD = 'PERFLY_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERFLY_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
 function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
@@ -118,7 +120,7 @@ function hooks() {
   const { resolve: url } = { resolve: s => String(s).split('?')[0].split('/').map(p => /^\d+$|^[0-9a-f]{8,}$|^[0-9a-f-]{32,}$/i.test(p) ? ':id' : p).join('/').replace(/[^/]+(\.(?:js|mjs|ts|tsx|jsx|css|map|svg|png|jpe?g|webp|gif|ico|woff2?|ttf))$/, '*$1') }; // files of one folder are one kind
   subscribe('http.server.request.start', ({ request: q, response: s }) => {
     if (writing || full) return;
-    const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perf-lab-root']);
+    const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perfly-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
     // Nobody waits for the end of an event stream. It is usable when it opens.
     const head = s.writeHead; s.writeHead = function (...a) { const out = head.apply(this, a); if (/^content-type: *text\/event-stream/im.test(s._header)) { roots[r].attrs.stream = 'open'; closeRoot(r, false); } return out; };
@@ -126,9 +128,9 @@ function hooks() {
     s.once('close', () => { if (!s.writableFinished && !roots[r].done) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
   });
   const calls = new WeakMap(), begin = (q, name) => calls.set(q, openSpan(name, { io: 'net' })), end = q => { const s = calls.get(q); if (s != null) { calls.delete(q); closeSpan(s); } };
-  subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perf-lab-root', r); });
+  subscribe('undici:request:create', ({ request: q }) => { begin(q, `${q.method} ${q.origin}${url(q.path)}`); const r = ref(); if (r && /\/\/(localhost|127\.|\[::1)/.test(q.origin)) q.addHeader('x-perfly-root', r); });
   for (const c of ['undici:request:trailers', 'undici:request:error']) subscribe(c, ({ request: q }) => end(q));
-  subscribe('http.client.request.created', ({ request: q }) => { const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perf-lab-root', r); }); // at `start` the headers are sent
+  subscribe('http.client.request.created', ({ request: q }) => { const r = ref(); if (r && /^(localhost|127\.|::1)/.test(q.host) && !q.headersSent) q.setHeader('x-perfly-root', r); }); // at `start` the headers are sent
   subscribe('http.client.request.start', ({ request: q }) => begin(q, `${q.method} ${q.host}${url(q.path)}`));
   subscribe('http.client.response.finish', ({ request: q }) => end(q));
 
@@ -139,7 +141,7 @@ function hooks() {
     P.spawn = function (o) {
       if (writing) return spawn.call(this, o);
       const s = openSpan([o.file, ...(o.args ?? []).slice(1)].join(' ').slice(0, 300), { io: 'child' }), r = ref();
-      if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERF_LAB_ROOT=${r}`);
+      if (r && Array.isArray(o.envPairs)) o.envPairs.push(`PERFLY_ROOT=${r}`);
       this.once('exit', code => closeSpan(s, { exit: code ?? 'signal' })); this.once(errorMonitor, () => closeSpan(s));
       return spawn.call(this, o);
     };
@@ -166,14 +168,14 @@ function hooks() {
 // ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
 let session, marks = [];
 const post = (m, p) => { let r, e; session.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(e.message); return r; };
-function perfLabMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
+function perflyMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
 /** With these settings Node loads certificates on threads of its own while the program starts. If the profiler's signals come at the same
  *  time, macOS can lose the wake-up of a lock in OpenSSL, and the program hangs for ever (19 of 400 starts on a busy Mac). So that load ends first. */
 function certificates() {
   if (!process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_EXTRA_CA_CERTS && !/--use-(system|openssl)-ca/.test(`${process.execArgv} ${process.env.NODE_OPTIONS}`)) return;
   const tls = process.getBuiltinModule('tls'); for (const k of ['bundled', 'system', 'extra']) try { tls.getCACertificates?.(k); } catch {}
 }
-function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERF_LAB_INTERVAL ?? 1000) }); post('Profiler.start'); perfLabMarker(); }
+function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERFLY_INTERVAL ?? 1000) }); post('Profiler.start'); perflyMarker(); }
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
@@ -185,10 +187,11 @@ function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) p
  *  it was, so that it can be taken off. */
 let heldSpans = 0, heldStacks = 0, gcStats = [];
 const pack = x => Buffer.from(JSON.stringify(x)); // a function of its own: here the text would stay alive during the next collection
+/** What is on the heap after a full collection. The inspector's own command collects later, not now. */
+function used() { setFlagsFromString('--expose-gc'); try { runInNewContext('gc')(); } finally { setFlagsFromString('--no-expose-gc'); } return process.memoryUsage().heapUsed; }
 function measure() {
   gcStats = collector.stop().statistics; const n = errors.length, lists = [spans, roots, holds]; if (!n) return;
   if (process.memoryUsage().heapUsed > 1e9) throw new Error('the heap is over 1 GB. Its numbers include the recorder');
-  setFlagsFromString('--expose-gc'); const gc = runInNewContext('gc'), used = () => { gc(); return process.memoryUsage().heapUsed; }; // the inspector's own command collects later, not now
   const h0 = used(), saved = lists.map(pack);
   for (const l of lists) l.length = 0; ends.clear();
   try {
@@ -197,7 +200,7 @@ function measure() {
     const texts = pack([...ids.keys()]); ids.clear(); errors.length = 0;
     heldSpans = Math.max(0, h0 - h1); heldStacks = Math.max(0, h1 - used());
     const made = JSON.parse(texts).map(stack => ({ stack })); for (const k of which) errors.push(made[k]);
-  } finally { setFlagsFromString('--no-expose-gc'); lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); }
+  } finally { lists.forEach((l, i) => { for (const x of JSON.parse(saved[i])) l.push(x); }); }
 }
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
@@ -213,8 +216,26 @@ function finish(signal) {
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
-  delete globalThis[Symbol.for('perf-lab')]; session?.disconnect(); log.length = errors.length = 0; // an attached program goes on
-  if (gaps.some(g => g.startsWith('The recording'))) try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {}
+  delete globalThis[Symbol.for('perfly')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
+  if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
+  if (READER && isMainThread && !((CHILD || process.env.PERFLY_ROOT) && end < SHORT)) snapshot();
+}
+
+/** What is on the heap, after the recording is safe in its file, so that neither its time nor its memory is in it. A snapshot holds the text of
+ *  the program. So its file has no name while it is written: it is gone when the last process that has it open ends, also when that is
+ *  killed. Another process turns it into sums, so the program waits only until it is written. `busy-*` tells perfly whom to wait for. */
+const READER = process.env.PERFLY_HEAP, SHORT = 1000; // the Node that runs perfly. A child that lived for less than SHORT ms has no snapshot: its parent would wait for it
+function snapshot() {
+  const busy = join(OUT, `busy-${ME}`), file = join(OUT, `heap-${ME}`); let fd;
+  const failed = why => writeFileSync(`${file}.json`, JSON.stringify({ failed: why }));
+  try {
+    writeFileSync(busy, `${process.pid}`);
+    if (used() > 1e9) return failed('it is over 1 GB'); // without what making the recording left behind
+    fd = openSync(file, 'wx+', 0o600); unlinkSync(file); writeHeapSnapshot(`/dev/fd/${fd}`);
+    const reader = spawn(READER, ['--import', new URL('../bin.js', import.meta.url).href, join(import.meta.dirname, '../src/read-heap.ts'), OUT, ME, `${process.pid}`], { detached: true, stdio: ['ignore', 'ignore', 'ignore', fd], env: {} });
+    reader.on('error', () => {}); reader.unref(); if (!reader.pid) return failed('its reader did not start');
+    writeFileSync(busy, `${reader.pid}`);
+  } catch (e) { try { failed(`it was not written (${e.code ?? e.name})`); } catch {} } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 // ---- at exit: the log becomes nodes and runs ----
@@ -231,7 +252,7 @@ function kindOf(type) {
  *  callback that began the burst. So a stretch of one root with no gap has one cause, and one run says as much about waits as a
  *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between, and the split between the request's own code and
  *  the queue behind that same code; the samples still name the functions. */
-const SMALL = +(process.env.PERF_LAB_SMALL ?? 150_000);
+const SMALL = +(process.env.PERFLY_SMALL ?? 150_000);
 function compact(nodes, runs, roots, spans) {
   const into = new Int32Array(nodes.length).fill(-1), times = new Uint32Array(nodes.length), keep = new Uint8Array(nodes.length);
   for (const r of runs) times[r.node]++;
@@ -263,7 +284,7 @@ function build(end, last) {
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url;
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
-    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perf-lab\/sdk\//.test(file) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
+    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perfly\/sdk\//.test(file) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
     return f;
   };
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
@@ -345,13 +366,13 @@ function build(end, last) {
   if (nodes.length > SMALL) compact(nodes, runs, R, S);
 
   attempt('CPU samples', () => {
-    perfLabMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
+    perflyMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
     for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
-    const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perfLabMarker') seen.push(t); });
+    const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perflyMarker') seen.push(t); });
     // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perf-lab/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(f => frames[f].file.includes('perfly/record/')); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
     t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
   });
   const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
@@ -360,10 +381,10 @@ function build(end, last) {
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that `w` passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perf-lab/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perfly/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
-  return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERF_LAB_ROOT : roots[i]?.parent]).filter(x => x[1])),
+  return { pid: process.pid, argv: process.argv, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 
@@ -382,6 +403,6 @@ if (OUT) {
   if (isMainThread) for (const s of ['SIGTERM', 'SIGINT', 'SIGHUP']) { const f = () => { stopped = true; if (process.listenerCount(s) > 1) return; finish(s); process.removeListener(s, f); process.kill(process.pid, s); }; process.on(s, f); }
   }
   // The SDK finds the recorder here. Without the recorder, the SDK does nothing.
-  globalThis[Symbol.for('perf-lab')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
+  globalThis[Symbol.for('perfly')] = { openRoot, closeRoot, openSpan, closeSpan, resource, ask, grant, release, inRoot, inSpan, enterRoot(k, r) { keys.set(k); put(ENTER, keys.get(k), r, 0, now()); }, leave(k) { put(LEAVE, keys.get(k), 0, 0, now()); keys.delete(k); },
     note(facts) { const r = current(); if (r >= 0) Object.assign(roots[r].attrs, facts); }, usable() { const r = current(); if (r >= 0) closeRoot(r, false); }, handoff: () => handoffs++, stop: () => finish() };
 }

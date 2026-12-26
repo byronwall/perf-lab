@@ -1,12 +1,12 @@
-# perf-lab
+# perfly
 
 > Records a Node, Python or browser program without a change to its code, says what each request, click or command waited for and who caused it, and predicts what a fix would save. macOS, Node 24. Everything stays on the machine.
 
-Source: https://github.com/byronwall/perf-lab
+Source: https://github.com/byronwall/perfly
 
 ## Set up
 
-git clone https://github.com/byronwall/perf-lab && cd perf-lab && pnpm install && pnpm build
+git clone https://github.com/byronwall/perfly && cd perfly && pnpm install && pnpm build
 
 ## Use it from an agent
 

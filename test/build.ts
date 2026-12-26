@@ -6,7 +6,7 @@ export function builder(threads = 1) {
   const rec: Recording = {
     meta: { title: 'test', command: '', date: '', end: 0, machine: '', gaps: [] },
     threads: Array.from({ length: threads }, (_, i) => ({ name: `t${i}`, pid: 1, runtime: 'node' as const, loop: true })),
-    roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [],
+    roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [],
   };
   const node = (kind: Node['kind'], root: Id, init: number, creator: Id, more: Partial<Node> = {}): Id =>
     rec.nodes.push({ kind, type: kind, init: ms(init), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...more }) - 1;

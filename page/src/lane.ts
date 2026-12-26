@@ -36,13 +36,14 @@ const HEAD = 52;
 
 export type Lane = {
   c: CanvasRenderingContext2D; p: ReturnType<typeof P>; left: number; right: number; top: number; base: number; end: number;
-  win: [number, number]; x: (t: number) => number; hi: Float64Array; stays: (t: number) => number; peak: number;
-  marks: Mark[]; makers: Maker[]; rowsName: string; picked?: number;
+  win: [number, number]; x: (t: number) => number; hi: Float64Array; stays: (t: number) => number; /** Whether `stays` says something at a time. */ knows: (t: number) => boolean; peak: number;
+  marks: Mark[]; makers: Maker[]; rowsName: string; picked?: number; /** When each snapshot was taken. */ snaps: number[];
 };
 /** The height of a number of bytes. */
 export const heightOf = (top: number, base: number, peak: number) => (v: number) => base - v / (peak * 1.03 || 1) * (base - top - HEAD);
 export const chartTop = (top: number) => top + HEAD;
 
+const UNKNOWN = 'No full collection near: what stays is not known';
 export function openLane(q: Lane): { flags: Flag[]; boxes: Box[] } {
   const { c, p, left: L, right, top, base, win, x } = q, pw = right - L, n = q.hi.length, sw = pw / n, Y = heightOf(top, base, q.peak);
   // It covers the bands of the long runs, which go through the lanes above.
@@ -57,11 +58,24 @@ export function openLane(q: Lane): { flags: Flag[]; boxes: Box[] } {
   c.fillStyle = p.memory; c.globalAlpha = 0.36; c.beginPath(); c.moveTo(L, base);
   for (let i = 0; i < n; i++) { c.lineTo(L + i * sw, Y(q.hi[i])); c.lineTo(L + (i + 1) * sw, Y(q.hi[i])); }
   c.lineTo(right, base); c.fill();
-  c.globalAlpha = 0.95; c.beginPath(); c.moveTo(L, base);
-  for (let i = 0; i <= n; i += 2) c.lineTo(L + i * sw, Y(Math.min(q.hi[Math.min(n - 1, i)], q.stays(win[0] + i / n * (win[1] - win[0])))));
-  c.lineTo(right, base); c.fill(); c.globalAlpha = 1; c.fillStyle = p.line; c.fillRect(L, base, pw, 1);
+  // Where nothing tells what stays there is no dark area, and the gap says so: it must not look like zero.
+  const gaps: [number, number][] = []; let from = -1;
+  c.globalAlpha = 0.95;
+  for (let i = 0, open = false; i <= n; i += 2) {
+    const t = win[0] + i / n * (win[1] - win[0]), px = L + i * sw, known = q.knows(t), top = known ? Y(Math.min(q.hi[Math.min(n - 1, i)], q.stays(t))) : base;
+    if (known && !open) { c.beginPath(); c.moveTo(px, base); if (from >= 0) gaps.push([from, px]); from = -1; }
+    if (known) c.lineTo(px, top);
+    if (open && (!known || i + 2 > n)) { c.lineTo(known ? px : px - 2 * sw, base); c.fill(); }
+    if (!known && from < 0 && q.hi[Math.min(n - 1, i)] > 0) from = px;
+    open = known;
+  }
+  if (from >= 0) gaps.push([from, right]);
+  c.globalAlpha = 1; c.fillStyle = p.subtle; c.textAlign = 'center';
+  for (const [a, b] of gaps) if (b - a > c.measureText(UNKNOWN).width + 24) c.fillText(UNKNOWN, (a + b) / 2, base - 9);
+  c.fillStyle = p.line; c.fillRect(L, base, pw, 1);
+  c.fillStyle = p.ink; for (const t of q.snaps) if (t >= win[0] && t <= win[1]) c.fillRect(Math.max(L, Math.min(right, x(t)) - 2), top + 21, 2, base - top - 20);
 
-  const flags = place(q.marks.map(m => { const t = `+${size(m.bytes)} ${short(m.name, 24)}`, mx = Math.max(L + 4, Math.min(right - 4, x(m.t))); return { i: m.i, mx, y: Y(m.v), t, w: c.measureText(t).width }; }), L, right)
+  const flags = place(q.marks.map(m => { const t = `+${size(m.bytes)} ${short(m.name, 24)}`, mx = Math.max(L + 4, Math.min(right - 4, x(m.t))); return { i: m.i, mx, y: Y(m.v), t, w: c.measureText(t).width }; }), L, q.snaps.length ? right - 6 : right)
     .map(f => ({ i: f.i, x: f.mx, y: f.y, t: f.t, tx: f.tx, ty: top + 28 + f.row * 13, w: f.row < 0 ? 0 : f.w }));
   c.lineWidth = 1; c.strokeStyle = p.faint;
   for (const f of flags) if (f.w) { c.beginPath(); c.moveTo(Math.round(f.x) + 0.5, f.ty + 6); c.lineTo(Math.round(f.x) + 0.5, f.y - 9); c.stroke(); }

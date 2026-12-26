@@ -1,4 +1,4 @@
-/** Records what a page does, in Chrome: `perf-lab why --url URL`. The steps come from record/browser.js, the tasks, rendering and GC from
+/** Records what a page does, in Chrome: `perfly why --url URL`. The steps come from record/browser.js, the tasks, rendering and GC from
  *  Chrome's trace, the functions from its sampling profiler, and the network times from the network service. */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -26,7 +26,7 @@ const seen = (selector: string) => `[...document.querySelectorAll(${JSON.stringi
 
 export async function visit(v: Visit): Promise<void> {
   mkdirSync(v.out, { recursive: true });
-  const dir = mkdtempSync(join(tmpdir(), 'perf-lab-chrome-')), size = (v.size ?? '1480x900').split('x').map(Number), env = { ...process.env }; delete env.NODE_OPTIONS;
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-chrome-')), size = (v.size ?? '1480x900').split('x').map(Number), env = { ...process.env }; delete env.NODE_OPTIONS;
   const chrome = spawn(chromePath(v.show), [...(v.show ? [] : ['--headless']), '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
   try {
     const ws = await new Promise<string>((ok, no) => { let t = ''; chrome.stderr!.on('data', d => { const m = /ws:\/\/\S+/.exec(t += d); if (m) ok(m[0]); }); chrome.once('exit', () => no(new Error('Chrome did not start: ' + t.slice(-300)))); chrome.once('error', no); });
@@ -47,8 +47,8 @@ export async function visit(v: Visit): Promise<void> {
     on.set('Network.loadingFinished', over); on.set('Network.loadingFailed', over);
     const settle = async (least = 250) => { await sleep(least); for (const end = Date.now() + 15_000; (busy > 0 || Date.now() - quiet < 200) && Date.now() < end;) await sleep(30); };
 
-    const left = new Map<string, Taken>(); on.set('Runtime.bindingCalled', p => { if (p.name === '__perfLabLeft') { const t = JSON.parse(p.payload) as Taken; left.set(t.doc, t); } });
-    await cdp('Page.enable'); await cdp('Network.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perfLabLeft' });
+    const left = new Map<string, Taken>(); on.set('Runtime.bindingCalled', p => { if (p.name === '__perflyLeft') { const t = JSON.parse(p.payload) as Taken; left.set(t.doc, t); } });
+    await cdp('Page.enable'); await cdp('Network.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perflyLeft' });
     if (!v.show) await cdp('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8') });
@@ -61,9 +61,9 @@ export async function visit(v: Visit): Promise<void> {
     await settle();
 
     let taken: Taken | undefined;
-    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfLab.take()'); } catch { if (gone) break; } } }
+    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfly.take()'); } catch { if (gone) break; } } }
     for (const c of v.click) {
-      try { await until(c); } catch (e) { console.error(`perf-lab: ${(e as Error).message}. The recording ends here.`); break; }
+      try { await until(c); } catch (e) { console.error(`perfly: ${(e as Error).message}. The recording ends here.`); break; }
       const [x, y] = await js(`(()=>{const e=${seen(c)};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
       const at = { x, y, button: 'left', clickCount: 1 };
       await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved', button: 'none' }); await sleep(60);
@@ -71,7 +71,7 @@ export async function visit(v: Visit): Promise<void> {
       await settle(300);
     }
     if (gone) throw new Error('the browser closed before its trace could be read. End the recording with Ctrl-C.');
-    taken = await js('__perfLab.take()') as Taken; left.set(taken.doc, taken);
+    taken = await js('__perfly.take()') as Taken; left.set(taken.doc, taken);
     const { profile } = await cdp('Profiler.stop'), made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
     for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify(build(t, events, profile, order, v.url, made)));
@@ -83,7 +83,7 @@ const RENDER: Record<string, string> = { Layout: 'Layout', UpdateLayoutTree: 'St
 
 export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
-  const mark = events.filter(e => e.name === `perf-lab-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
+  const mark = events.filter(e => e.name === `perfly-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
   const start = us(0), during = (t: number) => t >= start && t <= us(p.end); net = net.filter(q => during(ut(q.at)));
   const main = events.filter(e => during(ut(e.ts)) && e.pid === mark.pid && e.tid === mark.tid && e.ph === 'X').sort((a, b) => a.ts - b.ts || (b.dur ?? 0) - (a.dur ?? 0));
