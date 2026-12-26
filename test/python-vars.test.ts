@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { counted, leftByCount } from '../src/counted.ts';
 import { load } from '../src/load.ts';
 import { record, recorderEnv } from '../src/run.ts';
 
@@ -162,4 +163,96 @@ subprocess.Popen([sys.executable, 'worker.py']).wait()
   assert.equal(rec.meta.unread, 1);
   const worker = rec.kept.find(k => k.variables[0].name === 'ROWS')!;
   assert.ok(rec.meta.end - worker.end < worker.walk!.took, `the walk of ${worker.walk!.took} is not in the recording`);
+});
+
+// Each count is known from the source: 60 rounds, and in each one all events run at the same time.
+const EVENTS = `import asyncio, collections, threading
+import perfly
+NOTES, ROOMS, CACHE, SWAP, STARTED = {}, {}, {}, {}, {}
+ITEMS, WORK, DIRECT, PLAIN = [], [], [], []
+OLD = [0] * 7
+class Registry:
+    names = []
+todo = collections.deque()
+def event(fn):
+    async def run(i):
+        with perfly.root(fn.__name__):
+            await fn(i)
+    return run
+@event
+async def note(i):
+    await asyncio.sleep(0); NOTES[i] = {'text': 'n' * 100}; await asyncio.sleep(0); OLD.append(i)
+@event
+async def read(i):
+    for _ in range(3):
+        await asyncio.sleep(0); len(NOTES); sum(map(len, ROOMS.values()))
+@event
+async def join(i):
+    if i < 5: ROOMS[i] = []
+    Registry.names.append(i)
+@event
+async def post(i):
+    await asyncio.sleep(0); ROOMS[i % 5].append('m' * 100)
+@event
+async def fill(i):
+    CACHE[i] = i
+    if i < 20: SWAP[i] = str(i)
+@event
+async def evict(i):
+    await asyncio.sleep(0)
+    if len(CACHE) > 10: del CACHE[next(iter(CACHE))]
+    if i >= 30: SWAP[i] = str(i); del SWAP[next(iter(SWAP))]
+@event
+async def replace(i):
+    global ITEMS
+    if i == 30: ITEMS = [str(k) * 300 for k in range(3)]
+async def works(q):
+    while True: WORK.append(await q.get())
+async def drains(ready):
+    while True:
+        await ready.wait(); ready.clear()
+        while todo: DIRECT.append(todo.popleft())
+def ask(name):
+    async def run(i):
+        with perfly.root(name):
+            if not STARTED:
+                STARTED.update(q=asyncio.Queue(), r=asyncio.Event()); STARTED['t'] = [asyncio.create_task(works(STARTED['q'])), asyncio.create_task(drains(STARTED['r']))]
+            STARTED['q'].put_nowait(name); todo.append(name); STARTED['r'].set(); await asyncio.sleep(0)
+    return run
+async def main():
+    await asyncio.sleep(.12)
+    for i in range(60):
+        await asyncio.gather(*(f(i) for f in (note, read, join, post, fill, evict, replace, ask('ask.a'), ask('ask.b'))))
+asyncio.run(main())
+gate = threading.Barrier(2)
+def spin():
+    with perfly.root('spin'):
+        gate.wait()
+        for _ in range(2000):
+            for _ in range(2000): pass
+            PLAIN.append(1)
+threads = [threading.Thread(target=spin) for _ in range(2)]
+for t in threads: t.start()
+for t in threads: t.join()
+`;
+
+test('which event filled a variable: each count is the one that the source gives, or not known', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'events.py'), out = join(dir, 'out');
+  writeFileSync(file, EVENTS);
+  const env = recorderEnv(out, false, true);
+  execFileSync(python, [file], { env: { ...env, PYTHONPATH: `${env.PYTHONPATH}:${join(import.meta.dirname, '../sdk/python')}`, PERFLY_COUNT_MS: '60000' } });
+  const rec = load(out), [k] = rec.kept, of = (name: string) => counted(rec, k.pid, k.variables.find(v => v.name === name)!)!;
+  const by = (name: string) => Object.fromEntries(of(name).of.map(x => [x.name, [x.added, x.removed]])), lost = (name: string) => Object.fromEntries(of(name).lost.map(x => [x.why, x.added]));
+  rmSync(dir, { recursive: true });
+  assert.deepEqual([by('NOTES'), lost('NOTES'), of('NOTES').one?.name], [{ note: [60, 0] }, {}, 'note']);
+  assert.deepEqual([by('Registry.names'), of('Registry.names').one?.name], [{ join: [60, 0] }, 'join']);
+  assert.deepEqual([by('OLD'), lost('OLD'), of('OLD').one], [{ note: [60, 0] }, { before: 7 }, undefined]);
+  assert.deepEqual([by('ROOMS'), of('ROOMS').exact, of('ROOMS').one], [{ join: [5, 0] }, true, undefined], 'another event filled the lists inside, so join does not have the bytes');
+  assert.deepEqual([by('CACHE'), of('CACHE').exact], [{ fill: [60, 0], evict: [0, 50] }, false]);
+  assert.deepEqual([by('SWAP'), of('SWAP').exact, of('SWAP').one], [{ fill: [20, 0] }, false, undefined], 'evict put others in their place, which no length shows');
+  assert.deepEqual([by('ITEMS'), lost('ITEMS')], [{}, { before: 3 }], 'the entries of a new list are not the work of the event that is seen first');
+  assert.deepEqual([by('WORK'), by('DIRECT')], [{}, {}], 'a worker adds for others');
+  // Two threads that never wait: what one of them added is not told from the other. No count can be more than the truth.
+  const plain = of('PLAIN'); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), plain.entries); assert.ok(lost('PLAIN').both > 0);
+  assert.equal(leftByCount(rec, { variables: k.variables.map(v => ({ ...v, pid: k.pid, end: k.end })) }).find(x => x.name === 'join')?.variables.includes('ROOMS'), false);
 });

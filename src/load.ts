@@ -12,9 +12,10 @@ export function load(folder: string): Recording {
   const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), zero = Math.min(...processes.map(([, p]) => p.start));
   const heaps = new Map<string, HeapFile>(); for (const [key] of processes) { const file = join(folder, `heap-${key}.json`); if (existsSync(file)) heaps.set(key, JSON.parse(readFileSync(file, 'utf8'))); }
   const cut = without(processes, new Map([...heaps].flatMap(([key, h]) => 'kept' in h && h.kept.walk ? [[key, h.kept.walk.took]] : []))), rec = merge(processes, info, cut);
+  let next = 0;
   for (const [key, p] of processes) {
-    const h = heaps.get(key); if (!h) continue;
-    if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => v.lengths ? { ...v, lengths: v.lengths.map(([t, n]): [number, number] => [cut.at(key, t) - zero, n]) } : v), end: cut.at(key, p.end) - zero }); else if ('failed' in h) rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
+    const h = heaps.get(key), node = next; next += p.nodes.length; if (!h) continue; // `node`: where the nodes of this process begin
+    if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => ({ ...v, ...(v.lengths ? { lengths: v.lengths.map(([t, n]): [number, number] => [cut.at(key, t) - zero, n]) } : {}), ...(v.counts ? { counts: { ...v.counts, steps: v.counts.steps.map(([n, a, r]): [Id, number, number] => [n < 0 ? n : n + node, a, r]) } } : {}) })), end: cut.at(key, p.end) - zero }); else if ('failed' in h) rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
   }
   return rec;
 }

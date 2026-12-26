@@ -193,7 +193,7 @@ def forget():
     slots.clear()
     groups.clear()
     on[0] = crediting[0] = strange[0] = narrow[0] = False
-    edges[:] = 0, 0.0, 0.0
+    edges[:] = 0, 0.0, 0.0, 0
 
 
 # ---------------------------------------------------------------- which run made it longer
@@ -204,15 +204,17 @@ def forget():
 
 BETWEEN, BOTH, UNREAD = -1, -2, -3  # in place of a step: no run, two threads or more, and not read to keep the cost low
 MOST_WATCHED = 32
-BUDGET, START = .01, .01  # of the processor time of the program, and seconds that are free: one time, and too little to see
+BUDGET = .01  # of the processor time of the program
+START = float(os.environ.get('PERFLY_COUNT_MS') or 10) / 1000  # seconds that are free, one time
 held = _thread.RLock()  # one edge at a time. A signal handler can enter again on the same thread
 looking = _thread.allocate_lock()
 active = {}  # thread -> the step that it runs
 slots = {}  # as in `series` -> Slot
+holders = {}  # as in `series` -> (the dict that has it, its type), from the last look
 groups = []  # [length of the type, what gives the values, the dict, their names, their Slots, their lengths], one for each dict and type
 on, crediting, strange, narrow = [False], [False], [False], [False]  # strange: a thread was seen that the recorder does not know. narrow: watch only what grew
 failed = [None]  # why the lengths are not read any more
-edges = [0, 0.0, 0.0]  # since the last look, seconds of one, seconds of all so far
+edges = [0, 0.0, 0.0, 0]  # since the last look, seconds of one, seconds of all so far, how many are free until the next look
 
 LENGTH = dict(LENGTHS)
 ATOMS = frozenset(id(t) for t in (str, bytes, int, float, complex, bool, type(None)))  # by id: the hash of a class can be code of the program
@@ -325,6 +327,8 @@ def enter(thread, step):
                 catch_up()
             except Exception as e:  # such as no memory or a full stack. The program must not see it
                 on[0], strange[0], failed[0] = False, True, type(e).__name__
+            if edges[0] > edges[3]:
+                on[0] = False
             if step is None:
                 active.pop(thread, None)
             else:
@@ -386,7 +390,9 @@ def count(slot, o, who):
 def watch(now):
     """After each look: what is new, what got another container, and whether the cost lets us go on. `now`: key -> (dict, type)."""
     cpu = time.process_time()
+    global holders
     with held:
+        holders = now
         was = on[0]
         if was:
             catch_up()
@@ -413,7 +419,8 @@ def watch(now):
                     slot.order = None  # one came and one went inside one run
         edges[2] += edges[0] * edges[1]
         edges[0] = 0
-        on[0] = failed[0] is None and edges[2] <= START + BUDGET * cpu
+        free = START + BUDGET * cpu - edges[2]
+        on[0] = failed[0] is None and free > 0
         if not on[0] or len(slots) > MOST_WATCHED:
             narrow[0] = True
         if on[0]:
@@ -429,6 +436,7 @@ def watch(now):
                 had = tuple(s.n for s in g[4])
                 g[5] = had + had[:len(had) == 1]
             edges[1] = cost()
+            edges[3] = free / edges[1]
 
 
 def cost():
@@ -442,21 +450,22 @@ def cost():
     return best + 1.2e-7
 
 
-def counts(at):
-    """For the recording: what each variable had at first, and what each step added and took away. `at`: step -> its place in the file."""
+def stop(at):
+    """The last edge. `at`: step -> its place in the recording. From now on a Slot has places."""
     with held:
         if on[0]:
             catch_up()
         on[0] = False
-        out = []
-        for s in slots.values():
+        for key, s in slots.items():
+            o = holders[key][0].get(key[1])
+            if id(o) == s.id:
+                count(s, o, UNREAD)  # nothing, unless it was not read since the last look
             steps = {}
             for step, (added, removed) in s.steps.items():
                 x = steps.setdefault(at.get(step, BETWEEN) if step >= 0 else step, [0, 0])
                 x[0] += added
                 x[1] += removed
-            out.append({'before': s.before, 'steps': [[k, *x] for k, x in steps.items()]})
-        return out
+            s.steps = steps
 
 
 # ---------------------------------------------------------------- the code
@@ -747,9 +756,10 @@ def kept(limit, t, stopped=False):
             out['lengths'] = s + [(looked[1], last)] if looked[1] > s[-1][0] else s[:]
             if n is not None and n != last:
                 out['lengths'].append((t, n))
-        if g['of'][big] in slots and not over():
-            same, whole = slots[g['of'][big]].same(value)
-            out['counts'] = {'at': list(slots).index(g['of'][big]), 'same': same, 'whole': whole}
+        slot = slots.get(g['of'][big])
+        if slot and slot.id == id(value) and not over():
+            same, whole = slot.same(value)
+            out['counts'] = {'before': slot.before, 'steps': [[i, *x] for i, x in slot.steps.items()], 'same': same, 'whole': whole}
         return out
 
     out = [one(k) for k in top]

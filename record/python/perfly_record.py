@@ -389,7 +389,7 @@ class Root:
 
 def open_root(kind, name, t0, first, parent=None):
     if VARS and not roots:
-        perfly_vars.looked[0] = 0  # the first event: what is in the variables before it is not its work
+        perfly_vars.looked[0] = perfly_vars.classes[0] = 0  # the first event: what is in the variables before it is not its work
         attempt('variables', perfly_vars.look, now())
     r = Root(kind, name, t0, first)
     with lock:
@@ -448,6 +448,7 @@ def end_root(ts, i, root=CMD, failed=False):
 
 enter = perfly_vars.enter if VARS else lambda thread, step: None  # each edge of a run. `begin` calls it, and so does what ends a run without it
 IDLE, NO_RUN = None, perfly_vars.BETWEEN
+active, counting = perfly_vars.active, perfly_vars.on
 
 
 def parked(fn):
@@ -460,7 +461,7 @@ def parked(fn):
             tid = tls.state.tid
         except AttributeError:
             return fn(*a, **k)
-        step = perfly_vars.active.get(tid, IDLE)
+        step = active.get(tid, IDLE)
         if step is IDLE:  # such as an event loop between its callbacks
             return fn(*a, **k)
         enter(tid, IDLE)
@@ -1128,13 +1129,19 @@ def hook_asyncio(asyncio):
             if ts.settles:
                 ts.settles = {}
             ts.node, ts.root, ts.settled, ts.io, ts.running = n, root, settled, reader is not None, True
-            enter(ts.tid, n)
+            if counting[0]:
+                enter(ts.tid, n)
+            else:  # the same without a call: this is the most frequent edge
+                active[ts.tid] = n
             ts.t0 = (clock() + OFF) // 1000
             try:
                 return orig(self)
             finally:
                 t1 = (clock() + OFF) // 1000
-                enter(ts.tid, IDLE)
+                if counting[0]:
+                    enter(ts.tid, IDLE)
+                else:
+                    active.pop(ts.tid, None)
                 runs.extend((ts.node, ts.tid, ts.t0, t1, ts.turn))
                 ts.last, ts.end = ts.node, t1
                 ts.running = ts.io = False
@@ -2108,6 +2115,12 @@ def hook_selectors(m):
             patch('selectors', cls, 'select', lambda orig: blocking('other', 'select', lambda a, k: 'whichever socket is ready first')(parked(orig)))
 
 
+def hook_poll(m):
+    # socketserver waits here. That wait is not a step of the recording, but another thread can run in it.
+    if VARS and hasattr(m, '_PollLikeSelector'):
+        patch('selectors', m._PollLikeSelector, 'select', parked)
+
+
 def hook_select(m):
     patch('select', m, 'select', lambda orig: blocking('other', 'select', lambda a, k: 'whichever socket is ready first')(parked(orig)))
 
@@ -2328,7 +2341,7 @@ HOOKS = {
     'socket': hook_socket,
     'ssl': hook_ssl,
     'select': hook_select,
-    'selectors': hook_selectors,
+    'selectors': lambda m: (hook_selectors(m), hook_poll(m)),
     'http.client': hook_http_client,
     'http.server': hook_http_server,
     'urllib.request': hook_urllib,
@@ -2817,6 +2830,8 @@ def write(unread):
                 o['io']['done'] = r[DONE]
         if r[HOLD] in hold_at:
             o['hold'] = hold_at[r[HOLD]]
+        if n in takers:
+            o['took'] = True
         out_nodes.append(o)
     out_runs = sorted((runs[i:i + 5] for i in range(0, len(runs), 5)), key=lambda r: (r[1], r[2], r[3]))
     out_samples = sorted((samples[i:i + 5] for i in range(0, len(samples), 5)), key=lambda s: (s[0], s[1]))
@@ -2831,6 +2846,7 @@ def write(unread):
     for pid, (line, is_python) in children.items():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
+    perfly_vars.stop(at)
     if perfly_vars.failed[0]:
         gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
     out = {
@@ -2849,7 +2865,7 @@ def write(unread):
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
-        **({'unread': True} if unread else {'counts': perfly_vars.counts(at), 'takers': [at[n] for n in takers if n in at]} if VARS else {}),
+        **({'unread': True} if unread else {}),
     }
     for s in out['spans']:
         if 'hold' in s['attrs']:

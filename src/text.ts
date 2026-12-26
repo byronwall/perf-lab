@@ -1,6 +1,7 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict, type Keeps } from './memory.ts';
 import { filledBy, fillers, hasEvents, leftBehind, restsOn } from './likely.ts';
+import { countedText } from './counted.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Finding } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
@@ -28,6 +29,7 @@ export function overview(a: Analysis, most = 8): string {
     for (const [i, v] of kept.variables.slice(0, 3).entries()) if (of[i].of.length) out.push(`  ${v.name} is likely filled by ${fillers(of[i])}. ${restsOn(of[i], v)}`); else out.push(`  Which event fills ${v.name}: ${restsOn(of[i], v)[0].toLowerCase()}${restsOn(of[i], v).slice(1)}`);
     out.push(`  Left behind, likely: ${[...l.rows.slice(0, 3).map(r => `${r.name || 'code outside any event'} ${size(r.bytes)}`), ...(l.rows.length > 3 ? [`others ${size(l.rows.slice(3).reduce((s, r) => s + r.bytes, 0))}`] : []), `not known ${size(l.unknown)}`].join(', ')}, of ${size(l.total)} in variables`);
   }
+  if (kept) out.push(...countedText(rec, kept));
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);

@@ -14,7 +14,7 @@ export const filled = (v: Holder) => { let f = cache.get(v); if (!f) cache.set(v
 export const tellsEvents = once(() => hasEvents(data.rec));
 const numberOf = once(() => { const n = new Map<string, number>(); for (const r of data.rec.roots) n.set(r.name, (n.get(r.name) ?? 0) + 1); return n; });
 /** Shows the only event of a name, or all of them. */
-const show = (name: string, root: Id) => { hideTip(); if (numberOf().get(name) === 1) openRoot(root); else go({ k: name, m: 'events', s: undefined }); };
+export const show = (name: string, root: Id) => { hideTip(); if (numberOf().get(name) === 1) openRoot(root); else go({ k: name, m: 'events', s: undefined }); };
 const WHY = 'The event that ran the code that adds to it. That code was seen in the CPU samples, or where async work began. It is a good place to look, not a proof.';
 
 export function FilledBy(p: { v: Holder }) {
