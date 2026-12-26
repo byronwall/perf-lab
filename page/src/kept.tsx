@@ -59,25 +59,27 @@ const cells = (k: Keeps) => packed(k, k.variables.map(v => ({ t: v.name, note: w
 
 /* ---------- by type ---------- */
 /** One row of the list by type: a row of the recording, or what no object holds. */
-type Typed = { t: string; mono: boolean; count: string; note: string; bytes: number; why: string; inside: Inside[] };
+type Typed = { t: string; mono: boolean; count: string; /** More than one type can have these fields. */ like?: boolean; /** Where it is from, when two rows have one name. */ note: string; bytes: number; why: string; inside: Inside[] };
+const COUNTED = 'Only objects that a variable keeps are counted. Others are in No variable found.';
 const HOLDS = 'Its size is the objects, and the text, numbers, lists and tables that they hold. The other objects that they point to are not in it. What two hold counts for one.';
 const LOOSE = 'What no object with fields holds: a list, a Map or a text that a variable has itself, and what is in it, up to the next object.';
 const typeName = (r: TypeRow) => r.what === 'fields' ? `{ ${r.fields!.slice(0, 3).join(', ')}${r.fields!.length + r.more! > 3 ? ', …' : ''} }` : r.what === 'other' ? 'Other objects' : r.name || 'Objects of a class';
 const whyType = (r: TypeRow) => r.what === 'type' ? `${r.like ? 'More than one type has these fields. One is' : 'This type has these fields:'} ${r.name} in ${placeOf(r)}. A snapshot does not know types.`
   : r.what === 'class' ? `Objects of a class${r.name ? '' : ' whose name is not in its code'}${r.file && !r.file.startsWith('node:') ? `, in ${placeOf({ file: r.file, line: 0 })}` : r.file ? ', of Node' : ''}.`
-  : r.what === 'fields' ? `No type of the project has these fields.${r.fields!.length + r.more! > 3 ? ` ${r.fields!.join(', ')}${r.more ? ` and ${count(r.more)} more` : ''}.` : ''} A snapshot can leave out fields with numbers.`
+  : r.what === 'fields' ? `${r.fields!.length + r.more! === 1 ? 'One visible field does not tell the type.' : `No type that the program loads or imports fits these fields.${r.fields!.length + r.more! > 3 ? ` ${r.fields!.join(', ')}${r.more ? ` and ${count(r.more)} more` : ''}.` : ''}`} A snapshot can leave out fields with numbers.`
   : 'Their fields are not all names in the code, or a snapshot shows none. Keys of data stay out of the recording.';
 function typed(t: ByType): Typed[] {
   const names = t.rows.map(typeName);
   return [...t.rows.map((r, i): Typed => {
     // Two rows with one name say where each is from.
     const twice = names.indexOf(names[i]) !== names.lastIndexOf(names[i]), from = twice && r.file ? placeOf(r.what === 'type' ? r : { file: r.file, line: 0 }) : twice && r.fields ? many(r.fields.length + r.more!, 'field') : '';
-    return { t: names[i], mono: r.what === 'type' || r.what === 'fields' || !!r.name, count: `×${count(r.n)}`, note: [r.like ? 'or a type like it' : '', from].filter(Boolean).join(' '), bytes: r.bytes, why: `${whyType(r)} ${HOLDS}`, inside: r.inside };
+    return { t: names[i], mono: r.what === 'type' || r.what === 'fields' || !!r.name, count: `×${count(r.n)}`, like: r.what === 'type' && r.like, note: from, bytes: r.bytes, why: `${whyType(r)} ${HOLDS} ${COUNTED}`, inside: r.inside };
   }), { t: 'Lists, tables and text', mono: false, count: '', note: '', bytes: t.loose.bytes, why: LOOSE, inside: t.loose.inside }].filter(r => r.bytes > 0).sort((x, y) => y.bytes - x.bytes);
 }
-const typeCells = (k: Keeps, t: ByType) => packed(k, typed(t).map(r => ({ t: r.t, note: `${r.count ? `${[r.count, r.note].filter(Boolean).join(' ')}. ` : ''}${r.why}`, bytes: r.bytes, solid: true, kids: kids(r.inside) })), { t: 'Other types', bytes: t.smaller.bytes });
-const told = (r: Typed, total: number) => ({ onPointerMove: (e: PointerEvent) => tip(e, () => <><b>{r.t} <span class="right">{size(r.bytes)}</span></b><div class="sub">{r.count} {r.note}</div><div>{r.why}</div><div>{pct(r.bytes / total)} of what it keeps.</div></>, 270), onPointerLeave: hideTip });
-const TypeBar = (p: { r: Typed; top: number; total: number }) => <div class="mrow typed" {...told(p.r, p.total)}><span class="name"><span class={`cut ${p.r.mono ? 'mono' : 'strong'}`}>{p.r.t}</span><span class="sub num count">{p.r.count}</span><span class="sub cut note">{p.r.note}</span></span><span class="num r">{size(p.r.bytes)}</span><i class="meterbar"><i style={{ width: `${Math.min(100, p.r.bytes / p.top * 100)}%` }} /></i></div>;
+const noteOf = (r: Typed) => [r.like ? 'or a type like it' : '', r.note].filter(Boolean).join(' ');
+const typeCells = (k: Keeps, t: ByType) => packed(k, typed(t).map(r => ({ t: r.t, note: `${r.count ? `${[r.count, noteOf(r)].filter(Boolean).join(' ')}. ` : ''}${r.why}`, bytes: r.bytes, solid: true, kids: kids(r.inside) })), { t: 'Other types', bytes: t.smaller.bytes });
+const told = (r: Typed, total: number) => ({ onPointerMove: (e: PointerEvent) => tip(e, () => <><b>{r.t} <span class="right">{size(r.bytes)}</span></b><div class="sub">{r.count} {noteOf(r)}</div><div>{r.why}</div><div>{pct(r.bytes / total)} of what it keeps.</div></>, 270), onPointerLeave: hideTip });
+const TypeBar = (p: { r: Typed; top: number; total: number }) => <div class="mrow typed" {...told(p.r, p.total)}><span class="name"><span class={`cut ${p.r.mono ? 'mono' : 'strong'}`}>{p.r.t}</span><span class="sub num count">{p.r.count}</span><Show when={p.r.like}><span class="sub like">or a type like it</span></Show><Show when={p.r.note}><span class="sub cut">{p.r.note}</span></Show></span><span class="num r">{size(p.r.bytes)}</span><i class="meterbar"><i style={{ width: `${Math.min(100, p.r.bytes / p.top * 100)}%` }} /></i></div>;
 const RAW = { text: 'Texts', numbers: 'Numbers', lists: 'Lists, Maps and Sets', buffers: 'Buffers' };
 function MapOf(p: { k: Keeps; cells: Cell[] }) {
   let el!: HTMLDivElement; const [s, set] = createSignal([0, 0]);
@@ -99,6 +101,7 @@ export function KeptList(p: { k: Keeps; keep: string }) {
   const Rest = () => <><Still t="No variable found" why={NO_NAME} bytes={k.unnamed} top={top()} /><Still t="Code and the like" why={CODE} bytes={k.code} top={top()} /></>;
   return <div class="memlist"><div class="verdict"><h1>{verdict(k)}</h1><p class="sub">{size(k.total - k.outside)} on the heap, {size(k.outside)} outside it. {k.ended ? '' : k.change === undefined ? 'Too few full collections ran to say if it grows.' : Math.abs(k.change) < 1e5 ? 'The heap stayed the same over the last half.' : `The heap ${k.change > 0 ? 'grew' : 'shrank'} by ${size(Math.abs(k.change))} over the last half.`}{unseen().length ? ` Not in it: ${unseen().slice(0, 3).join(', ')}${unseen().length > 3 ? ` and ${count(unseen().length - 3)} more` : ''}.` : ''}</p></div>
     <Title t="Snapshot" tag="exact" why={`Counted object by object, in ${k.n > 1 ? 'a snapshot of each process' : 'one snapshot of the heap'} at the end. ${size(k.recorder)} that only perf-lab kept is left out.`} sub={k.n > 1 ? 'one of each process, at its end' : `only at ${ms(k.at)}, ${atEnd(data.rec, k.at) ? 'the end' : 'when it ended'}`} />
+    <Show when={!k.types && k.untyped}><p class="sub">By type is missing: {k.untyped === 'late' ? 'the sources took too long to read' : 'the sources could not be read'}.</p></Show>
     <Show when={k.types}><div class="bys"><Seg of={[['variable', 'By variable'], ['type', 'By type']]} on={byType() ? 'type' : 'variable'} pick={v => { hideTip(); go({ by: v === 'type' ? v : undefined }, 'replace'); }} /></div></Show>
     <MapOf k={k} cells={byType() ? typeCells(k, byType()!) : cells(k)} />
     <Show when={byType()} fallback={<>
@@ -106,9 +109,9 @@ export function KeptList(p: { k: Keeps; keep: string }) {
       <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top()} /><Rest /></>}>{t => <>
       <Some of={typed(t())} most={6} keep={`${p.keep}|types`}>{r => <TypeBar r={r} top={top()} total={k.total} />}</Some>
       <Still t={many(t().smaller.n, 'smaller type')} bytes={t().smaller.bytes} top={top()} /><Rest />
-      <p class="sub"><Tag k="likely" why="A snapshot does not know types. A name of a type says that it has the fields of these objects." /> A type name is a type that fits the fields. A size has what the objects hold: text, numbers, lists.</p>
+      <p class="sub"><Tag k="likely" why="A snapshot does not know types. A name of a type says that it has the fields of these objects." /> A type name is a type that fits the fields. A size has what the objects hold: text, numbers, lists. A count has only what a variable keeps.</p>
       <Head t="Raw text, numbers and lists" sub="whole heap" /><For each={t().raw.filter(x => x.n)}>{x => <div class="line rawline"><span class="cut">{RAW[x.kind]}</span><span class="sub num times">×{count(x.n)}</span><span class="grow" /><span class="num bytes">{size(x.bytes)}</span></div>}</For>
-      <p class="sub">The rows above have these bytes too. Do not add them.</p></>}</Show>
+      <p class="sub">Small whole numbers, and numbers in a list of numbers, are not counted: they are not objects of their own. The rows above have these bytes too. Do not add them.</p></>}</Show>
     <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={e().n === 1 ? '1 process' : `${count(e().n)} processes`} /><p class="sub">Kept {size(e().total)}, {e().n === 1 ? 'at its own end' : 'each at its own end'}. That is not in the numbers above.</p>
       <Show when={byType() && e().types} fallback={<Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some>}>{t => <Some of={typed(t())} most={3} keep={`${p.keep}|gonetypes`}>{r => <TypeBar r={r} top={typed(t())[0].bytes} total={e().total} />}</Some>}</Show></>}</Show></div>;
 }
