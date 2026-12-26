@@ -495,6 +495,8 @@ function toRecording(P: Plan, m: Mods, s: Sim): Recording {
   const pauses = rec.pauses.flatMap(p => {
     let lo = g.trAt[p.thread], hi = g.trAt[p.thread + 1];
     while (lo < hi) { const k = (lo + hi) >> 1; if (runs[k].t1 <= p.t0) lo = k + 1; else hi = k; }
+    // The time that perf-lab held the thread lies between two runs. Where a run waited for it, it stays behind the run before it.
+    if (p.ours) { const r = lo - 1; return r >= g.trAt[p.thread] && P.tail[r] >= p.t1 - p.t0 && !Number.isNaN(s.end[r]) ? [{ ...p, t0: R(s.end[r] + p.t0 - runs[r].t1), t1: R(s.end[r] + p.t1 - runs[r].t1) }] : []; }
     return lo < g.trAt[p.thread + 1] && runs[lo].t0 <= p.t0 && !Number.isNaN(s.start[lo]) ? [{ ...p, t0: at(lo, p.t0, 0), t1: at(lo, Math.min(p.t1, runs[lo].t1), 0) }] : [];
   });
   const t = (x: number, keep: Us) => Number.isNaN(x) ? keep : R(x);
@@ -648,7 +650,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         for (const x of ledgerOf(i).segs) {
           if (x.via || x.node < 0 || x.t1 > fx) continue;
           if (x.cause === 'run') { const r = m.f ? runHolding(g, x.node, x.t0) : -1; if (r >= 0) gain += (x.t1 - x.t0) * (1 - m.f![r]); }
-          else if (m.wf && x.by.resource < 0 && x.cause !== 'queued' && x.cause !== 'self' && x.cause !== 'gc' && x.cause !== 'unknown') { const r = firstRun(g, x.node); if (r >= 0) gain += (x.t1 - x.t0 - x.stall) * (1 - m.wf[r]); }
+          else if (m.wf && x.by.resource < 0 && x.cause !== 'queued' && x.cause !== 'self' && x.cause !== 'gc' && x.cause !== 'recorder' && x.cause !== 'unknown') { const r = firstRun(g, x.node); if (r >= 0) gain += (x.t1 - x.t0 - x.stall) * (1 - m.wf[r]); }
         }
         if (gain > Math.max(100, 0.01 * was) && was - now < 0.5 * gain) return out('bound', 'A step on the path of this request is a callback from outside the recording: a socket or a timer that no request owns. The replay keeps it at its time, so it cannot show what the change before it saves.', now, Math.max(0, Math.min(low, now - gain)));
       }

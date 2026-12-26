@@ -44,7 +44,7 @@ export const evs = once((): Ev[] => {
   const kept: typeof long = []; for (const r of long) { if (kept.length >= 160) break; const same = kept.findIndex(k => Math.abs(k.t0 - r.t0) + Math.abs(k.t1 - r.t1) < (r.t1 - r.t0) * 0.08); if (same >= 0) { if (r.up.length > kept[same].up.length) kept[same] = r; } else kept.push(r); }
   for (const r of kept) all.push({ root: 0, step: true, name: title(r.f), t0: Math.max(0, r.t0), t1: r.t1, us: r.t1 - Math.max(0, r.t0), g: 'work', cause: 'run', f: r.f, n: 1 });
   // Collection, when it is long enough to see.
-  for (const p of rec.pauses) if (p.kind === 'gc' && p.t1 - p.t0 >= least * 2) all.push({ root: 0, step: true, name: 'garbage collection', t0: p.t0, t1: p.t1, us: p.t1 - p.t0, g: 'work', cause: 'gc', f: -1, n: 1 });
+  for (const p of rec.pauses) if (p.kind === 'gc' && !p.ours && p.t1 - p.t0 >= least * 2) all.push({ root: 0, step: true, name: 'garbage collection', t0: p.t0, t1: p.t1, us: p.t1 - p.t0, g: 'work', cause: 'gc', f: -1, n: 1 });
   for (const s of rec.spans) if (s.attrs.io === undefined && s.t1 - s.t0 >= least) all.push({ root: Math.max(0, s.root), step: true, name: s.name, t0: s.t0, t1: s.t1, us: s.t1 - s.t0, g: 'work', f: -1, n: 1 });
   for (const x of all.sort((x, y) => x.t0 - y.t0 || y.us - x.us)) out.push({ i: out.length, ...x });
   return out;

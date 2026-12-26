@@ -73,7 +73,7 @@ export function Timeline(p: { h: number }) {
   const picked = () => eventOf(at('s'));
   const seen = createMemo(() => { const l = litEvs(), w = win(); return evs().filter(e => e.t1 >= w[0] && e.t0 <= w[1]).map(e => ({ e, on: passes(e) && (!l || l.has(e.i)) })); });
   const stalls = createMemo(() => { const w = win(), len = w[1] - w[0]; return runs().filter(e => e.t1 > w[0] && e.t0 < w[1] && e.t1 - e.t0 >= Math.max(1000, len / 1500)); });
-  const bins = createMemo(() => { const w = win(), n = 700; return threadList().map(i => { const run = new Float32Array(n), gc = new Float32Array(n), g = a.graph; for (let j = g.trAt[i]; j < g.trAt[i + 1]; j++) { const r = data.rec.runs[j]; if (r.t1 > w[0] && r.t0 < w[1]) cover(run, r.t0, r.t1, w); } for (let j = g.tpAt[i]; j < g.tpAt[i + 1]; j++) { const q = data.rec.pauses[j]; if (q.kind === 'gc' && q.t1 > w[0] && q.t0 < w[1]) cover(gc, q.t0, q.t1, w); } return { run, gc }; }); });
+  const bins = createMemo(() => { const w = win(), n = 700; return threadList().map(i => { const run = new Float32Array(n), gc = new Float32Array(n), g = a.graph; for (let j = g.trAt[i]; j < g.trAt[i + 1]; j++) { const r = data.rec.runs[j]; if (r.t1 > w[0] && r.t0 < w[1]) cover(run, r.t0, r.t1, w); } for (let j = g.tpAt[i]; j < g.tpAt[i + 1]; j++) { const q = data.rec.pauses[j]; if (q.kind === 'gc' && !q.ours && q.t1 > w[0] && q.t0 < w[1]) cover(gc, q.t0, q.t1, w); } return { run, gc }; }); });
   const heap = createMemo(() => tracked() ? mem().bins(win()[0], win()[1], 700, heapLines()) : undefined);
   const lines = createMemo(() => anyWaits() ? { b: mean(waits().b, win(), 700), h: mean(waits().h, win(), 700) } : undefined);
 

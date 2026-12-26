@@ -7,11 +7,11 @@ export type Group = 'work' | 'blocked' | 'held' | 'outside' | 'unknown';
 export const GROUPS: Group[] = ['blocked', 'held', 'outside', 'work', 'unknown'];
 export const GROUP_TEXT: Record<Group, string> = { work: 'Own code', blocked: 'Queue behind other work', held: 'Held by another', outside: 'Outside: timer, network, disk', unknown: 'Unknown' };
 export const GROUP_OF: Record<Cause, Group> = {
-  run: 'work', gc: 'work', self: 'blocked', queued: 'blocked', lock: 'held', pool: 'held', shared: 'held', request: 'held', process: 'held',
+  run: 'work', gc: 'work', recorder: 'unknown', self: 'blocked', queued: 'blocked', lock: 'held', pool: 'held', shared: 'held', request: 'held', process: 'held',
   timer: 'outside', net: 'outside', fs: 'outside', db: 'outside', dns: 'outside', child: 'outside', threadpool: 'outside', io: 'outside', unknown: 'unknown',
 };
 /** How far a cause is from the hue of its group: below 0 toward the surface, above 0 toward the ink. */
-const SHADE: Partial<Record<Cause, number>> = { gc: 0.3, self: -0.3, pool: -0.18, shared: -0.36, request: 0.2, process: 0.36, timer: -0.3, net: 0, fs: 0.14, db: 0.28, dns: 0.4, child: -0.14, threadpool: 0.34, io: 0.2 };
+const SHADE: Partial<Record<Cause, number>> = { gc: 0.3, recorder: 0.25, self: -0.3, pool: -0.18, shared: -0.36, request: 0.2, process: 0.36, timer: -0.3, net: 0, fs: 0.14, db: 0.28, dns: 0.4, child: -0.14, threadpool: 0.34, io: 0.2 };
 
 const LIGHT = {
   work: '#0f9f8f', blocked: '#d9432f', held: '#7a4fd0', outside: '#e0a91b', unknown: '#94a3b8',

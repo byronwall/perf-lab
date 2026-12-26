@@ -48,7 +48,7 @@ export type Finding = {
 
 export const CAUSE_TEXT: Record<Cause, string> = {
   run: 'own code', self: 'queue behind its own code', queued: 'queue behind other work', lock: 'lock wait', pool: 'pool wait', shared: 'shared work', request: 'another request', process: 'another process',
-  timer: 'timer', net: 'network', fs: 'file system', db: 'database', dns: 'DNS', child: 'child process', threadpool: 'thread pool', io: 'other I/O', gc: 'garbage collection', unknown: 'unknown',
+  timer: 'timer', net: 'network', fs: 'file system', db: 'database', dns: 'DNS', child: 'child process', threadpool: 'thread pool', io: 'other I/O', gc: 'garbage collection', recorder: 'perf-lab itself', unknown: 'unknown',
 };
 export function ms(us: number): string {
   const v = us / 1000, a = Math.abs(v);

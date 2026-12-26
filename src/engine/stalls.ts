@@ -69,6 +69,7 @@ export function ranIn(g: Graph, th: Id, root: Id, a: Us, b: Us): { run: Id; chai
  *    windows the votes give each function its share with no bias, where a cut of each sample to its window would lose most of it.
  *  - The time that samples cover is divided by the votes (by overlap, if no instant lies in a window). Time that no sample covers,
  *    or where the thread was off the CPU, is "no sample". So the parts add up to the windows at most.
+ *  - Time in which perf-lab held the thread is in no part and not in the total.
  *  `votes`: how many samples the shares rest on. `name`: the most specific function that, with what it calls, is at least half of
  *  the sampled time; undefined when none is. */
 export function mix(g: Graph, th: Id, wins: readonly (readonly [Us, Us])[]): { total: Us; fns: Fn[]; gc: Us; none: Us; votes: number; name?: Fn; parts: { text: string; us: Us; frame?: Id }[] } {
@@ -106,7 +107,8 @@ export function mix(g: Graph, th: Id, wins: readonly (readonly [Us, Us])[]): { t
       if (pauses[p].kind !== 'gc' || pauses[p].t1 <= x) continue;
       const c = Math.max(pauses[p].t0, x), d = Math.min(pauses[p].t1, b);
       if (samples.length && c > x) part(x, c);
-      gc += d - c; x = d;
+      if (pauses[p].ours) total -= d - c; else gc += d - c;
+      x = d;
     }
     if (samples.length && x < b) part(x, b);
   }

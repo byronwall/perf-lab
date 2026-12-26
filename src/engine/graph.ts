@@ -3,8 +3,8 @@ import type { Recording, Id, Us, Hold, Resource } from '../recording.ts';
 
 /** What a root waits for at one instant. `self` is time queued behind the root's own other code; `queued` is behind anything else.
  *  `lock`, `pool`, `shared`, `request` and `process` (a message from another process) are waits for another root's work. `io` is I/O of kind `other`. */
-export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'unknown';
-export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'unknown'];
+export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'recorder' | 'unknown';
+export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'recorder', 'unknown'];
 
 /** A recorded resource, or one the graph proves: a home-made lock or pool, or the libuv thread pool. */
 export type Res = Resource & { inferred: boolean; /** For a home-made lock or pool: the frame that waits. */ site: Id };
@@ -220,9 +220,9 @@ export function ready(g: Graph, n: Id, r: Id): [Us, Us] {
   return [lo, hi];
 }
 
-/** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL. `id` is the run, or -1. */
-export function pieces(g: Graph, th: Id, a: Us, b: Us): { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3; id: Id }[] {
-  const { runs, pauses } = g.rec, out: { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3; id: Id }[] = [];
+/** What thread `th` did in [a, b), in time order. kind 0: nothing recorded, 1: a run, 2: GC, 3: lost the GIL, 4: held by perf-lab. `id` is the run, or -1. */
+export function pieces(g: Graph, th: Id, a: Us, b: Us): { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3 | 4; id: Id }[] {
+  const { runs, pauses } = g.rec, out: { t0: Us; t1: Us; kind: 0 | 1 | 2 | 3 | 4; id: Id }[] = [];
   if (b <= a) return out;
   let p = g.tpAt[th];
   const pEnd = g.tpAt[th + 1];
@@ -234,7 +234,7 @@ export function pieces(g: Graph, th: Id, a: Us, b: Us): { t0: Us; t1: Us; kind: 
       if (!ps || ps.t0 >= y) { out.push({ t0: x, t1: y, kind: id >= 0 ? 1 : 0, id }); return; }
       if (ps.t0 > x) out.push({ t0: x, t1: ps.t0, kind: id >= 0 ? 1 : 0, id });
       const e = Math.min(ps.t1, y);
-      out.push({ t0: Math.max(ps.t0, x), t1: e, kind: ps.kind === 'gc' ? 2 : 3, id });
+      out.push({ t0: Math.max(ps.t0, x), t1: e, kind: ps.ours ? 4 : ps.kind === 'gc' ? 2 : 3, id });
       x = e;
     }
   };

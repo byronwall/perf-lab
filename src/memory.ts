@@ -131,6 +131,8 @@ export function memory(rec: Recording) {
     /** The bytes of a large allocation that were made inside a time. */
     madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),
     freed: (t0: Us, t1: Us, th?: Id) => collections(t0, t1, th).reduce((s, g) => s + (g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
+    /** What the collections freed that perf-lab caused. The program's own would have freed it later. */
+    freedByUs: (t0: Us, t1: Us) => rec.pauses.reduce((s, g) => s + (g.ours && g.t1 > t0 && g.t0 < t1 && g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
     madeAll: (t0: Us, t1: Us) => heaps.reduce((s, _, th) => s + made(th, t0, t1), 0),
     peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };
 }
@@ -192,9 +194,10 @@ export const placeOf = (v: { file: string; line: number }) => v.file ? `${v.file
 
 /** Bytes in words, with three digits at most. */
 export const size = (b: number) => { const k = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']] as const; for (const [n, u] of k) if (b >= n * 0.9995) { const v = b / n; return `${v >= 99.95 ? Math.round(v) : v >= 9.95 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(1)} ${u}`; } return `${Math.round(b)} B`; };
-/** The user's functions that made the objects: each allocation counts for the innermost one on its stack. */
-export function allocators(rec: Recording, own: (f: Id) => boolean = ownCode(rec)) {
-  const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0;
-  for (const x of rec.allocs) { sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const k = fnOf(rec, f), had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
-  return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum };
+/** The user's functions that made the objects: each allocation counts for the innermost one on its stack. With a range, every slice that
+ *  has a part in it counts whole, so nothing made in the range is missing. `from` to `to` is the time that the numbers really cover. */
+export function allocators(rec: Recording, own: (f: Id) => boolean = ownCode(rec), range?: [Us, Us]) {
+  const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0, from = Infinity, to = -Infinity;
+  for (const x of rec.allocs) { if (range && (x.t1 <= range[0] || x.t0 >= range[1])) continue; from = Math.min(from, x.t0); to = Math.max(to, x.t1); sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const k = fnOf(rec, f), had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
+  return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum, from, to };
 }
