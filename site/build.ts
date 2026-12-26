@@ -48,7 +48,7 @@ const help = tool('--help'), finding = [`${f.id}  ${f.title}`, ...f.evidence.sli
 const values: Record<string, string> = {
   events: page.rec.roots.length.toLocaleString('en-US'), seconds: one(Math.max(...page.rec.roots.map(x => x.t1)) / 1e6),
   id: String(id), fix: f.id, total: one(total / 1000), cpu: one(L.cpu / 1000), typical: one(shop.p50 / 1000), behind: one(behind / 1000), saved: one(f.saving.worst / 1000), then: one((total - f.saving.worst) / 1000), helped: String(f.roots.length),
-  barCpu: bar(spans.filter(s => s.g === 'work' || s.g === 'gc')), barAll: bar(spans),
+  barCpu: bar(spans.filter(s => s.g === 'work')), barAll: bar(spans),
   proofRows: [...rows].sort((x, y) => y.before - x.before).map(proofRow).join('\n'), edits: String(new Set(rows.map(x => x.name.split(':')[0])).size), results: String(rows.length), judged: String(judged.length), refused: String(rows.length - judged.length),
   board: board.measures.map(boardRow).join('\n'), help: esc(help.trim()), finding: esc(finding), commit: execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
 };

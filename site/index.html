@@ -57,9 +57,9 @@
   <div class="words"><h2>The prediction is checked against the real edit</h2>
   <p>perf-lab replays a recording with the fix in place, and says how long each request would take. To test that, {{edits}} small programs are recorded, edited for real, and recorded again.</p>
   <p>{{judged}} of {{results}} results landed on the prediction, within 10% or 3 ms. For the last one, perf-lab refused to predict: the program races a timeout, and the edit changes who wins.</p>
-  <p class="sub">Each number is the mean of three recordings on one Mac. Four results were wrong at first and led to fixes in the engine, so this is no longer a blind test. The programs marked * were written last. On the demo shop, predictions were 1 to 25% higher than the measured saving. <a href="https://github.com/byronwall/perf-lab/tree/main/proof">Read the programs</a> or run <code>pnpm proof</code>.</p></div>
+  <p class="sub">Each number is in ms, the mean of three recordings on one Mac. Four results were wrong at first and led to fixes in the engine, so this is no longer a blind test. The programs marked * were written last. On the demo shop, predictions were 1 to 25% higher than the measured saving. <a href="https://github.com/byronwall/perf-lab/tree/main/proof">Read the programs</a> or run <code>pnpm proof</code>.</p></div>
   <div class="chart"><table>
-    <thead><tr><th scope="col">The edit</th><th scope="col" class="plot"><span class="key"><i class="k-before"></i>Before</span><span class="key"><i class="k-said"></i>Predicted</span><span class="key"><i class="k-after"></i>After</span></th><th scope="col" class="n">Before</th><th scope="col" class="n">Predicted</th><th scope="col" class="n">After, ms</th></tr></thead>
+    <thead><tr><th scope="col">The edit</th><th scope="col" class="plot"><span class="key"><i class="k-before"></i>Before</span><span class="key"><i class="k-said"></i>Predicted</span><span class="key"><i class="k-after"></i>After</span></th><th scope="col" class="n">Before</th><th scope="col" class="n">Predicted</th><th scope="col" class="n">After</th></tr></thead>
     <tbody>
 {{proofRows}}
     </tbody></table></div>
