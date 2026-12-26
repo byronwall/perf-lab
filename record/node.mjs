@@ -307,7 +307,7 @@ function build(end, last) {
   const top = () => stackNow.at(-1);
   // Node goes on with loading modules from native code, with no context. Until the event loop starts, that is still the start of the program.
   const loopAt = performance.nodeTiming.loopStart, starting = t => !ATTACH && (loopAt < 0 || t < loopAt);
-  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top().node, root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
+  const inner = (id, exec, type, root, t) => { const n = make('tick', type, t, top()?.node ?? (starting(t) ? boot : -1), root); close(t); stackNow.push({ id, exec, node: n, root }); start(n, t); return n; };
   for (const [ci, c] of log.entries()) for (let i = 0; i < (ci === log.length - 1 ? at : CHUNK); i += W) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
@@ -343,7 +343,7 @@ function build(end, last) {
         R[a] = { kind: r.kind, name: r.name, t0: us(t), t1: -1, first: n, last: -1, failed: r.failed, attrs: r.attrs, parent: -1 }; break;
       }
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
-      case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
+      case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k >= 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); if (!o) break; o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
       case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
       case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
         // Node makes the handles of a child just before it starts it.
