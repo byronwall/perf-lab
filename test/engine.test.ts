@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { analyze, ledger, cohort, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
+import type { Recording } from '../src/recording.ts';
 
 const sum = (segs: Seg[], f: (s: Seg) => boolean) => segs.filter(f).reduce((a, s) => a + s.t1 - s.t0, 0) / 1000;
 const merge = (p: Path): Path => { const o: Path = []; for (const x of p) { const l = o[o.length - 1]; if (l && l.c === x.c && l.t1 === x.t0) l.t1 = x.t1; else o.push({ ...x }); } return o; };
@@ -58,15 +59,44 @@ test('oracle: the slow 5% against the middle', () => {
     ...Array.from({ length: 35 }, (_, i) => row(60 + i, 40, 20, 0, 130, 10)), ...Array.from({ length: 5 }, (_, i) => row(95 + i, 40, 310, 290, 200, 60)),
   ];
   const c = cohort('GET /api/board', items);
-  assert.deepEqual([c.slowMean, c.midMean, c.gap], [900, 120, 780]);
+  assert.deepEqual([c.pickedMean, c.baseMean, c.gap], [900, 120, 780]);
   assert.deepEqual(Object.fromEntries(c.rows.map(r => [r.cause, r.diff])), { own: 2, loop: 306, pool: 290, io: 130, unknown: 52 });
   assert.equal(c.rows.reduce((a, r) => a + r.diff, 0), c.gap);
   const io = c.rows.find(r => r.cause === 'io')!;
-  assert.deepEqual([io.inside, io.transit], [[{ cause: 'timer', middle: 20, slow: 150, diff: 130, who: 'B' }], 5], 'I/O +130: all of it is the timer of B; 5 more on the wire');
-  assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, slow: 1, all: 0.05 });
-  assert.equal(cohort('x', items.slice(0, 39)).enough, false);
+  assert.deepEqual([io.inside, io.transit], [[{ cause: 'timer', base: 20, picked: 150, diff: 130, who: 'B' }], 5], 'I/O +130: all of it is the timer of B; 5 more on the wire');
+  assert.deepEqual(c.lift[0], { attr: 'import', value: 'yes', lift: 20, picked: 1, all: 0.05, count: 5 });
+  assert.equal(cohort('x', items.slice(0, 39)).verdict, 'few');
   const same = cohort('x', Array.from({ length: 50 }, (_, i) => row(i, 10, 0, 0, 5, 0)));
-  assert.ok(same.rows.every(r => r.diff === 0 && r.range[0] === 0 && r.range[1] === 0), 'equal groups: every difference is 0');
+  assert.ok(same.rows.every(r => r.diff === 0) && same.verdict === 'none', 'equal groups: every difference is 0');
+
+  // Worlds with a known truth: three causes that vary, and what is added.
+  const R = rng(5), u = () => R.int(1, 1e6) / 1e6, G = () => Math.sqrt(-2 * Math.log(u())) * Math.cos(2 * Math.PI * u());
+  const make = (n: number, add: (i: number) => Record<string, number> = () => ({})) => Array.from({ length: n }, (_, root) => { const totals: Record<string, number> = { run: ms(8 + G()), net: ms(6 + G()), db: ms(4 + G()) }; for (const [c, us] of Object.entries(add(root))) totals[c] = (totals[c] ?? 0) + us; return { root, elapsed: Object.values(totals).reduce((a, b) => a + b, 0), totals, attrs: { page: String(root % 40) } }; });
+  for (let w = 0; w < 50; w++) { const x = cohort('x', make(400)); assert.deepEqual([x.verdict, x.next, x.lift], ['none', undefined, []], 'no cause: none is named, also not one that is larger because the slow ones are slow'); }
+  // 4% of events wait 100 ms for the database, 10% wait 40 ms for a lock. The slowest 5% show the first; the lock is in the next 10%.
+  const two = make(1000, (i): Record<string, number> => i % 100 < 4 ? { db: ms(100) } : i % 100 < 14 ? { lock: ms(40) } : {}), x = cohort('x', two);
+  assert.equal(x.rows.find(r => r.clear)!.cause, 'db');
+  near(x.next!.rows.find(r => r.clear && r.cause === 'lock')!.diff / 1000, 36, 4.5, 'the lock in the next 10%, of which 9 in 10 wait for it');
+  // Sets that the caller picks, by a value: a wait of 3 ms that every fourth event has, against the others, and a set with no cause.
+  const fourth = make(400, (i): Record<string, number> => i % 4 ? {} : { lock: ms(3) }), picked = cohort('x', fourth, { picked: fourth.filter(e => e.root % 4 === 0).map(e => e.root) });
+  assert.deepEqual([picked.base.length, picked.byTime, picked.rows.filter(r => r.clear).map(r => [r.cause, r.diff, r.range])], [300, false, [['lock', ms(3), [ms(3), ms(3)]]]]);
+  assert.equal(cohort('x', make(400), { picked: Array.from({ length: 30 }, (_, i) => i * 13) }).verdict, 'none');
+});
+
+test('slow against normal: a root and one that it began, of the same name, are never in one set', () => {
+  const b = builder();
+  for (let i = 0; i < 50; i++) { const r = b.root('GET /a', i * 10, i * 10 + 8), n = b.entry(r, i * 10); b.run(n, i * 10, i * 10 + 8); Object.assign(b.rec.roots[r], { first: n, last: n }); if (i % 2) b.rec.roots[r].parent = r - 1; }
+  const a = analyze(b.done()), c = a.cohort('GET /a');
+  assert.deepEqual([c.n, c.verdict, c.picked, a.left('GET /a').nested], [25, 'few', [], 25]);
+});
+
+test('again: the calls after the first have a cost, and a recording that does not say what a call is about has no finding', () => {
+  const cost = (attrs: Record<string, string | number>) => {
+    const b = builder(), r = b.root('GET /', 0, 9), n = b.entry(r, 0); b.run(n, 0, 0.5); Object.assign(b.rec.roots[r], { first: n, last: n });
+    for (const t of [1, 2, 3]) b.rec.spans.push({ name: 'readFile a', root: r, parent: -1, node: n, t0: ms(t), t1: ms(t + 0.4), attrs: { io: 'fs', ...attrs } });
+    return analyze(b.done()).again().findings.map(f => [f.title, f.cost[0].us]);
+  };
+  assert.deepEqual(cost({ v: 1 }), [['GET / reads a 3 times in one request.', ms(0.8)]]); assert.deepEqual(cost({}), []);
 });
 
 test('generated worlds: the ledger is the true path, and it obeys the invariants', () => {
@@ -456,6 +486,29 @@ test('broken links: the engine ends on any recording, and each ledger still tile
     });
     a.blame(); a.stalls(); a.deep(0); a.cohort(rec.roots[0].name); a.findings({ replays: 2 }); a.replay([{ speed: { root: 0 }, k: 2 }]).of(0);
   }
+});
+
+test('the whole recording: overlapping calls count once, a blocking call names no line, and off-CPU samples are no work', () => {
+  const own = (name: string, line: number) => ({ name, file: '/app/a.mjs', line, kind: 'own' as const });
+  const node = (stack: number, init: number, detail = '', kind: 'fs' | 'child' = 'fs') => ({ kind: 'io' as const, type: 'FSREQPROMISE', init, creator: 0, io: { kind, detail }, trigger: -1, root: 0, stack, settled: -1, settler: -1, delay: -1 });
+  const span = (name: string, t0: number, t1: number, io = 'fs') => ({ name, root: 0, parent: -1, node: 0, t0, t1, attrs: { io } });
+  const rec: Recording = {
+    meta: { title: 't', command: 't', date: '', end: 1000, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
+    roots: [{ kind: 'command', name: 'job', t0: 0, t1: 1000, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
+    // The code that ran was `check`. Each call has a node with the stack of the call.
+    nodes: [{ ...node(1, 0), kind: 'entry', io: undefined, creator: -1 }, node(5, 1), node(5, 100), node(1, 500), node(1, 601), node(0, 740, 'git log', 'child')], runs: [{ node: 0, thread: 0, t0: 0, t1: 10, turn: 0 }], resources: [], holds: [], pauses: [],
+    // Two that overlap: 0-300 and 100-400. Two that do not: 500-600 and 600-700. One that blocks.
+    spans: [span('readFile a', 0, 300), span('readFile b', 100, 400), span('stat a', 500, 600), span('stat a', 600, 700), span('readFileSync c', 800, 850), span('git log', 750, 900, 'child'), span('sh -c '.padEnd(300, 'x'), 0, 1000, 'child')],
+    frames: [own('load', 3), own('check', 9), { name: '(off CPU)', file: '', line: 0, kind: 'sys' }, { name: 'parse', file: 'node:x', line: 1, kind: 'sys' }, { name: 'call', file: '/x/record/node.mjs', line: 1, kind: 'own' }], stacks: [[0], [1], [0, 2], [0, 3], [3], [1, 0], [1, 4, 0], [0, 4, 3]],
+    // The last two: code that the recorder calls, which counts, and the recorder's own work, which does not.
+    samples: [{ thread: 0, t: 100, us: 60, stack: 3 }, { thread: 0, t: 200, us: 20, stack: 4 }, { thread: 0, t: 300, us: 35, stack: 6 }, { thread: 0, t: 340, us: 9, stack: 7 }, { thread: 0, t: 900, us: 700, stack: 2 }], memory: [], allocs: [], kept: [],
+  };
+  const w = analyze(rec).whole();
+  assert.deepEqual(w.files.map(f => [f.what, f.where, f.us, f.calls, f.different, f.overlap, f.by, f.from]), [['readFile', 'load (a.mjs:3)', 400, 2, 2, 1, '', 'check (a.mjs:9)'], ['stat', 'check (a.mjs:9)', 200, 2, 1, 0, '', ''], ['readFileSync', '', 50, 1, 1, 0, 'job', '']]);
+  assert.deepEqual([w.sampled, w.unnamed, w.code.map(c => [c.where, c.us, c.from])], [115, 20, [['load (a.mjs:3)', 95, 'check (a.mjs:9)']]]);
+  assert.deepEqual(w.code.map(c => [c.callers, Math.round(c.fromShare * 100)]), [[undefined, 37]]); // 35 of 95: the rest has no caller, so nobody knows how many there are
+  assert.deepEqual(w.files.filter(f => !f.from).map(f => [f.fromShare, f.callers]), [[0, undefined], [0, undefined]]); // no caller, no share of one
+  assert.deepEqual(w.commands.map(c => [c.what, c.where, c.us, c.different]), [['sh', '', 1000, undefined], ['git', 'load (a.mjs:3)', 150, 1]]);
 });
 
 test('findings: a sample with no stack (only the frames of the recorder) counts as time, and does not stop the analysis', () => {

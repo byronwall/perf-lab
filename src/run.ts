@@ -12,7 +12,7 @@ const RECORD = resolve(import.meta.dirname, '../record');
 /** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. */
 export function recorderEnv(out: string, light = false, heap = false): NodeJS.ProcessEnv {
   const e = process.env;
-  return { ...e, PERFLY_OUT: resolve(out), ...(light ? { PERFLY_MODE: 'light' } : heap ? { PERFLY_HEAP: process.execPath } : {}),
+  return { ...e, PERFLY_OUT: resolve(out), PERFLY_HOME: process.cwd(), ...(light ? { PERFLY_MODE: 'light' } : heap ? { PERFLY_HEAP: process.execPath } : {}),
     NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
     PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
 }
