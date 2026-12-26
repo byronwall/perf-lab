@@ -79,6 +79,21 @@ const CASES: Case[] = [
     for (const k of ['LANG', 'LC_ALL', 'LC_TIME']) say('env', out('/usr/bin/env', [], { env: one(k) }).split('\\n').filter(x => /^L(ANG|C_)/.test(x)).join());` },
   { id: 'X13', what: 'an environment of null', code: `say('ls', cp.spawnSync('ls', [], { env: null }).status);` },
 
+  { id: 'X17', what: 'one file read as text and as bytes, one folder listed in two ways, one command with two environments', again: { one: 3, d: 3, 'which tool': 3, 'printenv A': 3 }, not: /same 2 |each in one/,
+    says: [/reads one 3 times in one request\./, /lists d 3 times in one request\./, /runs which tool 3 times in one request\./, /need to run printenv A 3 times in one request\?/, /It was read with 2 different options/, /2 different commands have this text/], code: `
+    fs.writeFileSync('one', 'one'); for (const d of 'dpq') { fs.mkdirSync(d); fs.writeFileSync(d + '/tool', d, { mode: 0o755 }); }
+    for (const e of ['utf8', undefined]) for (let i = 0; i < 3; i++) say('one', JSON.stringify(fs.readFileSync('one', e)));
+    for (const o of ['utf8', { withFileTypes: true }]) for (let i = 0; i < 3; i++) say('d', JSON.stringify(fs.readdirSync('d', o)));
+    for (const d of 'pq') for (let i = 0; i < 3; i++) say('which tool', out('which', ['tool'], { env: { PATH: W + '/' + d + ':/usr/bin:/bin' } }));
+    for (const A of '12') for (let i = 0; i < 3; i++) say('printenv A', out('printenv', ['A'], { env: { PATH: process.env.PATH, A } }));` },
+  { id: 'X19', what: 'one request reads a file, lists a folder and runs a command, and another one also changes what they give', again: { f: 5, d: 5, 'ls d': 5, 'cat f': 5 },
+    says: [/build reads f 5 times in one request\.[^]*?It did not change[^]*?Read it once in a request/, /build reads f 3 times in one request with no change in between[^]*?Read it once after each change/, /build lists d 3 times in one request with no change in between[^]*?List it once after each change/, /build runs ls d 3 times in one request with no change in between[^]*?Run it once after each change/, /need to run cat f 3 times in one request with no change in between\?[^]*?once after each change/],
+    not: /with no change in between(?:(?!\n\n)[^])*(It did not change|No recorded|in a request)/, code: `
+    fs.mkdirSync('d'); const asks = [() => say('f', text('f')), () => say('d', fs.readdirSync('d')), () => say('ls d', out('ls', ['d'])), () => say('cat f', out('cat', ['f']))], put = v => { fs.writeFileSync('f', v); fs.writeFileSync('d/' + v, ''); };
+    for (const ask of asks) { put('a' + asks.indexOf(ask)); await root('build', () => { for (let i = 0; i < 5; i++) ask(); }); put('b' + asks.indexOf(ask)); await root('build', () => { ask(); put('c' + asks.indexOf(ask)); for (let i = 0; i < 3; i++) ask(); }); }` },
+  { id: 'X19b', what: 'a file that each request reads once, and that changes between two requests', quiet: { conf: 'one time in each request, so it is a question' }, says: [/need to read conf each time\? 24 requests did/, /Up to/], not: /It did not change/, code: `
+    for (const v of 'ab') { fs.writeFileSync('conf', v); for (let i = 0; i < 12; i++) await root('GET /', () => say('conf', text('conf'))); }` },
+
   { id: 'E1', what: 'a write through another name of the file, and one of its folder', again: { same: 3 }, code: `
     fs.writeFileSync('real', '0'); fs.symlinkSync('real', 'link'); fs.linkSync('real', 'hard'); fs.mkdirSync('d1'); fs.mkdirSync('d2'); fs.writeFileSync('d1/f', '1'); fs.writeFileSync('d2/f', '2'); fs.writeFileSync('same', 's');
     await three(() => say('link', text('link')), i => fs.writeFileSync('real', 'r' + i)); await three(() => say('real', text('real')), i => fs.writeFileSync('hard', 'h' + i));
@@ -170,7 +185,8 @@ async function check(c: Case) {
       clean(W); recs.push(join(base, `rec${i}`)); const seen = await run(['node', CLI, 'why', '--no-heap', '--all', '--out', recs[i], '--', 'node', file], W, V);
       const plain = (l: [string, string][] | undefined) => l?.map(([a, b]) => c.id === 'E16' ? a.replace(/tmp-\w+/, '') : `${a}: ${b}`);
       assert.deepEqual([seen.code, plain(seen.said)], [alone.code, plain(alone.said)], 'the program does the same with the recorder');
-      assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples for (const f of readdirSync(recs[i])) assert.ok(!readFileSync(join(recs[i], f), 'latin1').includes('secret-word'), `${f} has a secret`);
+      assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples
+      for (const f of readdirSync(recs[i])) assert.ok(!readFileSync(join(recs[i], f), 'latin1').includes('secret-word'), `${f} has a secret`);
       if (i) continue;
       const most = truth(seen.said!), text = seen.out.slice(seen.out.indexOf('Asked again')), json = JSON.parse((await run(['node', CLI, 'explain', recs[i], '--json'], W)).out);
       // `each` is a question about many requests. Another perfly can say names with the full folder.
@@ -180,7 +196,8 @@ async function check(c: Case) {
         assert.deepEqual(got.sort(), Object.keys(again).sort(), 'what perfly calls asked again');
         for (const [w, n] of Object.entries(again)) assert.equal(most.get(w), n, `the table says ${n} equal answers of ${w}`);
         for (const [w, n] of most) if (n >= 3 && !(w in again)) assert.ok(w in quiet, `${w} had ${n} equal answers, and the table does not say so`);
-        for (const f of found) assert.equal(f.most, Math.max(...f.whats.map((w: string) => again[short(w)])), f.title);
+        for (const f of found) { assert.ok(f.most <= Math.max(...f.whats.map((w: string) => again[short(w)])), f.title); assert.equal(new Set(f.whats).size, f.whats.length, `${f.title}: one name two times`); }
+        for (const [w, n] of Object.entries(again)) assert.ok(found.some((f: any) => f.most >= n && f.whats.some((x: string) => short(x) === w)), `no finding has ${n} calls for ${w}`);
       }
       for (const r of c.says ?? []) assert.match(text, r); if (c.not) assert.doesNotMatch(text, c.not);
     }
