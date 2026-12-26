@@ -200,3 +200,15 @@ test('a program that waits for a worker that reads its variables is not ended be
   assert.ok(took > 500_000, `it reads for longer than the program can take to stop: ${took}`);
   assert.ok(rec.roots.some(r => r.name.includes('parent.py')));
 });
+
+test('a request that the parent serves while its stopped worker reads its variables keeps its time', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), E = 1e6, none = { gaps: [], parents: {}, nodes: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [] };
+  const file = (pid: number, ppid: number, end: number, more: object) => writeFileSync(join(dir, `proc-${pid}.json`), JSON.stringify({ ...none, pid, ppid, argv: [], start: E, end: E + end, threads: [{ name: 'main', pid }], runs: [], roots: [], ...more }));
+  file(1, 0, 400, { roots: [{ kind: 'http', name: 'GET /', thread: 0, t0: E + 90, t1: E + 200, first: -1, last: -1 }], runs: [{ node: 0, thread: 0, t0: E + 90, t1: E + 120 }, { node: 0, thread: 0, t0: E + 350, t1: E + 400 }] });
+  file(2, 1, 100, {});
+  writeFileSync(join(dir, 'heap-2.json'), JSON.stringify({ kept: { pid: 2, variables: [], walk: { took: 230 } } })); // from 100 to 330
+  const rec = load(dir);
+  rmSync(dir, { recursive: true });
+  assert.deepEqual([rec.roots[0].t0, rec.roots[0].t1], [90, 200]);
+  assert.deepEqual(rec.runs.map(r => [r.t0, r.t1]), [[90, 120], [220, 270]], 'only the 130 after the request go out');
+});
