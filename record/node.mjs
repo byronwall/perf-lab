@@ -18,6 +18,8 @@ import { isMainThread, threadId } from 'node:worker_threads';
 const OUT = process.env.PERFLY_OUT;
 const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
 const LIGHT = process.env.PERFLY_MODE === 'light'; // no stack for each await
+/** What changes the speed of the same code, as the program began: the runtime, its flags, and these variables without what perfly added. */
+const SETTINGS = [`Node ${process.version}`, ...process.execArgv, ...['NODE_OPTIONS', 'NODE_ENV', 'UV_THREADPOOL_SIZE'].flatMap(k => { const v = (process.env[k] ?? '').replace(/--import "[^"]*\/record\/node\.mjs"/, '').trim(); return v ? [`${k}=${v}`] : []; }), ...(LIGHT ? ['(recorded with --light)'] : [])].join(' ');
 const MOST = +(process.env.PERFLY_MOST ?? 20e6), MOST_STACKS = 250_000, MOST_AWAITS = 100_000, W = 5;
 const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
@@ -90,9 +92,8 @@ const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (r
 const CHILD = 'PERFLY_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERFLY_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
-const cpu = () => { const { user, system } = process.threadCpuUsage(); return user + system; };
-function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, cpu(), 0, now()); return r; }
-function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, cpu(), 0, now()); }
+function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
+function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
 function openSpan(name, attrs = {}) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: stack(openSpan) }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
@@ -339,11 +340,11 @@ function build(end, last) {
       case ROOT: {
         const r = roots[a], o = top(); let n = -1; // a job's own steps start at the ENTER that follows
         if (o && r.kind === 'http') { n = make('tick', 'request', t, o.node, a); close(t); o.node = n; o.root = a; start(n, t); }
-        R[a] = { kind: r.kind, name: r.name, t0: us(t), t1: -1, first: n, last: -1, failed: r.failed, attrs: r.attrs, parent: -1, cpu: -b }; break;
+        R[a] = { kind: r.kind, name: r.name, t0: us(t), t1: -1, first: n, last: -1, failed: r.failed, attrs: r.attrs, parent: -1 }; break;
       }
       case ENTER: { const n = inner(`s${a}`, top()?.exec ?? 0, 'job', b, t); if (b >= 0 && R[b].first < 0) R[b].first = n; break; }
       case LEAVE: { const k = stackNow.findLastIndex(e => e.id === `s${a}`); if (k > 0) { const d = top().node; close(t); stackNow.length = k; const o = top(); o.node = make('tick', nodes[o.node].type, t, d, o.root); start(o.node, t); } break; }
-      case END: R[a].t1 = us(t); R[a].cpu += b; R[a].last = top()?.node ?? -1; break;
+      case END: R[a].t1 = us(t); R[a].last = top()?.node ?? -1; break;
       case SPAN: begun = a + 1; taken = Math.max(taken, spans[a].stack + 1); S[a] = { name: spans[a].name, root: top()?.root ?? -1, parent: spans[a].parent, node: top()?.node ?? -1, t0: us(t), t1: -1, attrs: spans[a].attrs };
         // Node makes the handles of a child just before it starts it.
         if (spans[a].attrs.io === 'child') for (let k = nodes.length - 1; k >= 0 && nodes[k].creator === S[a].node; k--) if (nodes[k].io?.kind === 'child' && !nodes[k].io.detail) nodes[k].io.detail = spans[a].name;
@@ -361,7 +362,7 @@ function build(end, last) {
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
     for (const s of S) s.root = 0; for (const h of H) h.root = 0;
-    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1, cpu: cpu() });
+    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
   }
 
   if (nodes.length > SMALL) compact(nodes, runs, R, S);
@@ -385,7 +386,7 @@ function build(end, last) {
     const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(f => frames[f].file.includes('perfly/record/')); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
-  return { pid: process.pid, argv: process.argv, by: [`Node ${process.version}`, ...process.execArgv, ...(LIGHT ? ['light'] : [])].join(' '), start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
+  return { pid: process.pid, argv: process.argv, settings: SETTINGS, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
 }
 

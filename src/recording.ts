@@ -35,8 +35,8 @@ export type Meta = {
   /** Length of the recording. */
   end: Us;
   machine: string;
-  /** The runtimes with their versions. */
-  by?: string;
+  /** For each process: its program, and the runtime with its flags and settings. Absent when a process did not note them. */
+  settings?: { of: string; set: string }[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
   /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
@@ -58,8 +58,6 @@ export type Root = {
   last: Id;
   failed: boolean;
   attrs: Record<string, string | number>;
-  /** What its thread used of the CPU between its start and its end, in all roots. Only Node tells. */
-  cpu?: Us;
   /** The root that caused this one from another process. */
   parent: Id;
 };
@@ -138,6 +136,6 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; /** The runtime, its version and flags, and whether the recorder was in its light mode. */ by?: string; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; /** The runtime, its version and flags, the variables that change it, and whether the recorder was in its light mode. */ settings?: string; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

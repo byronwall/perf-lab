@@ -1,13 +1,13 @@
-/** One picture to show to others, 1200 by 630: what a change did, or one finding. It is one SVG with its fonts inside, so it looks the same everywhere. */
+/** One picture to show to others, 1200 by 630: before and after, or one finding. It is one SVG with its fonts inside, so it looks the same everywhere. */
 import { For, Show, type JSX } from 'solid-js';
 import { render } from 'solid-js/web';
 import { CAUSE_TEXT, ms, type Cause } from '../../../src/engine/index.ts';
-import { banded, BUSY, by, clear, headline, machineNote, why, type Change } from '../../../src/compare.ts';
+import { NOT_WHY, sayPair, timeOf, type Change, type Comparison } from '../../../src/compare.ts';
 import type { Picture } from '../shape.ts';
 import { count, many, noun, tidy } from '../data.ts';
 import { colorOf, flipTheme, GROUP_OF, GROUP_TEXT, GROUPS, P, theme } from '../look.ts';
 import { CAUSE_OF, doIt, tenth } from '../fix.ts';
-import { AxisText, logScale, Spread, tone } from '../dots.tsx';
+import { AxisText, logScale, Spread } from '../dots.tsx';
 
 const W = 1200, H = 630, L = 40, R = W - 40, SANS = '"Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif', MONO = '"IBM Plex Mono", ui-monospace, Menlo, monospace';
 const pen = document.createElement('canvas').getContext('2d')!;
@@ -23,30 +23,30 @@ const T = (p: { x: number; y: number; s: number; c?: string; w?: number; end?: b
 const Foot = (p: { d: Picture; more?: string }) => <><T x={L} y={H - 26} s={12} c={P().subtle}>{fit([p.d.product, p.d.machine, p.more].filter(Boolean).join(' · '), R - L - 220, 12)}</T><T x={R} y={H - 26} s={12} c={P().subtle} end mono>{p.d.link}</T></>;
 const Top = (p: { left: string; right: string; color?: string }) => { const r = fit(p.right, 460, 13); return <><Show when={p.color}><rect x={L} y="36" width="10" height="10" rx="2" fill={p.color} /></Show><T x={L + (p.color ? 18 : 0)} y={46} s={14} c={P().muted}>{fit(p.left, R - L - 40 - width(r, 13), 14)}</T><T x={R} y={46} s={13} c={P().subtle} end>{r}</T></>; };
 
-/* ---------- what a change did ---------- */
+/* ---------- before and after ---------- */
 function ChangeCard(p: { d: Extract<Picture, { of: 'change' }> }) {
-  const c = p.d.result, h = headline(c), x = h.x;
-  return <><Top left={p.d.titles[0] === p.d.titles[1] ? `Before and after: ${p.d.titles[0]}` : `${p.d.titles[0]}  →  ${p.d.titles[1]}`} right={p.d.date} />
-    <T x={L} y={96} s={sized(h.title, R - L, 34, 22)} w={600}>{fit(h.title, R - L, sized(h.title, R - L, 34, 22), 600)}</T>
-    <Show when={x}>{x => <Body x={x()} more={h.more.map(m => m.text)} note={Math.max(...c.busy) > BUSY ? `The machine was very busy, up to ${Math.max(...c.busy).toFixed(1)} times slower. So only timers of the program count.` : c.each || c.blind || !c.pace ? machineNote(c) : ''} />}</Show><Foot d={p.d} /></>;
+  const c = p.d.result, t = c.title, x = c.changes.find(x => x.name === c.first);
+  return <><Top left={c.titles[0] === c.titles[1] ? `Before and after: ${c.titles[0]}` : c.titles.join('  →  ')} right={p.d.date} />
+    <T x={L} y={96} s={sized(t, R - L, 34, 22)} w={600}>{fit(t, R - L, sized(t, R - L, 34, 22), 600)}</T>
+    <Show when={x}>{x => <Body x={x()} c={c} />}</Show><Foot d={p.d} /></>;
 }
-function Body(p: { x: Change; more: string[]; note: string }) {
-  const x = p.x, sure = clear(x), was = x.count[0] ? ms(x.p50[0]) : x.failed[0] ? 'failed' : x.open[0] ? 'no end' : 'not there', now = x.count[1] ? ms(x.p50[1]) : x.failed[1] ? 'failed' : x.open[1] ? 'no end' : 'not there', x1 = L + width(was, 54, 600) + 22, x2 = x1 + 62, x3 = x2 + width(now, 54, 600) + 22;
+function Body(p: { x: Change; c: Comparison }) {
+  const x = p.x, c = p.c, was = x.count[0] ? timeOf(x, 'p50', 0) : x.failed[0] ? 'failed' : x.open[0] ? 'no end' : 'not there', now = x.count[1] ? timeOf(x, 'p50', 1) : x.failed[1] ? 'failed' : x.open[1] ? 'no end' : 'not there', x1 = L + width(was, 54, 600) + 22, x2 = x1 + 62, x3 = x2 + width(now, 54, 600) + 22;
   const side = [L, L + 70], PW = R - side[1], s = logScale([x], PW, 8, 90), py = 212, ph = 156, b0 = py + ph;
-  const n = x.count[0] === x.count[1] ? `${sure || x.count[0] > 1 ? 'median of ' : ''}${many(x.count[0], noun(1)).replace(/^1 /, 'one ')}` : `median, ${count(x.count[0])} → ${count(x.count[1])} ${noun()}`;
+  const n = x.count[0] === x.count[1] ? `${x.count[0] > 1 ? 'median of ' : ''}${many(x.count[0], noun(1)).replace(/^1 /, 'one ')}` : `median, ${count(x.count[0])} → ${count(x.count[1])} ${noun()}`;
   const top = Math.max(1, ...x.mean), BW = 400, by0 = b0 + 76, parts = [...x.causes].sort((a, b) => GROUPS.indexOf(GROUP_OF[a.cause]) - GROUPS.indexOf(GROUP_OF[b.cause]) || Math.max(b.was, b.now) - Math.max(a.was, a.now));
   const Bar = (q: { i: 0 | 1; y: number }) => { let at = side[1]; const all = parts.map(k => { const w = (q.i ? k.now : k.was) / top * BW, r = { x: at, w, c: k.cause }; at += w; return r; }); return <Show when={x.count[q.i]}><For each={all.filter(r => r.w > 0.2)}>{r => <rect x={r.x} y={q.y} width={Math.max(0.6, r.w - (r.w > 3 ? 1 : 0))} height="18" fill={colorOf(r.c)} />}</For><T x={at + 8} y={q.y + 14} s={14} w={q.i ? 600 : 400} c={q.i ? P().ink : P().subtle}>{ms(x.mean[q.i])}</T></Show>; };
   const key = x.causes.filter(k => Math.max(k.was, k.now) >= top * 0.03).slice(0, 4), RX = 680, RW = R - RX;
-  const known = wrap(`${sure ? 'The median is ' : ''}${why(x)}`, RW, 13, 400, 3), rest = p.more.flatMap(m => wrap(m, RW, 13, 400, 1)).slice(0, 3), note = p.note ? wrap(p.note, RW, 12, 400, 2) : [];
+  // The page has all of it. Here is what the picture must not leave out: how far the machine goes, the calls, and that something else was not the same.
+  const said = [x.machine ? `Machine alone: ${x.machine.map(ms).join(' to ')}, an estimate.` : c.pace ? '' : 'The machine was not measured.', x.calls.length ? `Calls of one ${noun(1)}: ${x.calls.map(sayPair).join(', ')}.` : '', c.differs.length ? `Also not the same: ${c.differs.map(d => d.what).join(', ')}.` : '', ...c.more.map(m => `${m}.`)].filter(Boolean).flatMap(t => wrap(t, RW, 13, 400, 2)).slice(0, 5);
   return <><T x={L} y={160} s={54} w={600} c={P().subtle}>{was}</T><path d={`M${x1} 142h34m-11 -10l11 10l-11 10`} fill="none" stroke={P().subtle} stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
-    <T x={x2 - 10} y={160} s={54} w={600} c={sure ? tone(x) : P().ink}>{now}</T><Show when={sure}><T x={x3} y={141} s={22} w={600} c={tone(x)}>{by(x.p50)}</T></Show><T x={x3} y={sure ? 161 : 158} s={14} c={P().muted}>{n}</T>
+    <T x={x2 - 10} y={160} s={54} w={600} >{now}</T><T x={x3} y={158} s={14} c={P().muted}>{n}</T>
     <T x={side[0]} y={py + ph / 2 - 26} s={14} c={P().subtle}>Before</T><T x={side[0]} y={py + ph / 2 + 36} s={14} w={600}>After</T>
     <g transform={`translate(${side[1]},${py})`}><Spread x={x} s={s} h={ph} least={7} r={8} /></g><g transform={`translate(${side[1]},${b0})`} font-family={SANS}><AxisText s={s} y={18} size={12} /></g>
-    <Show when={banded(x)}><rect x={R - width('as far as the machine alone can move the median', 12) - 24} y={b0 + 26} width="16" height="10" rx="2" fill={P().band} /><T x={R} y={b0 + 35} s={12} c={P().subtle} end>as far as the machine alone can move the median</T></Show>
+    <Show when={x.machine}><rect x={R - width('where the machine alone would put the median, an estimate', 12) - 24} y={b0 + 26} width="16" height="10" rx="2" fill={P().band} /><T x={R} y={b0 + 35} s={12} c={P().subtle} end>where the machine alone would put the median, an estimate</T></Show>
     <T x={L} y={by0 - 14} s={13} c={P().subtle}>{`Where ${Math.max(...x.count) > 1 ? 'a mean ' : 'the '}${noun(1)} spends its time`}</T><T x={L} y={by0 + 14} s={14} c={P().subtle}>Before</T><T x={L} y={by0 + 38} s={14} w={600}>After</T><Bar i={0} y={by0} /><Bar i={1} y={by0 + 24} />
     <For each={key}>{(k, i) => { const kx = L + i() % 2 * 300, ky = by0 + 70 + Math.floor(i() / 2) * 21; return <><rect x={kx} y={ky - 9} width="9" height="9" rx="2" fill={colorOf(k.cause)} /><T x={kx + 16} y={ky} s={13} c={P().muted}>{`${CAUSE_TEXT[k.cause]} ${x.count[0] ? ms(k.was) : '–'} → ${x.count[1] ? ms(k.now) : '–'}`}</T></>; }}</For>
-    <T x={RX} y={by0 - 14} s={13} c={P().subtle}>How it is known</T><For each={known}>{(t, i) => <T x={RX} y={by0 + 8 + i() * 19} s={13}>{t}</T>}</For>
-    <For each={[...rest.map(t => ({ t, s: 13, c: P().muted })), ...note.map(t => ({ t, s: 12, c: P().subtle }))].slice(0, 5 - known.length + 1)}>{(q, i) => <T x={RX} y={by0 + 8 + known.length * 19 + 7 + i() * 19} s={q.s} c={q.c}>{q.t}</T>}</For></>;
+    <T x={RX} y={by0 - 14} s={13} c={P().subtle}>{fit(`${NOT_WHY}.`, RW, 13)}</T><For each={said}>{(t, i) => <T x={RX} y={by0 + 8 + i() * 19} s={13}>{t}</T>}</For></>;
 }
 
 /* ---------- one finding ---------- */

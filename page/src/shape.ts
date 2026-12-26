@@ -9,7 +9,7 @@ export type PageData = { rec: Recording; findings: Finding[]; /** By file: the l
 
 /** What `src/picture.ts` puts in the file in place of a recording: all that one picture shows. */
 export type Picture = { theme: 'light' | 'dark'; product: string; date: string; machine: string; /** Where the page shows the same. */ link: string } & (
-  { of: 'change'; titles: [string, string]; result: Comparison } |
+  { of: 'change'; result: Comparison } |
   { of: 'finding'; title: string; command: string; finding: Finding; findings: number; slow: number; end: number; events: number;
     /** One event for each spot of the picture: start, length, and 1 when it lost time to the finding. */ spots: [number, number, 0 | 1][];
     example?: { name: string; root: number; us: number; at: [number, number]; segs: [number, number, Cause][] }; code?: { name: string; file: string; line: number; text: string } });

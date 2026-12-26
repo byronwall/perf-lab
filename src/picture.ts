@@ -1,4 +1,4 @@
-/** Draws one finding, or what a change did, as PNG and SVG. The built page draws it, and Chrome's own flags write the file. */
+/** Draws one finding, or before and after, as PNG and SVG. The built page draws it, and Chrome's own flags write the file. */
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { analyze, fnName, site, type Analysis, type Finding } from './engine/index.ts';
 import { chromePath } from './browser.ts';
-import { compare, headline } from './compare.ts';
+import { compare } from './compare.ts';
 import { load } from './load.ts';
 import { PRODUCT } from './name.ts';
 import { changed, TEMPLATE, writePage } from './page.ts';
@@ -26,13 +26,13 @@ function ofFinding(a: Analysis, f: Finding): Of<'finding'> {
     example: L && { name: rec.roots[f.exemplar].name, root: f.exemplar, us: L.t1 - L.t0, at: [f.at[0] - L.t0, f.at[1] - L.t0], segs: L.segs.map(s => [s.t0 - L.t0, s.t1 - L.t0, s.cause]) }, code: fr && { name: fnName(rec, at!), file: fr.file.split('/').slice(-2).join('/'), line: fr.line, text } };
 }
 
-/** Writes four files into the folder of the recording: PNG and SVG, light and dark. `before`: an earlier recording; the picture is then what changed. */
+/** Writes four files into the folder of the recording: PNG and SVG, light and dark. `before`: an earlier recording; the picture then shows both. */
 export function draw(dir: string, o: { finding?: string; before?: string }): { files: string[]; link: string; says: string } {
   const chrome = chromePath(); if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perfly folder.');
   const a = analyze(load(dir)), b = o.before === undefined ? undefined : analyze(load(o.before)), page = join(dir, 'page.html');
   const f = b ? undefined : a.findings().find(f => f.id === (o.finding ?? 'F1')); if (!b && !f) throw new Error(o.finding ? `there is no finding ${o.finding}. \`explain ${dir} --all\` lists them.` : 'the recording has no finding');
   if (b || !existsSync(page)) writePage(dir, a, o.before);
-  const hash = b ? '#v=compare' : `#f=${f!.id}`, what = b ? { of: 'change' as const, titles: [b.rec.meta.title, a.rec.meta.title] as [string, string], result: compare(b, a) } : ofFinding(a, f!);
+  const hash = b ? '#v=compare' : `#f=${f!.id}`, what = b ? { of: 'change' as const, result: compare(b, a) } : ofFinding(a, f!);
   const more = { product: PRODUCT, link: `page.html${hash}`, machine: a.rec.meta.machine, date: a.rec.meta.date ? new Date(a.rec.meta.date).toLocaleDateString('en-US', { dateStyle: 'medium' }) : '' };
   const tmp = mkdtempSync(join(tmpdir(), 'perfly-picture-')), html = join(tmp, 'picture.html'), template = readFileSync(TEMPLATE, 'utf8'), files: string[] = [];
   const run = (...args: string[]) => execFileSync(chrome, ['--headless', `--user-data-dir=${join(tmp, 'chrome')}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', `--window-size=${SIZE}`, '--virtual-time-budget=5000', ...args, pathToFileURL(html).href], { maxBuffer: 64e6, timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
@@ -45,5 +45,5 @@ export function draw(dir: string, o: { finding?: string; before?: string }): { f
       run('--force-device-scale-factor=2', `--screenshot=${resolve(out)}.png`); files.push(`${out}.png`, `${out}.svg`);
     }
   } finally { rmSync(tmp, { recursive: true, force: true, maxRetries: 5 }); }
-  return { files, link: pathToFileURL(resolve(page)).href + hash, says: b ? headline(compare(b, a)).title : f!.title };
+  return { files, link: pathToFileURL(resolve(page)).href + hash, says: what.of === 'change' ? what.result.title : f!.title };
 }

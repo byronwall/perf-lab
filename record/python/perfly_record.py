@@ -31,6 +31,10 @@ START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
+# What changes the speed of the same code: the runtime, its flags, and its variables without the one that perfly sets.
+SETTINGS = ' '.join([f'Python {sys.version.split()[0]}', *(['-' + 'O' * sys.flags.optimize] if sys.flags.optimize else []),
+                     *(f'-X {k}' if v is True else f'-X {k}={v}' for k, v in sys._xoptions.items()),
+                     *(f'{k}={v}' for k, v in sorted(os.environ.items()) if k.startswith('PYTHON') and k != 'PYTHONPATH')])
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
 OFF_CPU = '(off CPU)'
 HEADER = 'x-perfly-root'
@@ -2656,7 +2660,7 @@ def write():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     out = {
-        'pid': os.getpid(), 'argv': sys.orig_argv, 'by': 'Python ' + sys.version.split()[0], 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'argv': sys.orig_argv, 'settings': SETTINGS, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
