@@ -1,18 +1,61 @@
 {
-  "name": "perf-lab",
+  "name": "perfly",
   "version": "0.1.0",
-  "private": true,
-  "type": "module",
   "description": "Says what every request, click or command waited for, and what a fix would save.",
+  "keywords": [
+    "performance",
+    "profiler",
+    "latency",
+    "async",
+    "nodejs",
+    "python",
+    "agents"
+  ],
+  "license": "MIT",
+  "author": "Byron Wall",
+  "homepage": "https://byronwall.github.io/perfly/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/byronwall/perfly.git"
+  },
+  "bugs": {
+    "url": "https://github.com/byronwall/perfly/issues"
+  },
+  "type": "module",
   "bin": {
-    "perf-lab": "src/cli.ts"
+    "perfly": "bin.js"
+  },
+  "exports": {
+    "./sdk": {
+      "types": "./sdk/js/index.d.ts",
+      "default": "./sdk/js/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "bin.js",
+    "src/",
+    "record/",
+    "sdk/",
+    "!**/__pycache__",
+    "page/src/near.ts",
+    "page/src/pack.ts",
+    "page/src/shape.ts",
+    "page/dist/index.html",
+    "CHANGELOG.md"
+  ],
+  "engines": {
+    "node": ">=24.2"
   },
   "scripts": {
     "test": "node --test 'test/*.test.ts'",
     "check": "tsc --noEmit && tsc --noEmit -p page",
     "build": "vite build page",
     "proof": "node proof/run.ts",
-    "site": "vite build page && node site/build.ts"
+    "site": "vite build page && node site/build.ts",
+    "prepack": "vite build page",
+    "changeset:version": "npx --yes @changesets/cli@2.31.1 version",
+    "release": "npm pack --dry-run && npx --yes @changesets/cli@2.31.1 publish"
   },
   "dependencies": {
     "typescript": "^5.9.0"
