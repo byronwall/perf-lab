@@ -13,6 +13,7 @@ import { load } from '../src/load.ts';
 import { recorderEnv } from '../src/run.ts';
 import { builder, ms, oracle } from './build.ts';
 import { checkIt } from '../page/src/again.ts';
+import { TEMPLATE } from '../src/page.ts';
 
 type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
 /** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
@@ -115,6 +116,9 @@ test('compare: the commands of the text for an agent record the same program aga
   const home = mkdtempSync(join(tmpdir(), "perfly it's $HOME ")), out = join(home, 'first');
   const cli = join(import.meta.dirname, '../src/cli.ts'), sh = (line: string) => execFileSync('/bin/sh', ['-c', line.replace('npx perfly', `"${process.execPath}" "${cli}"`)], { encoding: 'utf8', stdio: 'pipe' });
   try {
+    // `why` writes a page only when the page is built, and CI does not build before the tests.
+    const repo = join(import.meta.dirname, '..');
+    if (!existsSync(TEMPLATE)) execFileSync(process.execPath, [join(repo, 'node_modules/vite/bin/vite.js'), 'build', 'page'], { cwd: repo, stdio: 'pipe' });
     execFileSync(process.execPath, [cli, 'why', '--out', out, '--title', 'two words', '--', process.execPath, '-e', 'if (process.argv[1] !== "a b; $x") throw 1', 'a b; $x'], { cwd: home, stdio: 'pipe' });
     const rec = load(out), meta = rec.meta, lines = checkIt(rec, out).filter(l => l.startsWith('  '));
     assert.equal(lines.length, 2);
