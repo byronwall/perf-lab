@@ -1,5 +1,11 @@
 # perfly
 
+## 0.1.2
+
+### Patch Changes
+
+- c66e2e2: The page shows predictions again when you open it from disk in Chrome. Before, it said "This browser does not run the replay."
+
 ## 0.1.1
 
 ### Patch Changes
