@@ -98,12 +98,13 @@ test('a command ends with its own last step, not with one of the recorder, and i
   const step = 'function step() { let l = []; for (let i = 0; i < 4e6; i++) { l.push({ i, s: "x" + i }); if (l.length > 5000) l = []; } }', read = "require('node:fs').readFile(__filename, () => { step(); });";
   for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read}`,
     port: "const { Worker, MessageChannel, isMainThread, workerData } = require('node:worker_threads'); if (isMainThread) { const { port1, port2 } = new MessageChannel(); new Worker(__filename, { workerData: port2, transferList: [port2] }); port1.postMessage(1); } else workerData.once('message', () => { step(); });",
+    stopped: 'setInterval(() => {}, 50);',
     compile: 'WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => {}); setImmediate(() => { step(); });' })) {
     const out = mkdtempSync(join(tmpdir(), 'perfly-end-')), file = join(out, 'program.cjs');
     try {
-      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', join(out, 'rec'), '--', 'node', file]);
+      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', ...(what === 'stopped' ? ['--seconds', '1'] : []), '--out', join(out, 'rec'), '--', 'node', file]);
       const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' || what === 'port' ? 2 : 1);
-      if (what !== 'compile') { // the start of a worker can take longer than its code
+      if (what === 'stopped') assert.equal(a.rec.nodes[a.rec.roots[0].last].type, 'Timeout'); else if (what !== 'compile') { // the start of a worker can take longer than its code
         const long = a.rec.runs.filter(r => a.rec.roots.length < 2 || a.rec.roots.every(R => R.first !== r.node)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), all = long.t1 - long.t0;
         const code = a.ledger(a.rec.nodes[long.node].root).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
         assert.ok(all > 20_000 && code > 0.95 * all, `${what}: ${code} of ${all} us`);

@@ -172,7 +172,7 @@ export function analyze(rec: Recording) {
     /** What was asked for many times. A list apart from `findings()`: its rank is by calls, and the findings stay as they are. */
     again: (): Asked => ag ??= again(g),
     /** Times of each thread in which its code can be on the path of these roots, and the recording does not know it. */
-    maybe: (ids: Id[]) => maybe(g, ids.map(of)),
+    maybe: (ids: Id[]) => maybe(g, ids.map(i => of(i))),
     replay: (changes: Change[]): Replay => R.replay(changes),
     replayer: R,
     /** How far the unchanged replay of a root is from its recorded time: `off` in microseconds, `share` of that time. */
