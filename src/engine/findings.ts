@@ -43,8 +43,8 @@ export type Finding = {
   minor: boolean;
   /** The time of the finding in each affected root, largest first. */
   cost: { root: Id; us: Us }[];
-  /** Own code: the stretch whose CPU samples the finding speaks of. No thread: all of them. */
-  cpu?: { thread?: Id; t0: Us; t1: Us };
+  /** Own code: the stretch whose CPU samples the finding speaks of. */
+  cpu?: 'whole' | { thread: Id; t0: Us; t1: Us };
   /** What the findings are ranked by: the saving, or for "each 10% off" findings half of the time. */
   weight: number;
 };
@@ -437,8 +437,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
         // The recording has the samples of a CPU profile. A command is its whole recording; a request is its longest stretch of code.
-        const whole = roots[ex].kind === 'command', h = hot(g, f.cpu = whole ? { t0: 0, t1: rec.meta.end } : { thread: s.thread, t0: a, t1: b }), at = start(h), big = at ? [] : parts(h);
+        const whole = roots[ex].kind === 'command', part = { thread: s.thread, t0: a, t1: b }, h = whole ? hot(g) : hot(g, part), at = start(h), big = at ? [] : parts(h);
         const of = whole ? 'of the recording' : 'of that stretch', list = (l: typeof big) => l.map(r => `${r.where} ${Math.round(100 * r.share)}%`).join(', ');
+        if (h.rows.length) f.cpu = whole ? 'whole' : part;
         if (at) ev(`Samples put ${Math.round(100 * at.share)}% of the CPU time ${of} in ${at.where}${at.pack ? `, in ${at.pack}` : ''}.`);
         else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
         if (h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? 'of the recording' : 'in that stretch'}. That is not counted as own code.`);
