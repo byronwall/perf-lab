@@ -1,9 +1,10 @@
-/** What is on the heap at the end: the list with its map, and the page of one variable. All of it is from the snapshot. */
+/** What is on the heap at the end: the list with its map, by variable or by type, and the page of one variable. All of it is from the snapshot. */
 import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { count, data, many, ms, once, pct, threadName } from './data.ts';
 import { atEnd, keeps, placeOf, size, verdict, type Holder, type Keeps } from '../../src/memory.ts';
-import { go } from './state.ts';
-import { cap, Copy, Head, hideTip, Lines, Some, tip } from './ui.tsx';
+import { at, go } from './state.ts';
+import { cap, Copy, Head, hideTip, Lines, Seg, Some, tip } from './ui.tsx';
+import type { ByType, Inside, TypeRow } from '../../src/recording.ts';
 import { Bar, mem, Tag, Title } from './memory.tsx';
 
 export const snapshot = once(() => keeps(data.rec, mem()));
@@ -49,10 +50,36 @@ function squares<T extends { bytes: number }>(list: T[], x: number, y: number, w
   }
   return out;
 }
-type Cell = { t: string; note?: string; bytes: number; v?: Holder; kids: { t: string; bytes: number }[] };
-const cells = (k: Keeps): Cell[] => { const shown = k.variables.map((v): Cell => ({ t: v.name, note: where(v), bytes: v.bytes, v, kids: v.inside.map(x => ({ t: cap(x.kind), bytes: x.bytes })) })), few = shown.filter(c => c.bytes < k.total * 0.002);
-  return [...shown.filter(c => !few.includes(c)), { t: 'No variable found', note: NO_NAME, bytes: k.unnamed, kids: [] }, { t: 'Code and the like', note: CODE, bytes: k.code, kids: [] }, { t: 'Smaller variables', bytes: k.smaller.bytes + few.reduce((s, c) => s + c.bytes, 0), kids: [] }].filter(c => c.bytes > 0).sort((x, y) => y.bytes - x.bytes); };
-function MapOf(p: { k: Keeps }) {
+type Cell = { t: string; note?: string; bytes: number; v?: Holder; /** A type: coloured as a variable is, with nothing to open. */ solid?: boolean; kids: { t: string; bytes: number }[] };
+const kids = (inside: Inside[]) => inside.map(x => ({ t: cap(x.kind), bytes: x.bytes }));
+/** The parts that are too small to see go into the last one. */
+const packed = (k: Keeps, shown: Cell[], rest: { t: string; bytes: number }) => { const few = shown.filter(c => c.bytes < k.total * 0.002);
+  return [...shown.filter(c => !few.includes(c)), { t: 'No variable found', note: NO_NAME, bytes: k.unnamed, kids: [] }, { t: 'Code and the like', note: CODE, bytes: k.code, kids: [] }, { t: rest.t, bytes: rest.bytes + few.reduce((s, c) => s + c.bytes, 0), kids: [] }].filter(c => c.bytes > 0).sort((x, y) => y.bytes - x.bytes); };
+const cells = (k: Keeps) => packed(k, k.variables.map(v => ({ t: v.name, note: where(v), bytes: v.bytes, v, kids: kids(v.inside) })), { t: 'Smaller variables', bytes: k.smaller.bytes });
+
+/* ---------- by type ---------- */
+/** One row of the list by type: a row of the recording, or what no object holds. */
+type Typed = { t: string; mono: boolean; count: string; note: string; bytes: number; why: string; inside: Inside[] };
+const HOLDS = 'Its size is the objects, and the text, numbers, lists and tables that they hold. The other objects that they point to are not in it. What two hold counts for one.';
+const LOOSE = 'What no object with fields holds: a list, a Map or a text that a variable has itself, and what is in it, up to the next object.';
+const typeName = (r: TypeRow) => r.what === 'fields' ? `{ ${r.fields!.slice(0, 3).join(', ')}${r.fields!.length + r.more! > 3 ? ', …' : ''} }` : r.what === 'other' ? 'Other objects' : r.name || 'Objects of a class';
+const whyType = (r: TypeRow) => r.what === 'type' ? `${r.like ? 'More than one type has these fields. One is' : 'This type has these fields:'} ${r.name} in ${placeOf(r)}. A snapshot does not know types.`
+  : r.what === 'class' ? `Objects of a class${r.name ? '' : ' whose name is not in its code'}${r.file && !r.file.startsWith('node:') ? `, in ${placeOf({ file: r.file, line: 0 })}` : r.file ? ', of Node' : ''}.`
+  : r.what === 'fields' ? `No type of the project has these fields.${r.fields!.length + r.more! > 3 ? ` ${r.fields!.join(', ')}${r.more ? ` and ${count(r.more)} more` : ''}.` : ''} A snapshot can leave out fields with numbers.`
+  : 'Their fields are not all names in the code, or a snapshot shows none. Keys of data stay out of the recording.';
+function typed(t: ByType): Typed[] {
+  const names = t.rows.map(typeName);
+  return [...t.rows.map((r, i): Typed => {
+    // Two rows with one name say where each is from.
+    const twice = names.indexOf(names[i]) !== names.lastIndexOf(names[i]), from = twice && r.file ? placeOf(r.what === 'type' ? r : { file: r.file, line: 0 }) : twice && r.fields ? many(r.fields.length + r.more!, 'field') : '';
+    return { t: names[i], mono: r.what === 'type' || r.what === 'fields' || !!r.name, count: `×${count(r.n)}`, note: [r.like ? 'or a type like it' : '', from].filter(Boolean).join(' '), bytes: r.bytes, why: `${whyType(r)} ${HOLDS}`, inside: r.inside };
+  }), { t: 'Lists, tables and text', mono: false, count: '', note: '', bytes: t.loose.bytes, why: LOOSE, inside: t.loose.inside }].filter(r => r.bytes > 0).sort((x, y) => y.bytes - x.bytes);
+}
+const typeCells = (k: Keeps, t: ByType) => packed(k, typed(t).map(r => ({ t: r.t, note: `${r.count ? `${[r.count, r.note].filter(Boolean).join(' ')}. ` : ''}${r.why}`, bytes: r.bytes, solid: true, kids: kids(r.inside) })), { t: 'Other types', bytes: t.smaller.bytes });
+const told = (r: Typed, total: number) => ({ onPointerMove: (e: PointerEvent) => tip(e, () => <><b>{r.t} <span class="right">{size(r.bytes)}</span></b><div class="sub">{r.count} {r.note}</div><div>{r.why}</div><div>{pct(r.bytes / total)} of what it keeps.</div></>, 270), onPointerLeave: hideTip });
+const TypeBar = (p: { r: Typed; top: number; total: number }) => <div class="mrow typed" {...told(p.r, p.total)}><span class="name"><span class={`cut ${p.r.mono ? 'mono' : 'strong'}`}>{p.r.t}</span><span class="sub num count">{p.r.count}</span><span class="sub cut note">{p.r.note}</span></span><span class="num r">{size(p.r.bytes)}</span><i class="meterbar"><i style={{ width: `${Math.min(100, p.r.bytes / p.top * 100)}%` }} /></i></div>;
+const RAW = { text: 'Texts', numbers: 'Numbers', lists: 'Lists, Maps and Sets', buffers: 'Buffers' };
+function MapOf(p: { k: Keeps; cells: Cell[] }) {
   let el!: HTMLDivElement; const [s, set] = createSignal([0, 0]);
   onMount(() => { const o = new ResizeObserver(() => set([el.clientWidth, el.clientHeight])); o.observe(el); onCleanup(() => o.disconnect()); });
   const at = (b: Box<unknown>) => ({ left: `${b.x}px`, top: `${b.y}px`, width: `${Math.max(0, b.w - 1)}px`, height: `${Math.max(0, b.h - 1)}px` });
@@ -60,7 +87,7 @@ function MapOf(p: { k: Keeps }) {
   const Inner = (q: { b: Box<Cell> }) => <><Show when={q.b.w > 46 && q.b.h > 32}><span class="cut"><b>{q.b.v.t}</b></span><span class="cut num">{size(q.b.v.bytes)}</span></Show>
     <Show when={q.b.w > 110 && q.b.h > 84}><For each={squares(q.b.v.kids.filter(x => x.bytes > q.b.v.bytes * 0.004), 5, 38, q.b.w - 11, q.b.h - 44)}>{x => <i class="kind" style={at(x)}><Show when={x.w > 52 && x.h > 34}><span class="cut">{x.v.t}</span><span class="cut num">{size(x.v.bytes)}</span></Show></i>}</For></Show></>;
   // The keys go through the list below, which has the same variables.
-  return <div class="map" ref={el}><For each={squares(cells(p.k), 0, 0, s()[0], s()[1])}>{b => !b.v.v ? <div class="cell pale" style={at(b)} {...over(b.v)}><Inner b={b} /></div> : <button class="cell" tabIndex={-1} aria-label={`${b.v.t}, ${size(b.v.bytes)}`} style={at(b)} {...over(b.v)} onClick={() => pick(b.v.v!)}><Inner b={b} /></button>}</For></div>;
+  return <div class="map" ref={el}><For each={squares(p.cells, 0, 0, s()[0], s()[1])}>{b => !b.v.v ? <div class="cell" classList={{ pale: !b.v.solid }} style={at(b)} {...over(b.v)}><Inner b={b} /></div> : <button class="cell" tabIndex={-1} aria-label={`${b.v.t}, ${size(b.v.bytes)}`} style={at(b)} {...over(b.v)} onClick={() => pick(b.v.v!)}><Inner b={b} /></button>}</For></div>;
 }
 
 /* ---------- the list ---------- */
@@ -68,13 +95,22 @@ const Still = (p: { t: string; bytes: number; top: number; why?: string }) => <S
 /** Threads with a heap of their own that the snapshot does not see. */
 const unseen = once(() => data.rec.threads.flatMap((t, i) => mem().heaps[i].t.length > 0 && !(t.name === 'main' && data.rec.kept.some(k => k.pid === t.pid)) ? [threadName(i)] : []));
 export function KeptList(p: { k: Keeps; keep: string }) {
-  const k = p.k, top = Math.max(k.variables[0]?.bytes ?? 0, k.unnamed, k.code, 1);
+  const k = p.k, byType = () => at('by') === 'type' ? k.types : undefined, top = () => Math.max(byType() ? typed(byType()!)[0]?.bytes ?? 0 : k.variables[0]?.bytes ?? 0, k.unnamed, k.code, 1);
+  const Rest = () => <><Still t="No variable found" why={NO_NAME} bytes={k.unnamed} top={top()} /><Still t="Code and the like" why={CODE} bytes={k.code} top={top()} /></>;
   return <div class="memlist"><div class="verdict"><h1>{verdict(k)}</h1><p class="sub">{size(k.total - k.outside)} on the heap, {size(k.outside)} outside it. {k.ended ? '' : k.change === undefined ? 'Too few full collections ran to say if it grows.' : Math.abs(k.change) < 1e5 ? 'The heap stayed the same over the last half.' : `The heap ${k.change > 0 ? 'grew' : 'shrank'} by ${size(Math.abs(k.change))} over the last half.`}{unseen().length ? ` Not in it: ${unseen().slice(0, 3).join(', ')}${unseen().length > 3 ? ` and ${count(unseen().length - 3)} more` : ''}.` : ''}</p></div>
     <Title t="Snapshot" tag="exact" why={`Counted object by object, in ${k.n > 1 ? 'a snapshot of each process' : 'one snapshot of the heap'} at the end. ${size(k.recorder)} that only perf-lab kept is left out.`} sub={k.n > 1 ? 'one of each process, at its end' : `only at ${ms(k.at)}, ${atEnd(data.rec, k.at) ? 'the end' : 'when it ended'}`} />
-    <MapOf k={k} />
-    <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top} pick={() => pick(v)} />}</Some>
-    <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top} /><Still t="No variable found" why={NO_NAME} bytes={k.unnamed} top={top} /><Still t="Code and the like" why={CODE} bytes={k.code} top={top} />
-    <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={e().n === 1 ? '1 process' : `${count(e().n)} processes`} /><p class="sub">Kept {size(e().total)}, {e().n === 1 ? 'at its own end' : 'each at its own end'}. That is not in the numbers above.</p><Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some></>}</Show></div>;
+    <Show when={k.types}><div class="bys"><Seg of={[['variable', 'By variable'], ['type', 'By type']]} on={byType() ? 'type' : 'variable'} pick={v => { hideTip(); go({ by: v === 'type' ? v : undefined }, 'replace'); }} /></div></Show>
+    <MapOf k={k} cells={byType() ? typeCells(k, byType()!) : cells(k)} />
+    <Show when={byType()} fallback={<>
+      <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top()} pick={() => pick(v)} />}</Some>
+      <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top()} /><Rest /></>}>{t => <>
+      <Some of={typed(t())} most={6} keep={`${p.keep}|types`}>{r => <TypeBar r={r} top={top()} total={k.total} />}</Some>
+      <Still t={many(t().smaller.n, 'smaller type')} bytes={t().smaller.bytes} top={top()} /><Rest />
+      <p class="sub"><Tag k="likely" why="A snapshot does not know types. A name of a type says that it has the fields of these objects." /> A type name is a type that fits the fields. A size has what the objects hold: text, numbers, lists.</p>
+      <Head t="Raw text, numbers and lists" sub="whole heap" /><For each={t().raw.filter(x => x.n)}>{x => <div class="line rawline"><span class="cut">{RAW[x.kind]}</span><span class="sub num times">×{count(x.n)}</span><span class="grow" /><span class="num bytes">{size(x.bytes)}</span></div>}</For>
+      <p class="sub">The rows above have these bytes too. Do not add them.</p></>}</Show>
+    <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={e().n === 1 ? '1 process' : `${count(e().n)} processes`} /><p class="sub">Kept {size(e().total)}, {e().n === 1 ? 'at its own end' : 'each at its own end'}. That is not in the numbers above.</p>
+      <Show when={byType() && e().types} fallback={<Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some>}>{t => <Some of={typed(t())} most={3} keep={`${p.keep}|gonetypes`}>{r => <TypeBar r={r} top={typed(t())[0].bytes} total={e().total} />}</Some>}</Show></>}</Show></div>;
 }
 
 /* ---------- one variable ---------- */

@@ -1,6 +1,6 @@
 /** Memory over time: what the heap held, what the process had in RAM, and what each root allocated. The page and the terminal both use it.
  *  A thread's heap is known at each reading and at the start and end of each collection. What it grew in between was allocated. */
-import type { Id, Kept, Recording, Us, Variable } from './recording.ts';
+import type { ByType, Id, Inside, Kept, Recording, Us, Variable } from './recording.ts';
 
 type Line = { t: Us[]; /** Bytes on the heap. */ v: number[]; /** All that was allocated until then. */ made: number[] };
 export type Fact = { t: Us; v: number };
@@ -142,7 +142,24 @@ export type Keeps = { /** How many processes. */ n: number; /** When the first o
   variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
+  /** The bytes of the variables and the smaller ones again, by type. Only when each process has them, and there is a type or a class to name. */ types?: ByType;
   /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
+/** What is equal by `key` becomes one, with the sum of the counts and the bytes. */
+function together<T extends { n: number; bytes: number }>(list: T[], key: (x: T) => string, join: (had: T, x: T) => void = () => {}): T[] {
+  const by = new Map<string, T>();
+  for (const x of list) { const k = key(x), had = by.get(k); if (!had) by.set(k, { ...x }); else { had.n += x.n; had.bytes += x.bytes; join(had, x); } }
+  return [...by.values()].sort((x, y) => y.bytes - x.bytes);
+}
+const kinds = (list: Inside[]) => together(list, x => x.kind);
+/** The types of all processes as one list. */
+function typesOf(of: Kept[]): ByType | undefined {
+  const all = of.map(k => k.types).filter(t => !!t);
+  if (all.length < of.length || !all.some(t => t.typed) || !all.some(t => t.rows.some(r => r.what === 'type' || r.what === 'class'))) return;
+  const sum = (f: (t: ByType) => number) => all.reduce((s, t) => s + f(t), 0);
+  const rows = together(all.flatMap(t => t.rows), r => `${r.what} ${r.name} ${r.file}:${r.line} ${[...r.fields ?? []].sort()} ${r.more}`, (had, r) => { had.inside = kinds([...had.inside, ...r.inside]); if (r.like) had.like = true; });
+  return { typed: true, rows, smaller: { n: sum(t => t.smaller.n), bytes: sum(t => t.smaller.bytes) }, loose: { bytes: sum(t => t.loose.bytes), inside: kinds(all.flatMap(t => t.loose.inside)) },
+    raw: all[0].raw.map(x => ({ kind: x.kind, n: sum(t => t.raw.find(y => y.kind === x.kind)!.n), bytes: sum(t => t.raw.find(y => y.kind === x.kind)!.bytes) })) };
+}
 /** Whether a time is the end of the recording. */
 export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
 /** What the snapshots of all processes say together. A process is from another time, and does not count for the end, when
@@ -154,7 +171,7 @@ export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
     return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
-      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes) };
+      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes), types: typesOf(of) };
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;
   // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.
