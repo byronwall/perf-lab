@@ -9,12 +9,14 @@ import { isBefore } from './views/Compare.tsx';
 import { warm } from './request.ts';
 import { events } from './events.ts';
 import { weigh } from './weights.ts';
+import { drawPicture } from './views/Card.tsx';
 
 const [state, set] = createSignal<'wait' | 'ready' | string>('wait');
 render(() => <Show when={state() === 'ready'} fallback={<div class="boot">{state() === 'wait' ? 'Reading the recording…' : state()}</div>}><App /></Show>, document.getElementById('app')!);
 (async () => {
   const text = document.getElementById(isBefore() && document.getElementById('before') ? 'before' : 'recording')!.textContent!;
   if (text.startsWith('__PERF')) return set('This is the empty page. `perfly page DIR` puts a recording in it.');
+  if (text.startsWith('picture:')) return drawPicture(JSON.parse(text.slice(8)));
   const bin = atob(text), bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   const data = await unpack(bytes);

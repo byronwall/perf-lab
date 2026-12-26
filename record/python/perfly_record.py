@@ -31,6 +31,42 @@ START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
+SWITCHES = """PYTHONOPTIMIZE PYTHONDEBUG PYTHONINSPECT PYTHONUNBUFFERED PYTHONVERBOSE PYTHONCASEOK PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONINTMAXSTRDIGITS PYTHONIOENCODING
+PYTHONNOUSERSITE PYTHONFAULTHANDLER PYTHONTRACEMALLOC PYTHONPROFILEIMPORTTIME PYTHONASYNCIODEBUG PYTHONMALLOC PYTHONMALLOCSTATS PYTHONCOERCECLOCALE PYTHONDEVMODE PYTHONUTF8 PYTHONSAFEPATH
+PYTHONWARNDEFAULTENCODING PYTHONNODEBUGRANGES PYTHONPERFSUPPORT PYTHON_PERF_JIT_SUPPORT PYTHON_CPU_COUNT PYTHON_FROZEN_MODULES PYTHON_COLORS PYTHON_BASIC_REPL PYTHON_DISABLE_REMOTE_DEBUG
+PYTHON_GIL PYTHON_THREAD_INHERIT_CONTEXT PYTHON_CONTEXT_AWARE_WARNINGS PYTHON_JIT PYTHON_TLBC PYTHONWARNINGS PYTHONPATH PYTHONHOME PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONUSERBASE
+PYTHONBREAKPOINT PYTHONSTARTUP PYTHONEXECUTABLE""".split()
+X_SWITCHES = """dev utf8 faulthandler showrefcount showalloccount tracemalloc int_max_str_digits importtime pycache_prefix warn_default_encoding no_debug_ranges frozen_modules perf perf_jit cpu_count
+gil tlbc thread_inherit_context context_aware_warnings disable_remote_debug disable-remote-debug lazy_imports""".split()
+WORDS = 'on off true false yes no default random ignore error always once utf8 utf-8 warn debug malloc malloc_debug pymalloc pymalloc_debug mimalloc mimalloc_debug'.split()
+
+
+def note_settings():
+    """What changes the speed of the same code. A variable can hold a path or a secret, so only the switches that Python documents are read, and a value is kept only when it is a
+    number or a known word. Any other value leaves its name and a mark of 24 bits, which tells two values apart and does not give them back. `by`: the runtime and its flags."""
+    marks, settings = {}, {}
+
+    def value(name, v):
+        if v.isascii() and v.isdigit() and len(v) < 10 or v.lower() in WORDS:
+            return v
+        h = 0x811c9dc5
+        for b in os.fsencode(v):
+            h = (h ^ b) * 0x01000193 & 0xffffffff
+        marks[name] = f'{h >> 24 ^ h & 0xffffff:06x}'
+        return '(not stored)'
+    here = os.path.dirname(os.path.abspath(__file__))
+    for k in SWITCHES:
+        v = os.environ.get(k, '')
+        if k == 'PYTHONPATH':
+            v = os.pathsep.join(p for p in v.split(os.pathsep) if os.path.abspath(p) != here)
+        if v:
+            settings[k] = value(k, v)
+    by = [f'Python {sys.version.split()[0]}', *(['-' + 'O' * sys.flags.optimize] if sys.flags.optimize else []),
+          *(f'-X {k}' if v is True else f'-X {k}={value(f"-X {k}", v)}' for k, v in sys._xoptions.items() if k in X_SWITCHES)]
+    return {'by': ' '.join(by), 'settings': settings, 'marks': marks}
+
+
+NOTED = note_settings()
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
 OFF_CPU = '(off CPU)'
 HEADER = 'x-perfly-root'
@@ -2656,7 +2692,7 @@ def write():
         if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     out = {
-        'pid': os.getpid(), 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'argv': sys.orig_argv, **NOTED, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],

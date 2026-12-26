@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, w
 import { join } from 'node:path';
 import type { HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
+export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
 
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
@@ -27,7 +27,7 @@ export function load(folder: string): Recording {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
-  const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [] };
+  const out: Recording = { meta: { ...info, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];

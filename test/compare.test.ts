@@ -1,28 +1,97 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { analyze } from '../src/engine/index.ts';
-import { compare } from '../src/compare.ts';
+import { compare, compareSides, compareText, side } from '../src/compare.ts';
 import { slow } from '../src/text.ts';
-import { builder, ms } from './build.ts';
+import { load } from '../src/load.ts';
+import { recorderEnv } from '../src/run.ts';
+import { builder, ms, oracle } from './build.ts';
 
-/** 20 requests of 5 ms code and one query of about `db` ms. */
-function shop(db: number, unit?: number) {
-  const b = builder();
-  for (let i = 0; i < 20; i++) {
-    const t = i * 200, wait = db + i % 5, r = b.root('GET /shop', t, t + 5 + wait), n = b.entry(r, t), q = b.io(r, 'db', t + 3, t + 3 + wait, n);
-    b.run(n, t, t + 3); b.run(q, t + 3 + wait, t + 5 + wait); Object.assign(b.rec.roots[r], { first: n, last: q });
+type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
+/** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
+function program(events: Event[], unit = 1000, by = 'Node') {
+  const b = builder(); let free = 0;
+  for (const { name = 'job', t, code, db = 0, calls = 0, failed = false, open, status, url, parent = -1 } of events) {
+    const at = Math.max(t, free), end = at + code + db, r = b.root(name, t, open ? -1 : end), k = b.entry(r, t); free = at + code; b.run(k, at, free);
+    let last = k; for (let i = 0; i < calls; i++) { last = b.io(r, 'fs', free, end, k); b.run(last, end, end); }
+    Object.assign(b.rec.roots[r], { first: k, last: open ? -1 : last, failed, parent, attrs: { ...(status && { status }), ...(url && { url }) } });
   }
-  if (unit) b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, unit]);
+  b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 5 ? 1000 : unit, 300]); b.rec.meta.noted = [{ of: 'app.js', by }];
   return analyze(b.done());
 }
+const every = (gap: number, e: Omit<Event, 't'>, n = 20) => Array.from({ length: n }, (_, i): Event => ({ ...e, t: i * gap }));
+const list = (c: ReturnType<typeof compare>) => c.differs.map(d => `${d.what}: ${d.text}`);
 
-test('compare: the cause that moved, and no verdict from a different machine pace', () => {
-  const [c] = compare(shop(40, 1000), shop(20, 1050)).changes;
-  assert.deepEqual([c.verdict, c.p50, c.mean], ['faster', [47_000, 27_000], [47_000, 27_000]]);
-  assert.deepEqual(c.causes.filter(x => x.was !== x.now), [{ cause: 'db', was: 42_000, now: 22_000 }]);
-  assert.ok(c.range![0] > 0.5 && c.range![1] < 0.65, String(c.range)); // 27 / 47 = 0.57
-  assert.equal(compare(shop(40, 1000), shop(40, 1000)).changes[0].verdict, 'no clear difference');
-  assert.equal(compare(shop(20, 1000), shop(40, 1400)).changes[0].verdict, 'machine not the same');
+test('compare: the median, the calls and what the machine alone can move, and never a cause', () => {
+  const c = compare(program(every(100, { code: 5, db: 40, calls: 4 })), program(every(100, { code: 5, db: 20, calls: 2 }), 1300)), [x] = c.changes;
+  assert.equal(c.title, 'job: the median went from 45 ms to 25 ms, 44% less');
+  assert.deepEqual([x.calls, x.causes[0], x.machine], [[{ what: 'file operations', was: '4', now: '2', other: true }], { cause: 'fs', was: 40_000, now: 20_000 }, [45_000, 58_500]]);
+  assert.doesNotMatch(compareText(c), /faster|slower|because|caused|verdict|explain/i);
+  assert.match(compare(program(every(100, { code: 5 }, 1)), program(every(100, { code: 9 }, 1))).title, /it took 5 ms, then 9 ms, 80% more/);
+});
+
+test('compare: another load is named for the kind that has it', () => {
+  // The client moves its groups of three from one kind to the other. Over both kinds the load is the same.
+  const groups = (of: string) => Array.from({ length: 10 }, (_, i) => ['render', 'resize'].flatMap((name, k) => [0, 1, 2].map((n): Event => ({ name, t: i * 200 + k * 100 + (name === of ? 0 : n * 20), code: 10 })))).flat();
+  assert.deepEqual(list(compare(program(groups('render')), program(groups('resize')))).map(s => /^(.*?):.*(at once [\d.]+ → [\d.]+)/.exec(s)?.slice(1)), [['render', 'at once 2 → 1'], ['resize', 'at once 1 → 2']]);
+  // One at a time on both sides, with shorter pauses.
+  assert.deepEqual(list(compare(program(every(60, { code: 2 })), program(every(45, { code: 2 })))), ['job: one every 60 ms → 45 ms, idle before 58 ms → 43 ms, idle before, 90% 58 ms → 43 ms']);
+  assert.match(list(compare(program(every(50, { code: 2, url: '/x?n=1' })), program(every(50, { code: 2, url: '/x?n=9' }))))[0], /other addresses for 100%, such as \/x\?n=[19]/);
+  assert.deepEqual(list(compare(program(every(50, { code: 2 })), program(every(50, { code: 3 })))), []);
+});
+
+test('compare: what failed has no time, and what others waited for behind it has', () => {
+  const both = (failed: boolean) => program(every(50, { code: 10 }).flatMap((e): Event[] => [{ ...e, name: 'resize', failed }, { ...e, name: 'render', code: 1 }])), c = compare(both(false), both(true));
+  assert.equal(c.title, 'resize: 20 of 20 failed, before 0 of 20');
+  assert.deepEqual(c.lost.map(x => [x.name, x.cost]), [['Queue behind resize', [5_000, 5_000]], ['Own code of resize', [10_000, null]]]);
+  const all = compare(both(true), both(true)); assert.equal(all.lost.find(x => x.key === 'own|resize')?.cost.join(), ',');
+  assert.match(compare(program(every(50, { code: 5 })), program([...every(50, { code: 5 }, 10), ...every(50, { code: 5, open: true }, 10)])).title, /10 of 20 did not end, before 0 of 20/);
+});
+
+test('compare: answers are named only where events have a status', () => {
+  const mixed = (status: number[]) => program(every(50, { code: 5 }).map((e, i) => ({ ...e, status: status[i % status.length] })));
+  assert.deepEqual(list(compare(mixed([200]), mixed([200, 404]))), ['job: status 200 20 → 10, status 404 0 → 10']);
+  assert.deepEqual(list(compare(program(every(50, { code: 5 })), program(every(50, { code: 5 }).map((e, i) => ({ ...e, failed: i < 3 }))))), ['job: failed 0 → 3']);
+});
+
+test('compare: what the rows show to differ is in the summary, and a time that was not measured is null', () => {
+  const calls = (more: number) => program(every(50, { code: 2 }, 1000).map((e, i) => ({ ...e, calls: i < more ? 2 : 1 })));
+  assert.deepEqual(list(compare(calls(1), calls(2))), ['job: file operations 1.001 → 1.002 for each']);
+  // One statement sent many times in a row is one span.
+  const sql = (times: number) => { const a = program(every(50, { code: 2 })); a.rec.roots.forEach((r, root) => a.rec.spans.push({ name: 'select 1', root, parent: -1, node: r.first, t0: r.t0, t1: r.t0 + 9, attrs: { io: 'db', times } })); return a; };
+  assert.deepEqual(list(compare(sql(100), sql(200))), ['job: database calls 100 → 200 for each']);
+  const some = (bad: number) => program([{ t: 0, code: 90 }, ...every(20, { code: 5, name: 'kid', parent: 0 }, 4).map((e, i) => ({ ...e, failed: i < bad }))]), c = compare(some(0), some(4)), kid = c.changes.find(x => x.name === 'kid')!;
+  assert.deepEqual([kid.ran, kid.ok, kid.failed, kid.p50[1], kid.p95[1], kid.mean[1], kid.causes.every(k => k.now === null)], [[4, 4], [4, 0], [0, 4], null, null, null, true]);
+  assert.match(list(c).join('\n'), /kid: failed 0 → 4/); assert.match(compareText(c), /ran 4 → 4, ended well 4 → 0, failed 0 → 4/);
+  assert.deepEqual(list(compare(program(every(50, { code: 2 }), 1000, 'Node v24 light'), program(every(50, { code: 2 }), 1000, 'Node v24'))), ['Settings: Node v24 (recorded with --light)  →  Node v24']);
+});
+
+test('compare: the recorders note what changes the runtime, and no value that can be a path or a secret', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-settings-')), js = join(dir, 'app.mjs'), py = join(dir, 'app.py'), M = 'MARKqz317'; writeFileSync(js, 'let n = 0; for (let i = 0; i < 1e5; i++) n += i;'); writeFileSync(py, 'print(1)');
+  const run = (name: string, cmd: string[], more: Record<string, string>, node = '') => { const out = join(dir, name); execFileSync('mkdir', [out]); const env = recorderEnv(out, true); execFileSync(cmd[0], cmd.slice(1), { env: { ...env, ...more, NODE_OPTIONS: `${env.NODE_OPTIONS} ${node}`, PYTHONPATH: `${env.PYTHONPATH}${more.PYTHONPATH ? `:${more.PYTHONPATH}` : ''}` } }); assert.doesNotMatch(readdirSync(out).map(f => readFileSync(join(out, f), 'utf8')).join(), /MARKqz317/); return analyze(load(out)); };
+  const said = (a: ReturnType<typeof analyze>, b: typeof a) => list(compare(a, b)).find(s => s.startsWith('Settings')) ?? '';
+  try {
+    const node = said(run('a', ['node', js], {}), run('b', ['node', js], { NODE_ENV: M, NODE_AUTH_TOKEN: M }, `--max-semi-space-size=1 --title=${M}`));
+    assert.match(node, /NODE_OPTIONS=--max-semi-space-size=1 --title=\(not stored\) NODE_ENV=\(not stored\)/); assert.doesNotMatch(node, /record\/node\.mjs|--import/);
+    const [none, one, two] = [run('c', ['python3', py], {}), run('d', ['python3', py], { PYTHONPATH: `/tmp/${M}`, PYTHON_SERVICE_TOKEN: M, PYTHONMALLOC: 'debug' }), run('e', ['python3', py], { PYTHONPATH: `/tmp/${M}/2`, PYTHONMALLOC: 'debug' })];
+    assert.doesNotMatch(said(none, none), /./); assert.match(said(none, one), /PYTHONMALLOC=debug PYTHONPATH=\(not stored\)$/); assert.equal(said(one, two), 'Settings: PYTHONPATH has another value');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('compare: a finding and the ledgers call the same thing by one key, so what a finding is about has a cost', () => {
+  const s = side(analyze(oracle().rec)), b = builder(), r = b.root('GET /x', 0, 60), k = b.entry(r, 0), q = b.io(r, 'db', 20, 60, k);
+  b.run(k, 0, 20); b.run(q, 60, 60); Object.assign(b.rec.roots[r], { first: k, last: q });
+  for (const x of [s, side(analyze(b.done()))]) {
+    assert.ok(x.found.length > 1);
+    for (const f of x.found) assert.ok((x.shared[f.key] ?? 0) > 0 || [...x.kinds.values()].some(k => k.ended.some(r => r.own[f.key] > 0)), `${f.key}: ${f.title}`);
+  }
+  // From the oracle's trace: A waits for the pool P that C holds, and behind B's code.
+  const names = compareSides(s, s).lost.map(x => x.name);
+  assert.ok(names.includes('Wait for the pool P') && names.includes('Queue behind B'), String(names));
 });
 
 test('slow: each function has its own time, and code that ran is not named by the file that it read', () => {
