@@ -92,6 +92,6 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   } finally {
     process.off('SIGINT', ctrlC); paced();
     // Each file of the sampler has a size of up to 4 GB with few blocks. To unlink one is safe while a program still writes to it.
-    if (native && 'dir' in native) rmSync(native.dir, { recursive: true, force: true });
+    if (native && 'dir' in native) try { rmSync(native.dir, { recursive: true, force: true }); } catch (e) { console.error(`perfly: the folder of the samples is still there (${(e as Error).message})`); }
   }
 }

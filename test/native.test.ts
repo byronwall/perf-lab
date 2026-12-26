@@ -53,3 +53,9 @@ test('the samples are not in the temporary folder of the program', { skip: !mac 
   const tmp = join(dir, 'tmp'); mkdirSync(tmp);
   assert.doesNotMatch(why('tmp', ['/bin/ls', '-A', tmp], { TMPDIR: tmp }).p.stdout, /^(perfly-sampler|samples)-/m);
 });
+
+test('a program that deletes the folder of the samples keeps its exit code, and the recording says what is missing', { skip: !mac }, () => {
+  const r = why('gone', ['/bin/sh', '-c', 'rm -r "$STACKS_OUT"; exit 3']);
+  assert.equal(r.p.status, 3, r.p.stderr);
+  assert.match(load(r.out).meta.gaps.join('\n'), /Native detail is missing: the folder of the samples could not be read/);
+});

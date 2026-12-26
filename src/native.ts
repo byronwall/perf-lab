@@ -222,8 +222,10 @@ function convert(file: string, from: From): ProcessFile | string {
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
 export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** The folder of nativeEnv. */ dir?: string; /** Why there is no sampler. */ failed?: string }) {
   const { dir } = p, last = new Map<number, number>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
-  let why = p.failed ?? 'the sampler was not in it. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop it';
-  for (const f of dir ? readdirSync(dir) : []) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
+  let why = p.failed ?? 'the sampler left no file. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop the sampler', files: string[] = [];
+  // The program can delete this folder too. Then the detail is gone, and the length and the exit code are still known.
+  try { if (dir) files = readdirSync(dir); } catch (e) { why = `the folder of the samples could not be read (${(e as Error).message})`; }
+  for (const f of files) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
   for (const [pid, n] of last) {
     if (has(pid)) continue; // Node and Python have their own recorder
     const path = (k: number) => join(dir!, k ? `${pid}-${k}.txt` : `${pid}.txt`); let file: ProcessFile | string;
