@@ -1,7 +1,7 @@
 /** The recorder must not change a program: the output and the end are the same with it and without it. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
@@ -89,4 +89,22 @@ test('statements of node:sqlite have their line, a loop of one is one span, and 
   const { findings } = analyze(rec).again();
   assert.deepEqual(findings.map(f => [f.whats, f.most]), [[['select sum(v) from t'], 9]]);
   assert.match(findings[0].evidence[0].text, /The call is in total /);
+});
+
+test('a command ends with its own last step, not with one of the recorder, so its longest piece of code is on its path', async () => {
+  // After a file read, Node tells the recorder about garbage collection in a step that comes after the last one of the program. A program
+  // with no wait ends before the step that the recorder asked for at the start. In a worker, Node has steps of its own at the end.
+  const step = 'function step() { let l = []; for (let i = 0; i < 4e6; i++) { l.push({ i, s: "x" + i }); if (l.length > 5000) l = []; } }', read = "require('node:fs').readFile(__filename, () => { step(); });";
+  for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read}` })) {
+    const out = mkdtempSync(join(tmpdir(), 'perfly-end-')), file = join(out, 'program.cjs');
+    try {
+      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', join(out, 'rec'), '--', 'node', file]);
+      const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' ? 2 : 1);
+      a.rec.roots.forEach((_, i) => {
+        const long = a.rec.runs.filter(r => a.rec.nodes[r.node].root === i).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), code = a.ledger(i).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
+        assert.ok(code > 0.95 * (long.t1 - long.t0), `${what} ${i}: ${code} of ${long.t1 - long.t0} us`);
+      });
+      assert.deepEqual(a.findings().filter(f => f.kind === 'off-path-cpu'), [], what);
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  }
 });

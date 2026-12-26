@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze, ledger, cohort, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
+import { nameless } from '../src/page.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
 
@@ -458,6 +459,25 @@ test('an answer on a socket that the caller opened, from a root that ends later:
   assert.equal(a.ledger(A).segs.find(s => s.cause === 'net')?.inside, K);
   // K sleeps 3 and not 30: its answer goes out at 15 and not at 42. N reads it at 15.4 and A ends at 17: 16 in all.
   near(a.replay([{ speed: { node: kt }, k: 10 }]).of(A).now, ms(16), 1, 'A with a faster K');
+});
+
+test('code that ran while nobody knows what the command waited for is not called useless', () => {
+  // `work` runs for 80 ms of 100. When nothing says why the last step ran, `work` can be the reason. When the last step is the answer to a call made at 4 ms, it is not.
+  const advice = (known: boolean) => {
+    const b = builder(), r = b.root('job', 0, 100), n = b.entry(r, 0), work = b.frame('work');
+    b.run(n, 0, 5); const m = b.timer(r, 1, 5, n); b.run(m, 10, 90); b.rec.samples.push({ thread: 0, t: ms(90), us: ms(80), stack: work });
+    const last = known ? b.io(r, 'net', 4, 98, n) : b.node('immediate', r, 98, -1); b.run(last, 98, 100);
+    Object.assign(b.rec.roots[r], { first: n, last }); return analyze(b.done());
+  };
+  assert.equal(advice(false).ledger(0).totals.unknown, ms(98));
+  const off = (known: boolean) => advice(known).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
+  assert.deepEqual([off(false), off(true)], [[], ['Do not optimize work. It is 100% of CPU and on no critical path.']]);
+});
+
+test('a function with no name on a line of a bundle: no name, and no search that takes minutes', () => {
+  const line = `${'x$1'.repeat(20_000)}${'e.a=function(t){return t.b?c:d},'.repeat(20_000)}`, t0 = performance.now(); // 700,000 letters
+  assert.equal(nameless([line], 1), ''); assert.ok(performance.now() - t0 < 1000);
+  assert.equal(nameless(['list.map(x => {', '  use(x);', '});'], 2), 'callback of list.map');
 });
 
 test('broken links: the engine ends on any recording, and each ledger still tiles its root', () => {

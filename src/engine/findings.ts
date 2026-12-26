@@ -624,6 +624,8 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   const wins: [Us, Us][][] = Array.from({ length: T }, () => []);
   let n = 0;
   for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1]); }
+  // Nothing says what the end of an unknown time waited for, so code that ran in it can be on the path.
+  for (const L of ledgers) for (const s of L.segs) if (s.cause === 'unknown') for (const w of wins) w.push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1]);
   for (const w of wins) { w.sort((a, b) => a[0] - b[0]); let k = 0; for (const x of w) { if (k && x[0] <= w[k - 1][1]) w[k - 1][1] = Math.max(w[k - 1][1], x[1]); else w[k++] = x; } w.length = k; }
   const total = new Map<Id, number>(), on = new Map<Id, number>(), at = new Int32Array(T);
   let all = 0;
