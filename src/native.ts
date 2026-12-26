@@ -169,8 +169,8 @@ function convert(file: string, from: From): ProcessFile | string {
     let open: { from: number; to: number; w: Wait; key: string; stack: Id } | undefined;
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
-      // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait ended nothing: a signal did.
-      const by = e !== undefined && e >= o.from && e <= next + 1e6 ? o.w.by : undefined; if (by !== undefined) o.to = Math.max(o.to, e!);
+      // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
+      const by = e !== undefined && e >= o.from && e <= Math.min(next + 1e6, life[th].end ?? Infinity) ? o.w.by : undefined; if (by !== undefined) o.to = Math.max(o.to, e!);
       o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // the wait before it went on to the end of a thread
       if (!o.w.sure) guessed++;
       const detail = o.w.sure ? o.w.detail : `${o.w.detail} [inferred]`;

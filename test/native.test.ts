@@ -59,3 +59,9 @@ test('a program that deletes the folder of the samples keeps its exit code, and 
   assert.equal(r.p.status, 3, r.p.stderr);
   assert.match(load(r.out).meta.gaps.join('\n'), /Native detail is missing: the folder of the samples could not be read/);
 });
+
+test('a join that is cancelled did not end through the thread that it waited for', { skip: !mac }, () => {
+  const path = why('cancel', [build('cancel')]).text().split('Not on the path')[0];
+  assert.match(path, /\d\d(\.\d)? ms  other I\/O +waits for another thread to end/);
+  assert.doesNotMatch(path, / work \(/);
+});
