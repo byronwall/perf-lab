@@ -16,6 +16,7 @@ export type Hot = {
   /** The part in which Node found, read, compiled or changed the code of a module. */ loading: Us;
   /** The recorder's own work. It is in no other number here. Absent when the recording does not tell it. */ recorder?: Us;
   /** Samples of native threads, which are in no other number here: in a call that waits they are not CPU time, and nothing here tells them apart yet. */ native: Us;
+  /** What the program runs on: Node, Python, or both. */ runsOn: string;
   /** The least part of `sampled` that a row has. */ floor: number;
   rows: HotRow[]; self: HotSelf[];
   /** By the code that ran, not by who called it. '' is the user's code. */ packs: { name: string; us: Us; share: number }[];
@@ -107,15 +108,16 @@ export function hot(g: Graph, only?: Where): Hot {
     return { where, frame, file, line, pack, us: e.us, share: e.us / sampled, from: Number.isNaN(from) ? '' : place(from).where };
   });
   const recorder = rec.meta.apart && rec.threads.reduce((a, _, i) => !only?.threads || only.threads.includes(i) ? a + recorderIn(rec, i, only?.t0 ?? -Infinity, only?.t1 ?? Infinity) : a, 0);
-  return { sampled, gc, runtime, loading, ...(recorder === undefined ? {} : { recorder }), native, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
+  const runsOn = !python.includes(true) ? 'Node' : python.every(p => p) ? 'Python' : 'Node or Python';
+  return { sampled, gc, runtime, loading, ...(recorder === undefined ? {} : { recorder }), native, runsOn, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
 }
 
 /** Whether there is enough to show: a millisecond of samples, and one row. */
 export const shows = (h: Hot) => h.sampled >= 1000 && h.rows.length > 0;
 /** By the code that ran: what has 5% or more, at most four kinds and garbage collection. */
-export const kinds = (h: Hot): { text: string; share: number }[] => [...h.packs.filter(p => p.share >= 0.05).slice(0, 4).map(p => ({ text: p.name === 'runtime' ? 'Node or Python itself' : p.name || 'your code', share: p.share })), ...(h.gc >= 0.05 * h.sampled ? [{ text: 'garbage collection', share: h.gc / h.sampled }] : [])];
-/** The package to write beside a row. Words for the runtime say it already. */
-export const tag = (r: HotRow) => WORDS.includes(r.where) ? '' : r.pack;
+export const kinds = (h: Hot): { text: string; share: number }[] => [...h.packs.filter(p => p.share >= 0.05).slice(0, 4).map(p => ({ text: p.name === 'runtime' ? `${h.runsOn} itself` : p.name || 'your code', share: p.share })), ...(h.gc >= 0.05 * h.sampled ? [{ text: 'garbage collection', share: h.gc / h.sampled }] : [])];
+/** The package to write beside each row: not when the row above has the same, and not beside words, which say it already. */
+export const tags = (h: Hot): string[] => { const all = h.rows.map(r => r.frame < 0 ? '' : r.pack); return all.map((t, i) => t === all[i - 1] ? '' : t); };
 /** What to do about a place where the time is. */
 export const advice = (r: HotRow) => r.where === LOADING || r.where === BUILTIN ? `Load fewer modules, or load some only when they are needed. ${r.where} has ${Math.round(100 * r.share)}% of the CPU time.` : r.where === TYPES ? `Run JavaScript that is compiled before. ${TYPES} has ${Math.round(100 * r.share)}% of the CPU time.` : `Start in ${r.where}.`;
 

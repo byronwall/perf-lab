@@ -1,6 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tag, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -14,9 +14,9 @@ function mix(totals: Record<string, number>, most = 3) {
 /** Where the CPU time is, in the user's code, in libraries and in Node: the call tree, cut to the rows with a tenth of the time or more. */
 function cpu(a: Analysis): string[] {
   const h = a.hot(); if (!shows(h)) return [];
-  const pct = (x: number) => `${Math.round(100 * x)}%`, at = start(h), self = h.self.filter(x => x.share >= 0.05).slice(0, 3); let last = '';
+  const pct = (x: number) => `${Math.round(100 * x)}%`, at = start(h), self = h.self.filter(x => x.share >= 0.05).slice(0, 3), by = tags(h);
   return [`Where the CPU time is: ${ms(h.sampled)} in the samples. By the code that ran: ${kinds(h).map(k => `${k.text} ${pct(k.share)}`).join(', ')}.`,
-    ...h.rows.map(r => { const t = tag(r), row = `  ${num(pct(r.share), 5)}${num(ms(r.us), 11)}  ${'  '.repeat(r.depth)}${r.where}${t && t !== last ? `  [${t}]` : ''}${r === at ? '  <- start here' : ''}`; last = t; return row; }),
+    ...h.rows.map((r, i) => `  ${num(pct(r.share), 5)}${num(ms(r.us), 11)}  ${'  '.repeat(r.depth)}${r.where}${by[i] ? `  [${by[i]}]` : ''}${r === at ? '  <- start here' : ''}`),
     ...(self.length ? [`  Own time, without what they call: ${self.map(x => `${x.where} ${pct(x.share)}`).join(', ')}.`] : []),
     ...(h.loading >= 0.1 * h.sampled ? [`  Node used ${pct(h.loading / h.sampled)} of the time to find, read and compile modules.`] : []),
     ...(aside(h) ? [`  ${aside(h)}`] : []),

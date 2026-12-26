@@ -445,7 +445,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
         if (h.recorder && h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? of : 'in that stretch'}. That is not counted as own code.`);
         const narrow = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : '', first = at ?? big[0];
-        f.next = !whole && narrow || (first ? `${advice(first)}${part === 'whole' ? ' The list of CPU time has the rest.' : ''}` : narrow || 'Take a CPU profile of this request. CPU is the path here.');
+        f.next = !whole && narrow || (first ? advice(first) : narrow || 'Take a CPU profile of this request. CPU is the path here.');
         break;
       }
       case 'serial-awaits': {
