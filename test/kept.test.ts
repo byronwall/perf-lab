@@ -1,7 +1,7 @@
 // A program that keeps known amounts. The sizes come from the program: a text of n letters takes n + 16 bytes, and a number with a fraction takes 8.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -90,4 +90,11 @@ test('heap: a variable has its own name and place, or none, and no key of data i
 test('heap: a reader that fails leaves no snapshot, and the recording is whole', async () => {
   const { code, said, files, rec } = await run('/usr/bin/false');
   assert.deepEqual([code, said, files], [3, 'done\n', ['heap-N.json', 'proc-N.json', 'program.mjs']]); assert.deepEqual(rec.kept, []); assert.match(rec.meta.gaps.join(), /its reading was stopped/); assert.equal(rec.roots.length, 1);
+});
+
+test('a named job in `node -e`, which has no known context, does not lose the recording', () => {
+  const out = mkdtempSync(join(tmpdir(), 'perfly-job-'));
+  spawnSync(process.execPath, ['src/cli.ts', 'why', '--no-heap', '--out', out, '--', process.execPath, '-e', `const { root } = require('./sdk/js/index.js'); root('Job', async () => { for (let i = 0; i < 3; i++) await new Promise(r => setTimeout(r, 20)); })`]);
+  const job = load(out).roots.find(r => r.name === 'Job');
+  assert.ok(job && job.t1 - job.t0 >= 58_000 && !job.failed);
 });
