@@ -12,7 +12,8 @@ const ownCode = (rec: Recording) => (f: Id) => rec.frames[f].kind === 'own' && !
 /** A large allocation: a stretch of one event's code in which the heap grew by much. The size and the time are measured. `frame` is
  *  only likely: the function of the user that was on the CPU in the most of the `of` samples inside that code, in `hits` of them.
  *  -1: no sample shows a function of the user, so none is named. */
-export type Big = { thread: Id; t0: Us; t1: Us; bytes: number; root: Id; frame: Id; hits: number; of: number };
+export type Big = { thread: Id; t0: Us; t1: Us; bytes: number; root: Id; frame: Id; hits: number; of: number;
+  /** The runs of code that make it up. */ runs: [Us, Us][] };
 
 /** One function, also when it has no name of its own. */
 const fnOf = (rec: Recording, f: Id) => { const r = rec.frames[f]; return r.name === '(anonymous)' ? `${r.file}|${r.line}` : `${r.file}|${r.name}`; };
@@ -30,9 +31,9 @@ function large(rec: Recording, made: (th: Id, t0: Us, t1: Us) => number, own: (f
   const least = Math.max(1e6, found.reduce((s, x) => s + x.bytes, 0) / 400);
   const samples = rec.threads.map(() => ({ t: [] as Us[], stack: [] as Id[] }));
   for (const s of rec.samples) { samples[s.thread].t.push(s.t); samples[s.thread].stack.push(s.stack); }
-  return found.filter(x => x.bytes > least).sort((x, y) => y.bytes - x.bytes).slice(0, 60).map(({ runs, ...x }) => {
+  return found.filter(x => x.bytes > least).sort((x, y) => y.bytes - x.bytes).slice(0, 60).map(x => {
     const by = new Map<string, { f: Id; n: number }>(), S = samples[x.thread]; let of = 0;
-    for (const [t0, t1] of runs) for (let i = before(S.t, t0 - 1) + 1; i < S.t.length && S.t[i] <= t1; i++) {
+    for (const [t0, t1] of x.runs) for (let i = before(S.t, t0 - 1) + 1; i < S.t.length && S.t[i] <= t1; i++) {
       const stack = rec.stacks[S.stack[i]] ?? [], f = stack.findLast(f => own(f) && !RECORDER.test(rec.frames[f].file));
       if (f === undefined && stack.some(f => RECORDER.test(rec.frames[f].file))) continue; // the recorder's own work
       of++; if (f === undefined) continue;
@@ -43,8 +44,9 @@ function large(rec: Recording, made: (th: Id, t0: Us, t1: Us) => number, own: (f
   });
 }
 
-/** A full collection can run while an event still holds its data. A narrow peak or dip among its neighbors goes. */
-const calm = (v: number[]) => { const over = (v: number[], f: (...v: number[]) => number) => v.map((_, i) => f(...v.slice(Math.max(0, i - 2), i + 3))); return v.length < 8 ? v : over(over(over(over(v, Math.min), Math.max), Math.max), Math.min); };
+/** A full collection can run while an event still holds its data, so one high value says little. Each takes the lowest of itself and
+ *  the next two. It is never above what was read, and the last one stays as it was read. */
+const calm = (v: number[]) => v.map((_, i) => Math.min(...v.slice(i, i + 3)));
 
 /** The last index whose time is at or before t, or -1. */
 const before = (l: ArrayLike<number>, t: number) => { let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
@@ -91,13 +93,13 @@ export function memory(rec: Recording) {
   const left = heaps.map((_, th) => { const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1); return { t: l.map(g => g.t1), v: calm(l.map(g => g.after)) }; });
   /** For Python, which tells no heap: the lowest RAM of each process from each reading on. */
   const lows = new Map([...rams].map(([pid, l]) => { const v = [...l.v]; for (let i = v.length - 2; i >= 0; i--) v[i] = Math.min(v[i], v[i + 1]); return [pid, v]; }));
-  /** What stays at a time: with a heap, what the full collections around it left, and nothing before the first one. With RAM only,
-   *  what the process never went below after it. Never more than there is then. */
-  const staysAt = (t: Us) => hasHeap
-    ? left.reduce((s, l, th) => { const i = before(l.t, t), j = i + 1; return i < 0 ? s : s + Math.min(last(heaps[th], t), j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : l.v[i]); }, 0)
-    : [...rams].reduce((s, [pid, l]) => s + Math.min(last(l, t), lows.get(pid)![before(l.t, t) + 1] ?? Infinity), 0);
   /** Whether a full collection had run by then, so that `staysAt` knows something. */
   const knowsStays = (t: Us) => !hasHeap || left.some(l => l.t.length && l.t[0] <= t);
+  /** What stays at a time: with a heap, what the full collections around it left, and nothing before the first one. A thread that
+   *  has had none yet counts what its first one left, so that the sum does not jump there. With RAM only, what the process never
+   *  went below after it. Never more than there is then. */
+  const staysAt = (t: Us) => !hasHeap ? [...rams].reduce((s, [pid, l]) => s + Math.min(last(l, t), lows.get(pid)![before(l.t, t) + 1] ?? Infinity), 0)
+    : !knowsStays(t) ? 0 : left.reduce((s, l, th) => { if (!l.t.length) return s; const i = before(l.t, t), j = i + 1; return s + Math.min(last(heaps[th], t), i < 0 ? l.v[0] : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : l.v[i]); }, 0);
   /** How far the RAM of a process rose in a time, above where it stood at its start. */
   const ramRise = (t0: Us, t1: Us, pid: number) => {
     const l = rams.get(pid); if (!l) return 0;
@@ -108,6 +110,8 @@ export function memory(rec: Recording) {
   const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
   return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, knowsStays, ramRise, collections,
     large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
+    /** The bytes of a large allocation that were made inside a time. */
+    madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),
     freed: (t0: Us, t1: Us, th?: Id) => collections(t0, t1, th).reduce((s, g) => s + (g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
     madeAll: (t0: Us, t1: Us) => heaps.reduce((s, _, th) => s + made(th, t0, t1), 0),
     peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };

@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { load } from '../src/load.ts';
 import { allocators, memory } from '../src/memory.ts';
 import { recorderEnv } from '../src/run.ts';
+import type { Recording } from '../src/recording.ts';
 
 const repo = join(import.meta.dirname, '..');
 /** Each job copies an array of 125,000 doubles, so 1 MB a time, that are garbage at once. `keep` holds 40 MB. */
@@ -17,7 +18,8 @@ import { runInNewContext } from 'node:vm';
 import { root, span } from ${JSON.stringify(join(repo, 'sdk/js/index.js'))};
 const sleep = ms => new Promise(r => setTimeout(r, ms)), kept = [], base = Array.from({ length: 125_000 }, (_, k) => k + 0.5);
 function garbage(mb) { let s = 0; for (let i = 0; i < mb; i++) { s += base.slice()[7]; } return s; }
-function keep(mb) { for (let i = 0; i < mb; i++) { kept.push(base.slice()); } }
+// The loop after each copy makes nothing. It only holds keep() on the CPU long enough to be sampled.
+function keep(mb) { let s = 0; for (let i = 0; i < mb; i++) { kept.push(base.slice()); for (let k = 0; k < 1_000_000; k++) s ^= k; } return s; }
 await sleep(20);
 await root('small', async () => { await sleep(5); garbage(5); await sleep(5); });
 await root('large', async () => { await sleep(5); garbage(60); await sleep(5); });
@@ -48,4 +50,28 @@ test('memory: what each event allocated, what the heap held, and who allocated i
     assert.equal(of1('none').length, 0);
     assert.ok(m.peakRam(0, rec.meta.end).v > 60e6 && m.peakHeap(0, rec.meta.end).v >= 40e6);
   } finally { rmSync(out, { recursive: true, force: true }); }
+});
+
+/** A recording by hand: heaps in MB, read at each time, and full collections that left so much. */
+function hand(threads: { read: [number, number][]; left: [number, number][] }[]) {
+  return memory({
+    meta: { end: 1000 }, threads: threads.map((_, i) => ({ pid: i })), roots: [], nodes: [], runs: [], samples: [], allocs: [], frames: [], stacks: [],
+    memory: threads.flatMap((th, thread) => th.read.map(([t, mb]) => ({ t, thread, heap: mb * 1e6, rss: -1, buffers: 0 }))),
+    pauses: threads.flatMap((th, thread) => th.left.map(([t, mb]) => ({ kind: 'gc', detail: 'major', thread, t0: t - 1, t1: t, before: (mb + 1) * 1e6, after: mb * 1e6 }))),
+  } as unknown as Recording);
+}
+
+test('memory: what stays is what the full collections left', () => {
+  const stays = (m: ReturnType<typeof memory>, ...t: number[]) => t.map(t => m.staysAt(t) / 1e6);
+  // A leak ends higher than it began, and the end shows what the last collection left.
+  const leak = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10], [200, 20], [300, 30], [400, 40]] }]);
+  assert.deepEqual(stays(leak, 100, 400, 800), [10, 40, 40]);
+  // A collection that ran while an event still held its data is not what stays.
+  const high = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10], [200, 50], [300, 10]] }]);
+  assert.deepEqual(stays(high, 100, 200, 300), [10, 10, 10]);
+  // A second process has its first full collection late. Before it, it counts what that one left, or all it has when that is less.
+  const two = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10]] }, { read: [[0, 3], [150, 3], [200, 8], [900, 8]], left: [[300, 5]] }]);
+  assert.deepEqual(stays(two, 120, 250, 300), [13, 15, 15]);
+  // Before the first full collection of any thread nothing is known.
+  assert.equal(two.knowsStays(50), false); assert.equal(two.staysAt(50), 0); assert.equal(two.knowsStays(100), true);
 });
