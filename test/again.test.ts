@@ -19,6 +19,8 @@ const HEAD = `import fs from 'node:fs'; import cp from 'node:child_process'; imp
 import { root } from '${ROOT}/sdk/js/index.js';
 const require = createRequire(import.meta.url), W = process.cwd(), log = [], fsp = fs.promises, sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = (thing, answer) => { log.push([thing, String(answer)]); return answer; }, text = f => fs.readFileSync(f, 'utf8'), out = (f, a = [], o) => String(cp.execFileSync(f, a, o));
+// Time for a folder to be older than one step of the disk's clock on Linux: until then perfly says nothing about it.
+const settle = () => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40);
 const tried = f => { try { return f(); } catch (e) { return e.name + ' ' + e.code + ' ' + e.message; } }, three = async (ask, change) => { for (let i = 0; i < 3; i++) { await ask(i); await change?.(i); } };
 if (isMainThread) process.on('exit', () => fs.writeSync(1, '\\n@@' + JSON.stringify(log) + '\\n'));
 `;
@@ -67,7 +69,7 @@ const CASES: Case[] = [
 
   { id: 'X17', what: 'one file read as text and as bytes, one folder listed in two ways, one command with two environments', again: { one: 3, d: 3, 'which tool': 3, 'printenv A': 3 }, not: /same 2 |each in one/,
     says: [/reads one 3 times in one request\./, /lists d 3 times in one request\./, /runs which tool 3 times in one request\./, /need to run printenv A 3 times in one request\?/, /It was read with 2 different options/, /It is counted in groups/], code: `
-    fs.writeFileSync('one', 'one'); for (const d of 'dpq') { fs.mkdirSync(d); fs.writeFileSync(d + '/tool', d, { mode: 0o755 }); }
+    fs.writeFileSync('one', 'one'); for (const d of 'dpq') { fs.mkdirSync(d); fs.writeFileSync(d + '/tool', d, { mode: 0o755 }); } settle();
     for (const e of ['utf8', undefined]) for (let i = 0; i < 3; i++) say('one', JSON.stringify(fs.readFileSync('one', e)));
     for (const o of ['utf8', { withFileTypes: true }]) for (let i = 0; i < 3; i++) say('d', JSON.stringify(fs.readdirSync('d', o)));
     for (const d of 'pq') for (let i = 0; i < 3; i++) say('which tool', out('which', ['tool'], { env: { PATH: W + '/' + d + ':/usr/bin:/bin' } }));
@@ -75,7 +77,7 @@ const CASES: Case[] = [
   { id: 'X19', what: 'one request reads a file, lists a folder and runs a command, and another one also changes what they give', again: { f: 5, d: 5, 'ls d': 5, 'cat f': 5 },
     says: [/build reads f 5 times in one request\.[^]*?It did not change[^]*?Read it once in a request/, /build reads f 3 times in one request with no change in between[^]*?Read it once after each change/, /build lists d 3 times in one request with no change in between[^]*?List it once after each change/, /build runs ls d 3 times in one request with no change in between[^]*?Run it once after each change/, /need to run cat f 3 times in one request with no change in between\?[^]*?once after each change/],
     not: /with no change in between(?:(?!\n\n)[^])*(It did not change|No recorded|in a request)/, code: `
-    fs.mkdirSync('d'); const asks = [() => say('f', text('f')), () => say('d', fs.readdirSync('d')), () => say('ls d', out('ls', ['d'])), () => say('cat f', out('cat', ['f']))], put = v => { fs.writeFileSync('f', v); fs.writeFileSync('d/' + v, ''); };
+    fs.mkdirSync('d'); const asks = [() => say('f', text('f')), () => say('d', fs.readdirSync('d')), () => say('ls d', out('ls', ['d'])), () => say('cat f', out('cat', ['f']))], put = v => { fs.writeFileSync('f', v); fs.writeFileSync('d/' + v, ''); settle(); };
     for (const ask of asks) { put('a' + asks.indexOf(ask)); await root('build', () => { for (let i = 0; i < 5; i++) ask(); }); put('b' + asks.indexOf(ask)); await root('build', () => { ask(); put('c' + asks.indexOf(ask)); for (let i = 0; i < 3; i++) ask(); }); }` },
   { id: 'X19b', what: 'a file that each request reads once, and that changes between two requests', quiet: { conf: 'one time in each request, so it is a question' }, says: [/need to read conf each time\? 24 requests did/, /Up to/], not: /It did not change/, code: `
     for (const v of 'ab') { fs.writeFileSync('conf', v); for (let i = 0; i < 12; i++) await root('GET /', () => say('conf', text('conf'))); }` },
