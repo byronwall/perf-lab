@@ -9,7 +9,7 @@ import type { PageData, Source } from '../page/src/shape.ts';
 import { LISTS, pack } from '../page/src/pack.ts';
 import { near } from '../page/src/near.ts';
 
-const TEMPLATE = resolve(import.meta.dirname, '../page/dist/index.html'), AROUND = 6, CAP = 400_000;
+export const TEMPLATE = resolve(import.meta.dirname, '../page/dist/index.html'), AROUND = 6, CAP = 400_000;
 
 type Line = { file: string; line: number };
 /** The lines around each place, the variables and the findings first, then the places that waited or were sampled, until the cap. */
@@ -66,7 +66,7 @@ function names({ rec }: Analysis): Record<number, string> {
 }
 
 /** Files of the user's code that changed after the recording began: their lines are not the lines that ran. */
-const changed = ({ rec }: Analysis) => [...new Set([...rec.frames.filter(f => f.kind === 'own'), ...rec.kept.flatMap(k => k.variables)].map(f => f.file).filter(isAbsolute))].filter(f => { try { return statSync(f).mtimeMs > Date.parse(rec.meta.date) + 1000; } catch { return false; } });
+export const changed = ({ rec }: Analysis) => [...new Set([...rec.frames.filter(f => f.kind === 'own'), ...rec.kept.flatMap(k => k.variables)].map(f => f.file).filter(isAbsolute))].filter(f => { try { return statSync(f).mtimeMs > Date.parse(rec.meta.date) + 1000; } catch { return false; } });
 
 /** Writes `page.html` into the folder of a recording and returns its path. `before`: a folder to compare it with; the page then holds both. */
 export function writePage(dir: string, a: Analysis = analyze(load(dir)), before?: string): string {

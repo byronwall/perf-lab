@@ -10,6 +10,7 @@ import { writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compareText } from './compare.ts';
 import { overview, root } from './text.ts';
+import { draw } from './picture.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
 
@@ -27,7 +28,9 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perfly root DIR N                     Prints where the time of request N went, step by step.
-  perfly compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, the findings that are gone or new.
+  perfly compare BEFORE AFTER           Prints what a change did: each kind of request, the cause that moved, and what costs more or less time.
+  perfly picture DIR [F1]               Draws one finding as PNG and SVG, light and dark, to show to others. It needs Chrome.
+      --before DIR                        Draws before and after instead: what the change did, and how that is known.
 `;
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
@@ -80,5 +83,6 @@ try {
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'compare' && pos[1]) say(compareText(analyze(load(pos[0])), analyze(load(pos[1]))));
+  else if (verb === 'picture' && pos[0]) { const p = draw(pos[0], { finding: pos[1], before: o.before }); say([p.says, '', ...p.files.map(f => `Picture: ${f}`), `Page:    ${p.link}`].join('\n')); }
   else { say(HELP); process.exitCode = 2; }
 } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exitCode ||= 1; }
