@@ -9,7 +9,7 @@ import { analyze } from './engine/index.ts';
 import { writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compare, compareText } from './compare.ts';
-import { overview, root } from './text.ts';
+import { overview, root, slow } from './text.ts';
 import { draw } from './picture.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
@@ -22,12 +22,15 @@ const HELP = `perfly: says what every request, click or command waited for, and 
                                           of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
       --light                             Costs less: no source line for each await, and no list of what is on the heap.
       --no-heap                           Does not look at what is on the heap of a Node program when it ends.
+      --native                            Also records a native program (C, C++, Rust, Swift, Go): its stacks, and what each thread waits for.
+                                          A program that Apple signs refuses it, and runs as normal.
   perfly attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. The command why does this too; add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perfly root DIR N                     Prints where the time of request N went, step by step.
+  perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
   perfly compare BEFORE AFTER           Prints what was measured in both: times, calls and load of each kind of request, and what else was not the same.
       --json                              Prints the same as JSON.
   perfly picture DIR [F1]               Draws one finding as PNG and SVG, light and dark, to show to others. It needs Chrome.
@@ -36,7 +39,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
@@ -45,7 +48,7 @@ const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/
 
 function explain(dir: string) {
   const a = analyze(load(dir));
-  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), findings: a.findings(), kept: a.rec.kept }, null, 1));
+  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept }, null, 1));
   else say(overview(a, o.all ? Infinity : 6));
   return a;
 }
@@ -71,7 +74,7 @@ try {
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
     if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
     try { report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }
@@ -83,6 +86,7 @@ try {
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
+  else if (verb === 'slow' && pos[1]) { const a = analyze(load(pos[0])), name = pos.slice(1).join(' '), text = slow(a, name); say(o.json ? JSON.stringify({ ...a.cohort(name), left: a.left(name) }, null, 1) : text); }
   else if (verb === 'compare' && pos[1]) { const c = compare(analyze(load(pos[0])), analyze(load(pos[1]))); say(o.json ? JSON.stringify(c, null, 1) : compareText(c)); }
   else if (verb === 'picture' && pos[0]) { const p = draw(pos[0], { finding: pos[1], before: o.before }); say([p.says, '', ...p.files.map(f => `Picture: ${f}`), `Page:    ${p.link}`].join('\n')); }
   else { say(HELP); process.exitCode = 2; }

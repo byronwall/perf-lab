@@ -6,9 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { analyze } from '../src/engine/index.ts';
 import { compare, compareSides, compareText, side } from '../src/compare.ts';
+import { slow } from '../src/text.ts';
 import { load } from '../src/load.ts';
 import { recorderEnv } from '../src/run.ts';
-import { builder, oracle } from './build.ts';
+import { builder, ms, oracle } from './build.ts';
 
 type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
 /** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
@@ -60,6 +61,9 @@ test('compare: answers are named only where events have a status', () => {
 test('compare: what the rows show to differ is in the summary, and a time that was not measured is null', () => {
   const calls = (more: number) => program(every(50, { code: 2 }, 1000).map((e, i) => ({ ...e, calls: i < more ? 2 : 1 })));
   assert.deepEqual(list(compare(calls(1), calls(2))), ['job: file operations 1.001 → 1.002 for each']);
+  // One statement sent many times in a row is one span.
+  const sql = (times: number) => { const a = program(every(50, { code: 2 })); a.rec.roots.forEach((r, root) => a.rec.spans.push({ name: 'select 1', root, parent: -1, node: r.first, t0: r.t0, t1: r.t0 + 9, attrs: { io: 'db', times } })); return a; };
+  assert.deepEqual(list(compare(sql(100), sql(200))), ['job: database calls 100 → 200 for each']);
   const some = (bad: number) => program([{ t: 0, code: 90 }, ...every(20, { code: 5, name: 'kid', parent: 0 }, 4).map((e, i) => ({ ...e, failed: i < bad }))]), c = compare(some(0), some(4)), kid = c.changes.find(x => x.name === 'kid')!;
   assert.deepEqual([kid.ran, kid.ok, kid.failed, kid.p50[1], kid.p95[1], kid.mean[1], kid.causes.every(k => k.now === null)], [[4, 4], [4, 0], [0, 4], null, null, null, true]);
   assert.match(list(c).join('\n'), /kid: failed 0 → 4/); assert.match(compareText(c), /ran 4 → 4, ended well 4 → 0, failed 0 → 4/);
@@ -88,4 +92,18 @@ test('compare: a finding and the ledgers call the same thing by one key, so what
   // From the oracle's trace: A waits for the pool P that C holds, and behind B's code.
   const names = compareSides(s, s).lost.map(x => x.name);
   assert.ok(names.includes('Wait for the pool P') && names.includes('Queue behind B'), String(names));
+});
+
+test('slow: each function has its own time, and code that ran is not named by the file that it read', () => {
+  const b = builder(), wait = ['loadUser', 'loadCart', 'loadTax', 'loadAds'].map(b.frame);
+  for (let i = 0; i < 60; i++) {
+    // Three events wait 25 ms more in each of four functions, and run 40 ms more after a short read.
+    const late = i % 20 === 19, run = late ? 41 : 1, each = late ? 27 : 2, t = i * 200, r = b.root('GET /split', t, t + run + 4 * each), n = b.entry(r, t); let at = t + run, last = n;
+    b.rec.nodes[n].stack = b.frame('render'); b.run(n, t, at); b.rec.spans.push({ name: 'readFileSync conf.txt', root: r, parent: -1, node: n, t0: ms(t + 0.1), t1: ms(t + 0.2), attrs: { io: 'fs' } });
+    for (const stack of wait) { const x = b.timer(r, at, each, last); b.rec.nodes[x].stack = stack; at += each; b.run(x, at, at); last = x; }
+    Object.assign(b.rec.roots[r], { first: n, last });
+  }
+  const text = slow(analyze(b.done()), 'GET /split');
+  assert.match(text, /\+100 ms  timer: loadUser \(app.js:1\) 25 ms, loadCart \(app.js:1\) 25 ms, loadTax \(app.js:1\) 25 ms, loadAds \(app.js:1\) 25 ms\n/);
+  assert.match(text, /\+40 ms  own code: render \(app.js:1\) 40 ms\n/);
 });

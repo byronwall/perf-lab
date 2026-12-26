@@ -111,19 +111,19 @@ function nameOf(key: string): string {
 const CALLS: Record<string, string> = { fs: 'file operations', net: 'network calls', db: 'database calls', child: 'child processes', threadpool: 'thread pool jobs', dns: 'DNS lookups' };
 const RAW = /^[A-Z0-9_]+$|^(accept|connect|socket|TLS)\b/;
 function callsOf({ rec }: Analysis): Map<number, Counts> {
-  const out = new Map<number, Counts>(), add = (root: number, kind: string) => { if (root >= 0 && kind in CALLS) count(out.get(root) ?? out.set(root, {}).get(root)!, kind); };
+  const out = new Map<number, Counts>(), add = (root: number, kind: string, n = 1) => { if (root >= 0 && kind in CALLS) count(out.get(root) ?? out.set(root, {}).get(root)!, kind, n); };
   // Crypto and compression that block have a node too, but nothing ever runs after it, for they use no other thread.
   const ran = new Set(rec.runs.map(r => r.node));
   rec.nodes.forEach((n, i) => { if (n.io && (n.io.kind === 'threadpool' ? ran.has(i) : ['net', 'db', 'child'].includes(n.io.kind) ? !RAW.test(n.type) : n.type !== 'FILEHANDLE' && n.type !== 'STATWATCHER')) add(n.root, n.io.kind); });
-  // Node names an async file call as a span and shows its steps as nodes. One that blocks has only the span.
-  for (const { root, name, attrs } of rec.spans) { if (attrs.io ? attrs.io !== 'fs' || /^\w+Sync /.test(name) : attrs.kind && !RAW.test(name)) add(root, `${attrs.io ?? attrs.kind}`); }
+  // Node names an async file call as a span and shows its steps as nodes. One that blocks has only the span, and one SQL statement sent `times` in a row is one span.
+  for (const { root, name, attrs } of rec.spans) { if (attrs.io ? attrs.io !== 'fs' || /^\w+Sync /.test(name) : attrs.kind && !RAW.test(name)) add(root, `${attrs.io ?? attrs.kind}`, +attrs.times || 1); }
   return out;
 }
 
 /** Keys of time that belongs to one kind. */
 const OWN = /^(?:own|wait|unknown|process)\|(.*)$/s;
 type Counts = Record<string, number>;
-const count = (c: Counts, k: string) => { c[k] = (c[k] ?? 0) + 1; };
+const count = (c: Counts, k: string, n = 1) => { c[k] = (c[k] ?? 0) + n; };
 /** How events from outside came. `every`: mean time from one to the next. `idle`: how long nothing was at work before one came, as the median and the 90% value; 0 when something was. `together`: how many were at work when one came, with itself. */
 type Load = { came: number; every?: number; idle?: Two; together: number; most: number };
 type Ended = { us: number; totals: Partial<Record<Cause, number>>; calls: Counts; /** Its time that only its kind can have, by thing. */ own: Counts };

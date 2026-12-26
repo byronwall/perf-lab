@@ -5,6 +5,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { analyze } from '../src/engine/index.ts';
 import { load } from '../src/load.ts';
 
 const end = (cmd: string[]) => new Promise<{ status: number | null; signal: string | null; stdout: string }>(ok => {
@@ -75,4 +76,17 @@ for (const [what, body] of Object.entries({ fails: "throw new Error('no')", 'giv
   assert.ok(rec.nodes.some(n => n.stack >= 0 && rec.stacks[n.stack].some(f => rec.frames[f].name === name)));
   assert.deepEqual(rec.meta.gaps, []);
 });
+});
+
+test('statements of node:sqlite have their line, a loop of one is one span, and a write between two reads ends a repeat', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'perfly-same-'));
+  await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', out, '--', 'node', '-e', `const { DatabaseSync } = require('node:sqlite'), db = new DatabaseSync(':memory:'); db.exec('create table t (v int)');
+    const add = db.prepare('insert into t values (?)'), sum = db.prepare('select sum(v) from t'), n = db.prepare('select count(*) from t');
+    function fill() { for (let i = 0; i < 500; i++) add.run(i); } function total() { return sum.get(); }
+    fill(); for (let i = 0; i < 9; i++) { n.get(); add.run(i); } for (let i = 0; i < 9; i++) total();`]);
+  const rec = load(out), fills = rec.spans.filter(s => s.attrs.times === 500);
+  assert.deepEqual(fills.map(s => rec.frames[rec.stacks[s.stack!].at(-1)!].name), ['fill']);
+  const { findings } = analyze(rec).again();
+  assert.deepEqual(findings.map(f => [f.whats, f.most]), [[['select sum(v) from t'], 9]]);
+  assert.match(findings[0].evidence[0].text, /The call is in total /);
 });

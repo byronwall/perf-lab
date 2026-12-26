@@ -43,7 +43,7 @@ export type Meta = {
   pace?: [t: Us, loop: number, made?: number][];
 };
 
-export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser'; /** The main loop, or a worker. */ loop: boolean };
+export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser' | 'native'; /** The main loop, or a worker. */ loop: boolean };
 
 /** The thing a person waits for: a request, a click, a command, a job. */
 export type Root = {
@@ -99,7 +99,7 @@ export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capaci
 export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
 export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
 /** A named part, from the SDK or from a library the recorder knows. */
-export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
+export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number>; /** Where the call was made. The recorder for Node has it. */ stack?: Id };
 export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
