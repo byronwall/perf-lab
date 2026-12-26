@@ -23,6 +23,7 @@ const oneFile = (): Plugin => ({
 export default defineConfig({
   base: './',
   plugins: [solid(), oneFile()],
-  worker: { format: 'es' },
+  // Chrome does not start a module worker in a page that is opened from disk.
+  worker: { format: 'iife' },
   build: { outDir: 'dist', emptyOutDir: true, assetsInlineLimit: Infinity, cssCodeSplit: false, modulePreload: false, target: 'es2023', rollupOptions: { output: { inlineDynamicImports: true } } },
 });
