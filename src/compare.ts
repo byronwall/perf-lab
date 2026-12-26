@@ -71,5 +71,8 @@ export function compareText(before: Analysis, after: Analysis): string {
   if (c.changes.length > 12) out.push(`${c.changes.length - 12} more kinds`);
   const list = (title: string, fs: string[]) => { if (fs.length) out.push('', title, ...fs.slice(0, 8).map(s => `  ${s}`), ...(fs.length > 8 ? [`  ${fs.length - 8} more`] : [])); };
   list('Gone', c.gone.map(f => f.title)); list('New', c.fresh.map(f => f.title)); list('Still there', c.still.map(([, f]) => f.title));
+  // Repeats are counts, so they say something also when the machine was busy.
+  const was = before.again().findings.filter(f => !f.minor), now = after.again().findings.filter(f => !f.minor), not = (a: typeof was, b: typeof was) => a.filter(f => !b.some(x => x.key === f.key)).map(f => f.title);
+  list('No longer asked again', not(was, now)); list('Asked again, new', not(now, was));
   return out.join('\n');
 }
