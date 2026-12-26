@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
-import { saveInfo, type RunInfo } from './load.ts';
+import { RECORDED, saveInfo, type RunInfo } from './load.ts';
 import type { HeapFile } from './recording.ts';
 import { nativeDone, nativeEnv } from './native.ts';
 
@@ -34,7 +34,7 @@ export function pace(out: string, what: { title: string; command: string }): () 
 }
 
 /** Makes the folder, without the files of an older recording. */
-export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+$/.test(f)) rmSync(join(out, f)); }
+export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (RECORDED.test(f) || /^busy-\d+$/.test(f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
@@ -57,13 +57,13 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
-  const native = o.native ? nativeEnv(o.out) : undefined, began = Date.now() * 1000;
+  const native = o.native ? nativeEnv() : undefined, began = Date.now() * 1000;
   const p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone });
-  let over = false, failed = false, stopped = false, interrupted = false;
+  let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
   const byUs = (s: NodeJS.Signals) => stopped && (sent.has(s) || (s === 'SIGKILL' && sent.has('SIGUSR2') && existsSync(join(o.out, `proc-${p.pid}.json`))));
-  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (byUs(s!) ? 0 : s!)); }); });
+  const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; endedAt = Date.now() * 1000; ok(c ?? (byUs(s!) ? 0 : s!)); }); });
   const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
   const send = (signal: NodeJS.Signals) => { sent.add(signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
@@ -87,7 +87,11 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done; await heapsRead(o.out);
-    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: Date.now() * 1000, bad: code !== 0, failed: 'failed' in native ? native.failed : undefined });
+    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...native });
     return failed ? 1 : code;
-  } finally { process.off('SIGINT', ctrlC); paced(); }
+  } finally {
+    process.off('SIGINT', ctrlC); paced();
+    // Each file of the sampler has a size of up to 4 GB with few blocks. To unlink one is safe while a program still writes to it.
+    if (native && 'dir' in native) rmSync(native.dir, { recursive: true, force: true });
+  }
 }

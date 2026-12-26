@@ -21,9 +21,12 @@
      C <id> <first line> <name>\t<file>        a Python code object
      E <time> <microseconds since the Unix epoch at that time>
      N <address, hex> <name>                   one of the 6 innermost functions of a sample, by dladdr: it says what a thread waits for
-     B <time> <thread id>                      a thread began
+     T <thread id> <pthread, hex>              the first thread: main, or the one that called fork
+     A <time> <pthread, hex>                   a thread was made
+     B <time> <thread id> <pthread, hex>       a thread began
      X <time> <thread id>                      a thread ended
-     S <time> <until> <thread id> <cpu us> <waits 0|1> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
+     S <time> <until> <thread id> <cpu us> <waits 0|1> <x1, hex> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
+                                               x1: that register. In pthread_join it is an address in the pthread of the thread that it waits for
                                                until: the last tick that found the thread with the same stack and no more CPU
      M                                         more than MAX_THREADS threads lived at once, and some were not sampled
      F                                         the file is full, and the sampler stopped
@@ -48,10 +51,25 @@
 #include <time.h>
 #include <unistd.h>
 
+/* A file for this program. After an exec the pid is the same, so the next free name. Never an existing file: another program can still write to it. */
+static int new_file(const char *dir) {
+    char name[1200];
+    int fd = -1;
+    for (int i = 0; i < 1000 && fd < 0; i++) {
+        snprintf(name, sizeof name, i ? "%s/%d-%d.txt" : "%s/%d.txt", dir, getpid(), i);
+        fd = open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd < 0 && errno != EEXIST) return -1;
+    }
+    return fd;
+}
+
 #ifdef __arm64__
 #define MAX_NATIVE 160
 #define MAX_PY 160
-#define MAX_THREADS 1024
+#ifndef MAX_THREADS
+#define MAX_THREADS 1024 /* a test build sets less */
+#endif
+#define FRESH 4096
 #define CODES 16384 /* power of two */
 
 static useconds_t tick_us = 1000;
@@ -83,17 +101,10 @@ static size_t used;
 static char *send_line(void) { char *at = used < sizeof line ? emit(line, used) : NULL; used = 0; return at; }
 
 static int map_file(const char *dir) {
-    char name[1200];
-    int fd = -1;
     struct statfs fs;
     struct rlimit most;
     map = NULL;
-    /* After an exec the pid is the same, so the next free name. Never an existing file: another program can still write to it. */
-    for (int i = 0; i < 1000 && fd < 0; i++) {
-        snprintf(name, sizeof name, i ? "%s/%d-%d.txt" : "%s/%d.txt", dir, getpid(), i);
-        fd = open(name, O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-        if (fd < 0 && errno != EEXIST) return 0;
-    }
+    int fd = new_file(dir);
     if (fd < 0) return 0;
     /* APFS gives a file its blocks when they are written, so a large size costs nothing. Other file systems can write it all. */
     size = 64u << 20;
@@ -135,8 +146,8 @@ static uint64_t word(uint64_t at) { uint64_t v = 0; return peek(at, &v, 8) ? v :
 
 static struct { uint64_t code, name, file; int line, id; } codes[CODES];
 static int code_count;
-static int fresh[MAX_THREADS * MAX_PY], fresh_count; /* slots to describe after the threads run again */
-static char fresh_text[4096][512];
+static int fresh[FRESH], fresh_count; /* slots to describe after the threads run again */
+static char fresh_text[FRESH][512];
 
 static void text(uint64_t s, char *to, size_t cap) {
     uint64_t n = word(s + unicode_len);
@@ -156,7 +167,7 @@ static int code_id(uint64_t code) {
     for (size_t h = (code >> 4) & (CODES - 1), i = 0; i < CODES; i++, h = (h + 1) & (CODES - 1)) {
         if (codes[h].id && codes[h].code == code && codes[h].name == k.name && codes[h].file == k.file && codes[h].line == line) return codes[h].id;
         if (codes[h].id) continue;
-        if (code_count >= CODES / 2 || fresh_count >= 4096) return -1;
+        if (code_count >= CODES / 2 || fresh_count >= FRESH) return -1;
         codes[h].code = code; codes[h].name = k.name; codes[h].file = k.file; codes[h].line = line; codes[h].id = ++code_count;
         char *t = fresh_text[fresh_count];
         text(k.name, t, 200);
@@ -204,22 +215,26 @@ static int python_stack(uint64_t tid, int is_only, int *ids) {
 
 /* ---- One tick ---- */
 static struct { uint64_t tid, cpu, stack; char *until; int seen; } last[MAX_THREADS];
-static struct { uint64_t time, tid, cpu; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
+static struct { uint64_t time, tid, cpu, arg; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
 
-/* The slot of a thread. Threads keep their order from tick to tick, so the search starts after the slot of the thread before. */
-static int slot_of(uint64_t tid) {
-    static int next;
-    int free_slot = -1;
-    for (int k = 0; k < MAX_THREADS; k++) {
-        int i = (next + k) % MAX_THREADS;
-        if (last[i].tid == tid) { next = i + 1; return i; }
-        if (!last[i].tid && free_slot < 0) free_slot = i;
+/* The slot of each thread of this tick, or -1. The slots of threads that are gone are free before a new thread takes one: two ticks together can
+   have more threads than the table. */
+static int slot[MAX_THREADS];
+static void slots(int hits) {
+    int next = 0; /* threads keep their order from tick to tick, so the search starts after the slot of the thread before */
+    for (int i = 0; i < hits; i++) {
+        slot[i] = -1;
+        for (int k = 0; k < MAX_THREADS && slot[i] < 0; k++) if (last[(next + k) % MAX_THREADS].tid == hit[i].tid) slot[i] = (next + k) % MAX_THREADS;
+        if (slot[i] >= 0) { last[slot[i]].seen = 1; next = slot[i] + 1; }
     }
-    /* Never -1: a tick has at most MAX_THREADS threads, and each slot of a thread that is gone was made free. */
-    memset(&last[free_slot], 0, sizeof *last);
-    last[free_slot].tid = tid;
-    next = free_slot + 1;
-    return free_slot;
+    for (int i = 0; i < MAX_THREADS; i++) { if (!last[i].seen) memset(&last[i], 0, sizeof *last); last[i].seen = 0; }
+    for (int i = 0, at = 0; i < hits; i++) {
+        if (slot[i] >= 0) continue;
+        while (at < MAX_THREADS && last[at].tid) at++;
+        if (at == MAX_THREADS) return; /* cannot be: a tick has at most MAX_THREADS threads. The caller leaves out a thread with no slot. */
+        last[at].tid = hit[i].tid;
+        slot[i] = at;
+    }
 }
 
 /* Where the mapped memory around `sp` ends. This asks the kernel: the pthread of a thread that ends can be gone, and a coroutine has its own stack. */
@@ -262,7 +277,7 @@ static int tick(void) {
                 ok |= thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&b, &n);
                 if (!ok) {
                     __typeof__(hit[0]) *h = &hit[hits++];
-                    h->time = now(); h->tid = id.thread_id; h->waits = waits;
+                    h->time = now(); h->tid = id.thread_id; h->waits = waits; h->arg = s.__x[1];
                     h->cpu = (uint64_t)(b.user_time.seconds + b.system_time.seconds) * 1000000 + b.user_time.microseconds + b.system_time.microseconds;
                     h->native = 0;
                     h->pcs[h->native++] = arm_thread_state64_get_pc(s);
@@ -288,7 +303,6 @@ static int tick(void) {
     }
     vm_deallocate(mach_task_self(), (vm_address_t)threads, count * sizeof *threads);
     if (count == 1) return 0;
-    if (skipped && !many) { many = 1; emit("M\n", 2); }
     for (int i = 0; i < fresh_count; i++) { PUT("C %d %d %s\n", codes[fresh[i]].id, codes[fresh[i]].line, fresh_text[i]); send_line(); }
     /* The names of the innermost functions, which say what a thread waits for. The threads run again, so dladdr is safe here.
        They come before the samples: the program can end at any time, and a sample with no name would be read as code. */
@@ -298,21 +312,23 @@ static int tick(void) {
         named[slot] = pc; Dl_info d;
         if (dladdr((void *)pc, &d) && d.dli_sname) { PUT("N %llx %s\n", pc, d.dli_sname); send_line(); }
     }
+    slots(hits);
     for (int i = 0; i < hits; i++) {
-        int at = slot_of(hit[i].tid);
+        int at = slot[i];
+        if (at < 0) { skipped = 1; continue; }
         uint64_t cpu = hit[i].cpu - last[at].cpu, stack = 14695981039346656037ull;
         for (int k = 0; k < hit[i].native; k++) stack = (stack ^ hit[i].pcs[k]) * 1099511628211ull;
         for (int k = 0; k < hit[i].py; k++) stack = (stack ^ (uint64_t)hit[i].ids[k]) * 1099511628211ull;
         stack = (stack ^ (uint64_t)hit[i].waits) * 1099511628211ull;
+        stack = (stack ^ hit[i].arg) * 1099511628211ull;
         last[at].cpu = hit[i].cpu;
-        last[at].seen = 1;
         char until[24];
         snprintf(until, sizeof until, "%020llu", hit[i].time);
         /* A thread that still waits gives no new line, only a new time in its last one. So a long wait takes no space. */
         if (!cpu && last[at].until && last[at].stack == stack) { memcpy(last[at].until, until, 20); continue; }
         int head = snprintf(line, sizeof line, "S %llu ", hit[i].time);
         used = (size_t)head;
-        PUT("%s %llu %llu %d ", until, hit[i].tid, cpu, hit[i].waits);
+        PUT("%s %llu %llu %d %llx ", until, hit[i].tid, cpu, hit[i].waits, hit[i].arg);
         for (int k = 0; k < hit[i].native; k++) PUT(k ? ",%llx" : "%llx", hit[i].pcs[k]);
         PUT("|");
         for (int k = 0; k < hit[i].py; k++) if (hit[i].ids[k]) PUT(k ? ",%d" : "%d", hit[i].ids[k]); else PUT(k ? ",-" : "-");
@@ -321,8 +337,7 @@ static int tick(void) {
         last[at].until = to ? to + head : NULL;
         last[at].stack = stack;
     }
-    /* A thread that is gone gives its slot back, so any number of threads can come and go. */
-    for (int i = 0; i < MAX_THREADS; i++) { if (!last[i].seen) last[i].tid = 0; last[i].seen = 0; }
+    if (skipped && !many) { many = 1; emit("M\n", 2); }
     return 1;
 }
 
@@ -363,14 +378,16 @@ static pthread_introspection_hook_t before;
 /* This also runs in the first moment of a forked child, where a lock of libc can still belong to a thread that is not there, and the kernel
    library stops a program that takes such a lock. So it calls nothing that takes a lock: no snprintf. */
 static void thread_event(unsigned event, pthread_t t, void *at, size_t n) {
-    if ((event == PTHREAD_INTROSPECTION_THREAD_START || event == PTHREAD_INTROSPECTION_THREAD_TERMINATE) && map && getpid() == owner) {
+    char what = event == PTHREAD_INTROSPECTION_THREAD_CREATE ? 'A' : event == PTHREAD_INTROSPECTION_THREAD_START ? 'B' : event == PTHREAD_INTROSPECTION_THREAD_TERMINATE ? 'X' : 0;
+    if (what && map && getpid() == owner) {
         int e = errno;
-        uint64_t part[2] = {0, now()}; /* the last field first: the line is written from its end */
-        char l[64], *c = l + sizeof l;
-        pthread_threadid_np(NULL, &part[0]);
+        uint64_t id = 0, v;
+        char l[96], *c = l + sizeof l; /* the line is written from its end */
         *--c = '\n';
-        for (int i = 0; i < 2; i++) { uint64_t v = part[i]; do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' '; }
-        *--c = event == PTHREAD_INTROSPECTION_THREAD_START ? 'B' : 'X';
+        if (what != 'X') { v = (uint64_t)t; do *--c = "0123456789abcdef"[v & 15]; while (v >>= 4); *--c = ' '; }
+        if (what != 'A') { pthread_threadid_np(NULL, &id); v = id; do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' '; }
+        v = now(); do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' ';
+        *--c = what;
         emit(c, (size_t)(l + sizeof l - c));
         errno = e;
     }
@@ -393,6 +410,9 @@ static void begin(void) {
     memset(named, 0, sizeof named); /* a forked child has a file of its own, which needs the names again */
     PUT("P %llu %d %d %s\n", now(), getpid(), getppid(), getprogname());
     PUT("E %llu %llu\n", now(), clock_gettime_nsec_np(CLOCK_REALTIME) / 1000);
+    uint64_t id = 0;
+    pthread_threadid_np(NULL, &id);
+    PUT("T %llu %llx\n", id, (uint64_t)pthread_self());
     send_line();
     /* A new thread has the signal mask of the one that makes it. Ours blocks every signal, or a SIGTERM that the program blocks, to take it
        with sigwait, would come to our thread and kill the program. */
@@ -429,11 +449,16 @@ __attribute__((constructor)) static void start(void) {
 /* An Intel program stops at its start when it cannot load an inserted library. So this file is also built for Intel, where it only leaves a note. */
 __attribute__((constructor)) static void start(void) {
     const char *dir = getenv("STACKS_OUT");
-    char name[1200];
     int e = errno;
-    snprintf(name, sizeof name, "%s/%d.txt", dir ? dir : "", getpid());
-    int fd = dir ? open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
-    if (fd >= 0) { dprintf(fd, "P %llu %d %d %s\nW\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), getpid(), getppid(), getprogname()); close(fd); }
+    int fd = dir ? new_file(dir) : -1;
+    if (fd >= 0) {
+        char l[1200];
+        struct rlimit most;
+        int n = snprintf(l, sizeof l, "P %llu %d %d %s\nW\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), getpid(), getppid(), getprogname());
+        /* More than the limit of the program would send it SIGXFSZ. Then the file stays empty. */
+        if (n < (int)sizeof l && !getrlimit(RLIMIT_FSIZE, &most) && most.rlim_cur >= (rlim_t)n) (void)!write(fd, l, (size_t)n);
+        close(fd);
+    }
     errno = e;
 }
 #endif

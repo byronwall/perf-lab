@@ -9,20 +9,19 @@
  *  a socket), the detail carries the tag `inferred`. */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import type { Frame, Id, IoKind, Node, ProcessFile, Run, Sample } from './recording.ts';
 
 const SOURCE = resolve(import.meta.dirname, '../record/native/sampler.c');
-const folder = (out: string) => join(resolve(out), 'native');
 /** The library, and its files: <pid>.txt, and <pid>-<n>.txt for the program that took its place with an exec. */
 const SAMPLER = /\/native-sampler-\w+\.dylib$/, FILE = /^(\d+)(?:-(\d+))?\.txt$/;
 
-/** The environment that loads the sampler, or why it cannot. The library is built once, with the compiler of the Mac. */
-export function nativeEnv(out: string): { env: NodeJS.ProcessEnv } | { failed: string } {
+/** The environment that loads the sampler and the folder for its files, or why it cannot. The library is built once, with the compiler of the Mac.
+ *  The folder is new and only ours, so that the caller can remove it whole. */
+export function nativeEnv(): { env: NodeJS.ProcessEnv; dir: string } | { failed: string } {
   if (process.platform !== 'darwin' || process.arch !== 'arm64') return { failed: 'the native recorder needs macOS on Apple silicon' };
-  mkdirSync(folder(out), { recursive: true }); for (const f of readdirSync(folder(out))) if (FILE.test(f)) rmSync(join(folder(out), f)); // not the files of an older recording, also when the build fails
   // Two versions of perfly can share one Mac, so the name says which source it is. A rename puts it there whole.
   const lib = join(homedir(), `.cache/perfly/native-sampler-${createHash('sha256').update(readFileSync(SOURCE)).digest('hex').slice(0, 12)}.dylib`);
   try {
@@ -32,12 +31,13 @@ export function nativeEnv(out: string): { env: NodeJS.ProcessEnv } | { failed: s
       renameSync(`${lib}.${process.pid}`, lib);
     }
   } catch (e) { return { failed: `the sampler did not build (${String((e as Error).message).split('\n')[0]}). It needs the command line tools: xcode-select --install` }; }
-  return { env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), STACKS_OUT: folder(out) } };
+  let dir; try { dir = mkdtempSync(join(resolve(tmpdir()), 'perfly-sampler-')); } catch (e) { return { failed: `there is no folder for the sampler (${(e as Error).message})` }; }
+  return { dir, env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), STACKS_OUT: dir } };
 }
 
-type Raw = { t: number; cpu: number; waits: boolean; pcs: number[] };
+type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The register x1, and when it was first seen so. */ x1: number; since: number };
 /** What a wait is. `sure`: the name of the system function decides it. */
-type Wait = { kind: Node['kind']; io?: IoKind; type: string; detail: string; sure: boolean };
+type Wait = { kind: Node['kind']; io?: IoKind; type: string; detail: string; sure: boolean; /** The thread whose end it waits for. */ by?: number };
 type Rule = [call: RegExp, by: RegExp | undefined, wait: Omit<Wait, 'type'>];
 const JOIN = 'waits for another thread to end (pthread_join)';
 const io = (io: IoKind, detail: string, sure = true): Omit<Wait, 'type'> => ({ kind: 'io', io, detail, sure });
@@ -84,28 +84,36 @@ function* lines(file: string) {
   } finally { closeSync(fd); }
 }
 
-type From = { /** The program before the exec began at this time. */ first?: number; failed: boolean; /** When the process ended, if we saw it. */ over?: number };
+type From = { /** The program before the exec began at this time. */ first?: number; failed: boolean; /** Not the command itself but a process that it started. */ child: boolean; /** When the process ended, if we saw it. */ over?: number };
+type Life = { thread: number; at: number; made: number; born: number; end?: number };
 /** Reads one file of the sampler. A text: why there is nothing to show. */
 function convert(file: string, from: From): ProcessFile | string {
-  const images = new Map<number, string>(), names = new Map<number, string>(), byThread = new Map<string, Raw[]>(), begun = new Map<string, number>(), ended = new Map<string, number>(), known = new Map<string, number[]>();
-  let pid = 0, prog = '', startNs = 0, offset = 0, many = false, full = false; // offset: uptime ns to epoch us
+  const images = new Map<number, string>(), names = new Map<number, string>(), byThread = new Map<string, Raw[]>(), lives = new Map<string, Life>(), made = new Map<string, number>(), known = new Map<string, number[]>();
+  const gone: string[] = []; let first = '', pid = 0, prog = '', startNs = 0, offset = 0, many = false, full = false; // offset: uptime ns to epoch us
   for (const l of lines(file)) {
     const c = l[0];
     if (c === 'S') {
-      const [, t, until, tid, cpu, waits, rest] = l.split(' '); if (!rest) continue;
+      const [, t, until, tid, cpu, waits, x1, rest] = l.split(' '); if (!rest) continue;
       let pcs = known.get(rest); if (!pcs) known.set(rest, pcs = rest.split('|')[0].split(',').map((x, k) => { const v = Number(BigInt('0x' + x) & 0x7fffffffffffn); return k ? v - 1 : v; }));
-      const list = byThread.get(tid) ?? byThread.set(tid, []).get(tid)!; list.push({ t: +t, cpu: +cpu, waits: waits === '1', pcs });
-      if (+until > +t) list.push({ t: +until, cpu: 0, waits: waits === '1', pcs });
+      const list = byThread.get(tid) ?? byThread.set(tid, []).get(tid)!; const s = { waits: waits === '1', pcs, x1: parseInt(x1, 16), since: +t }; list.push({ ...s, t: +t, cpu: +cpu });
+      if (+until > +t) list.push({ ...s, t: +until, cpu: 0 });
     } else if (c === 'P') { const p = l.split(' '); startNs = +p[1]; pid = +p[2]; prog = p.slice(4).join(' '); }
     else if (c === 'E') { const p = l.split(' '); offset = +p[2] - +p[1] / 1000; }
     else if (c === 'I') { const p = l.split(' '); images.set(parseInt(p[1], 16), p.slice(2).join(' ')); }
     else if (c === 'N') { const p = l.split(' '); names.set(parseInt(p[1], 16), p[2]); }
-    else if (c === 'B') { const p = l.split(' '); begun.set(p[2], +p[1]); }
-    else if (c === 'X') { const p = l.split(' '); if (byThread.has(p[2])) ended.set(p[2], +p[1]); else begun.delete(p[2]); }
+    else if (c === 'T') { const p = l.split(' '); first = p[1]; lives.set(first, { thread: -1, at: parseInt(p[2], 16), made: startNs, born: startNs }); byThread.set(first, []); }
+    else if (c === 'A') { const p = l.split(' '); made.set(p[2], +p[1]); }
+    else if (c === 'B') { const p = l.split(' '); lives.set(p[2], { thread: -1, at: parseInt(p[3], 16), made: made.get(p[3]) ?? +p[1], born: +p[1] }); made.delete(p[3]); }
+    else if (c === 'X') {
+      const p = l.split(' '), e = lives.get(p[2]); if (!e) continue; e.end = +p[1];
+      // Its first sample can come after this line, since the sampler writes at the end of a tick. A thread with none is dropped a while later.
+      if (!byThread.has(p[2]) && gone.push(p[2]) > 20_000) for (const g of gone.splice(0, 10_000)) if (!byThread.has(g)) lives.delete(g);
+    }
     else if (c === 'M') many = true; else if (c === 'F') full = true;
-    else if (c === 'W') return 'the program is built for Intel, and the sampler reads only programs for Apple silicon';
+    else if (c === 'W') return 'the sampler was in a program for Intel, and it reads only programs for Apple silicon';
   }
-  if (!byThread.size) return 'the program ended before the first sample, which takes about a millisecond';
+  if (!startNs) return 'the sampler could not write its file';
+  if (![...byThread.values()].some(l => l.length)) return 'the sampler has no sample of it. The first one comes after about a millisecond';
   const us = (ns: number) => Math.round(ns / 1000 + offset);
 
   // ---- names: the program's own images through atos, with file and line; the system's through the names that the sampler wrote ----
@@ -145,45 +153,37 @@ function convert(file: string, from: From): ProcessFile | string {
   };
 
   // ---- each thread: run, wait, run, wait ----
-  const order = [...byThread].sort((a, b) => a[1][0].t - b[1][0].t), threads: ProcessFile['threads'] = [], nodes: Node[] = [], runs: Run[] = [], samples: Sample[] = [];
+  const order = [...byThread].sort((a, b) => +(b[0] === first) - +(a[0] === first) || a[1][0].t - b[1][0].t), threads: ProcessFile['threads'] = [], nodes: Node[] = [], runs: Run[] = [], samples: Sample[] = [];
   const mainNodes: { t: number; node: Id }[] = []; let last = -1, lastNs = 0, guessed = 0, stripped = false;
-  const lives = order.map(([tid, list], th) => ({ thread: th, born: th ? begun.get(tid) ?? list[0].t - 1e6 : startNs, end: ended.get(tid) }));
-  const joins: { node: Id; thread: number; by: number }[] = [], ends = new Map<number, { first: Id; node: Id }>(), used = new Set<number>();
-  /** A wait for a thread to end, as the threads that ended in it. Which one it was is read from the times: the thread that ended nearest
-   *  to the end of the wait, of those that the sampler saw end. Joins in a loop look like one wait. So before that thread began, the wait was for an earlier one. */
-  const joined = (thread: number, from: number, to: number) => {
-    const parts: { from: number; to: number; by: number }[] = [];
-    for (let t = to, slack = 5e6; t > from; slack = 1e6) {
-      const near = lives.filter(l => l.end !== undefined && l.thread !== thread && !used.has(l.thread) && l.born < t && l.end >= from && l.end <= t + slack).sort((a, b) => Math.abs(a.end! - t) - Math.abs(b.end! - t))[0];
-      if (near) used.add(near.thread);
-      const a = near ? Math.max(from, near.born) : from; parts.unshift({ from: a, to: near && t === to ? Math.max(t, near.end!) : t, by: near?.thread ?? -1 }); t = a; // the last sample of the wait can come before its end
-    }
-    return parts;
-  };
+  const life = order.map(([tid, list], thread): Life => Object.assign(lives.get(tid) ?? { at: 0, made: list[0].t, born: list[0].t - 1e6 }, { thread }));
+  const joins: { node: Id; thread: number; by: number }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
+  /** The thread that a pthread_join waits for: x1 points into its pthread. A later thread can get the same address, so it is the last one made before the wait. */
+  const joined = (s: Raw) => { const at = all.findLast(l => l.at <= s.x1 && s.x1 < l.at + 4096 && l.made <= s.since); return at && at.thread >= 0 ? at.thread : undefined; };
   order.forEach(([, list], th) => {
     threads.push({ name: th ? `thread ${th + 1}` : basename(prog) || 'main', pid, runtime: 'native', loop: th === 0 });
-    const born = lives[th].born, lastT = Math.max(list.at(-1)!.t, lives[th].end ?? 0);
+    const born = life[th].born, lastT = Math.max(list.at(-1)?.t ?? born, life[th].end ?? 0);
     // The step of the main thread that ran when this thread began made it.
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
     let cur = nodes.push({ kind: th ? 'immediate' : 'entry', type: th ? 'thread start' : 'program start', init: us(born), creator: maker, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }) - 1, runFrom = born, prev = born;
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
     let open: { from: number; to: number; w: Wait; key: string; stack: Id } | undefined;
-    const close = () => {
-      if (!open) return; const o = open; open = undefined; o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // a wait before it went on to the end of a thread
+    const close = (next = Infinity) => {
+      if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
+      // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait ended nothing: a signal did.
+      const by = e !== undefined && e >= o.from && e <= next + 1e6 ? o.w.by : undefined; if (by !== undefined) o.to = Math.max(o.to, e!);
+      o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // the wait before it went on to the end of a thread
       if (!o.w.sure) guessed++;
       const detail = o.w.sure ? o.w.detail : `${o.w.detail} [inferred]`;
-      for (const p of o.w.detail === JOIN ? joined(th, o.from, o.to) : [{ from: o.from, to: o.to, by: -1 }]) {
-        runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(p.from)), turn: 0 });
-        cur = nodes.push({ kind: o.w.kind, type: o.w.type, init: us(p.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(p.to) - us(p.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(p.to) } } : {}) }) - 1;
-        runFrom = Math.max(runFrom, p.to); if (th === 0) mainNodes.push({ t: p.from, node: cur });
-        if (p.by >= 0) joins.push({ node: cur, thread: th, by: p.by });
-      }
+      runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(o.from)), turn: 0 });
+      cur = nodes.push({ kind: o.w.kind, type: o.w.type, init: us(o.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(o.to) - us(o.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(o.to) } } : {}) }) - 1;
+      runFrom = o.to; if (th === 0) mainNodes.push({ t: o.from, node: cur });
+      if (by !== undefined) joins.push({ node: cur, thread: th, by });
     };
     for (const s of list) {
-      const dt = Math.max(s.t - prev, 1), w = s.cpu * 1000 < dt * 0.5 ? waitOf(s) : undefined, stack = stackOf(s.pcs);
+      const dt = Math.max(s.t - prev, 1), w = s.cpu * 1000 < dt * 0.5 ? waitOf(s) : undefined, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}`; if (open && open.key === key) open.to = s.t; else { close(); open = { from: prev, to: s.t, w, key, stack }; } }
-      else close();
+      if (w) { const key = `${w.type}|${stack}|${w.by}`; if (open && open.key === key) open.to = s.t; else { close(s.t); open = { from: prev, to: s.t, w, key, stack }; } }
+      else close(s.t);
       prev = s.t;
     }
     close();
@@ -200,16 +200,19 @@ function convert(file: string, from: From): ProcessFile | string {
     const wait = nodes.push({ kind: 'reaction', type: 'thread end', init: n.init, creator: n.creator, trigger: -1, root: 0, stack: n.stack, settled: at, settler: e.node, delay: -1 }) - 1;
     // The first sample of a new thread can come a moment after the wait for it began. The code before the wait made the thread.
     for (const x of ends.values()) if (nodes[x.first].creator === j.node) nodes[x.first].creator = n.creator;
-    nodes[j.node] = { ...n, kind: 'reaction', type: 'pthread_join [inferred]', trigger: wait, io: undefined }; guessed++;
+    nodes[j.node] = { ...n, kind: 'reaction', type: 'pthread_join', trigger: wait, io: undefined };
   }
   // Main can end first, with pthread_exit. Then the program ends with its last thread.
-  if (lives[0].end !== undefined) for (const [th, e] of ends) { const t = lives[th].end ?? order[th][1].at(-1)!.t; if (t > lastNs) { lastNs = t; last = e.node; } }
+  if (life[0].end !== undefined) for (const [th, e] of ends) { const t = life[th].end ?? order[th][1].at(-1)!.t; if (t > lastNs) { lastNs = t; last = e.node; } }
   for (const f of frames) if (f.name.startsWith('0x')) { stripped = true; break; }
-  const begin = us(from.first ?? startNs), stop = full && from.over ? from.over : us(lastNs), gaps: string[] = ['A native program: waits are seen each millisecond, so a shorter wait is missing, and nothing says who ended a wait.'];
+  const begin = us(from.first ?? startNs), seen = us(lastNs), stop = Math.max(seen, from.over ?? 0), gaps: string[] = ['A native program: waits are seen each millisecond, so a shorter wait is missing, and nothing says who ended a wait, except a wait for a thread to end.'];
+  // We see when the command ends, and not when a process that it started ends, or how.
+  if (from.child) gaps.push('A process that the command started is shown up to its last sample. It can have gone on after that, for example as another program, and an error at its end is not known.');
+  else if (stop - seen > 5000) gaps.push(`The last ${Math.round((stop - seen) / 1000)} ms of ${basename(prog)} have no sample, so what it did then is not known.`);
   if (from.first) gaps.push(`The program replaced itself with ${basename(prog)} (exec) after ${Math.round((startNs - from.first) / 1e6)} ms. What it did before that is not shown.`);
   if (many) gaps.push('More than 1,024 threads lived at one time. Some of them were not sampled, so their waits and their CPU are missing.');
-  if (full) gaps.push(`The file of the sampler was full after ${Math.round((lastNs - startNs) / 1e9)} s. What the program did after that is not shown.`);
-  if (guessed) gaps.push(`${guessed} waits carry the tag [inferred]: the name of the system function does not decide what it waited for, or the thread that ended a wait is read from the times.`);
+  if (full) gaps.push(`The file of the sampler was full after ${Math.round((lastNs - startNs) / 1e9)} s.`);
+  if (guessed) gaps.push(`${guessed} waits carry the tag [inferred]: the name of the system function does not decide what it waited for.`);
   if (stripped) gaps.push('The program has no symbols (stripped), so its own functions show as addresses.');
   return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots: [{ kind: 'command', name: basename(prog) || 'command', t0: begin, t1: stop, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }],
     nodes, runs, resources: [], holds: [], pauses: [], spans: [], frames, stacks, samples, memory: [], allocs: [] };
@@ -217,23 +220,21 @@ function convert(file: string, from: From): ProcessFile | string {
 
 /** After the program ended: writes proc-<pid>.json for each process that the sampler was in and that has no recorder of its own.
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
-export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** Why there is no sampler. */ failed?: string }) {
-  const dir = folder(out), last = new Map<number, number>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
-  let made = 0, why = p.failed ?? 'the program did not load the recorder. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop it';
-  for (const f of existsSync(dir) ? readdirSync(dir) : []) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
+export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** The folder of nativeEnv. */ dir?: string; /** Why there is no sampler. */ failed?: string }) {
+  const { dir } = p, last = new Map<number, number>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
+  let why = p.failed ?? 'the sampler was not in it. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop it';
+  for (const f of dir ? readdirSync(dir) : []) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
   for (const [pid, n] of last) {
     if (has(pid)) continue; // Node and Python have their own recorder
-    const path = (k: number) => join(dir, k ? `${pid}-${k}.txt` : `${pid}.txt`); let file: ProcessFile | string;
+    const path = (k: number) => join(dir!, k ? `${pid}-${k}.txt` : `${pid}.txt`); let file: ProcessFile | string;
     try {
       let first: number | undefined; if (n) for (const l of lines(path(0))) if (l[0] === 'P') { first = +l.split(' ')[1]; break; }
-      file = convert(path(n), { first, failed: pid === p.pid && p.bad, over: pid === p.pid ? p.end : undefined });
+      file = convert(path(n), pid === p.pid ? { first, failed: p.bad, child: false, over: p.end } : { first, failed: false, child: true });
       if (typeof file !== 'string') writeFileSync(join(out, `proc-${pid}.json`), JSON.stringify(file));
     } catch (e) { file = `the file of the sampler could not be read (${(e as Error).message})`; }
-    if (typeof file !== 'string') made++; else if (pid === p.pid) why = file;
+    if (typeof file === 'string' && pid === p.pid) why = file;
   }
-  // Each file has a size of up to 4 GB with few blocks, which a copy of the folder could write in full. To unlink one is safe while a program still writes to it; to shorten it is not.
-  rmSync(dir, { recursive: true, force: true });
-  if (made || readdirSync(out).some(f => /^proc-.*\.json$/.test(f))) return; // a recording is there
+  if (has(p.pid)) return; // the command itself is there. What its children recorded does not say how long it took, or how it ended
   const file: ProcessFile = { pid: p.pid, argv: p.cmd, start: p.start, end: p.end, gaps: [`Native detail is missing: ${why}. Only the length of the run is known.`], parents: {}, threads: [{ name: basename(p.cmd[0]), pid: p.pid, runtime: 'native', loop: true }],
     roots: [{ kind: 'command', name: basename(p.cmd[0]), t0: p.start, t1: p.end, first: 0, last: 0, failed: p.bad, attrs: {}, parent: -1 }],
     // One run at the start and no more: the rest of the time has no known cause, which is the truth.

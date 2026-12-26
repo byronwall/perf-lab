@@ -4,9 +4,12 @@ import type { HeapFile, Id, ProcessFile, Recording } from './recording.ts';
 
 export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
 
+/** The files that the recorders write, by process, worker or page. Another file in the folder is not ours, whatever its name is like. */
+export const RECORDED = /^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$/;
+
 /** Joins the files of every process of one recording. */
 export function load(folder: string): Recording {
-  const files = readdirSync(folder).filter(f => /^proc-.*\.json$/.test(f)).sort();
+  const files = readdirSync(folder).filter(f => f.startsWith('proc-') && RECORDED.test(f)).sort();
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
   const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
