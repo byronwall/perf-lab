@@ -13,7 +13,7 @@ type Net = { url: string; at: number; /** It stays open, so nobody waits for its
 
 export type Visit = { out: string; url: string; /** Real mouse clicks, one after another. */ click: string[]; /** Wait for this selector before the first click. */ ready?: string; size?: string; slow?: number; /** Show the browser, and record until its window closes. */ show?: boolean };
 
-function chromePath(show?: boolean) {
+export function chromePath(show?: boolean) {
   const cache = join(homedir(), 'Library/Caches/ms-playwright');
   const shells = existsSync(cache) ? readdirSync(cache).filter(d => d.startsWith('chromium_headless_shell-')).sort((a, b) => +b.split('-')[1] - +a.split('-')[1]).flatMap(d => readdirSync(join(cache, d)).map(x => join(cache, d, x, 'chrome-headless-shell'))) : [];
   const found = [process.env.CHROME, ...(show ? [] : shells), '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(p => p && existsSync(p));
