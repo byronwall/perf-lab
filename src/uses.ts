@@ -10,6 +10,7 @@ export type Fn = ts.SignatureDeclaration | ts.ClassStaticBlockDeclaration | ts.S
 export const isFn = (n: ts.Node): n is Fn => ts.isFunctionLike(n) || ts.isSourceFile(n) || ts.isClassStaticBlockDeclaration(n);
 export const fnOf = (n: ts.Node) => ts.findAncestor(n.parent, isFn) as Fn;
 
+const MOST = 5000;
 const K = ts.SyntaxKind, F = ts.TypeFlags;
 const words = (t: string) => new Set(t.split(' '));
 /** Methods of lists, tables and promises. Others are not known. These add, for the types beside them. */
@@ -74,7 +75,7 @@ export function usesOf({ source, checker, isLibrary, meaning, uses }: Read, symb
   /** All calls of a function, when the file shows that there are no others. */
   const callsOf = (f: Fn): ts.CallExpression[] | undefined => {
     const name = nameOf(f), s = name && meaning(name); if (!name || !s || isExported(name.parent as ts.Declaration)) return;
-    const l = uses(s).filter(n => n !== name).map(n => n.parent); return l.every((p): p is ts.CallExpression => ts.isCallExpression(p) && functionOf(p.expression) === f) ? l : undefined;
+    const l = uses(s).filter(n => n !== name).map(n => n.parent); return l.length && l.every((p): p is ts.CallExpression => ts.isCallExpression(p) && functionOf(p.expression) === f) ? l : undefined;
   };
   /** The call that gets a function written inside its brackets, when it is a method of a list or a promise. */
   const eachOf = (f: Fn) => { const c = f.parent; return !ts.isSourceFile(f) && ts.isCallExpression(c) && ts.isPropertyAccessExpression(c.expression) && c.arguments.some(a => a === f) && (READS.has(method(c)) || TAKES.has(method(c)) || MAPS.has(method(c))) && kindOf(typeOf(c.expression.expression)) ? c : undefined; };
@@ -115,12 +116,13 @@ export function usesOf({ source, checker, isLibrary, meaning, uses }: Read, symb
   /** `put`: data that goes into the variable. The function that holds it can still build it. */
   type Way = { put?: Fn };
   const adds = new Map<ts.Node, ts.Expression[]>(), followed = new Map<ts.Symbol, Set<Fn | undefined>>(), done = new Map<ts.Node, Set<Fn | undefined>>(), putIn = new Set<ts.Symbol>(), moves: [ts.Node, ts.Expression][] = [];
+  const todo: [ts.Node, Way][] = [];
   const first = <T>(m: Map<T, Set<Fn | undefined>>, k: T, w: Way) => { const s = m.get(k) ?? new Set(); m.set(k, s); return !s.has(w.put) && !!s.add(w.put); };
   const follow = (s: ts.Symbol | undefined, w: Way) => {
     if (!s || !first(followed, s, w)) return; const d = declOf(s);
     if (!d || !(ts.isVariableDeclaration(d) || ts.isParameter(d) || ts.isBindingElement(d))) return no(LEAVES, d);
     if (isExported(d)) return no(s === symbol ? 'Its file exports it, so other files can add to it' : LEAVES, s === symbol ? undefined : d);
-    for (const n of uses(s)) if ((n.parent as ts.NamedDeclaration).name !== n || !(ts.isVariableDeclaration(n.parent) || ts.isParameter(n.parent) || ts.isBindingElement(n.parent))) use(n, w);
+    for (const n of uses(s)) if ((n.parent as ts.NamedDeclaration).name !== n || !(ts.isVariableDeclaration(n.parent) || ts.isParameter(n.parent) || ts.isBindingElement(n.parent))) todo.push([n, w]);
   };
   const bind = (n: ts.BindingName, w: Way) => { if (ts.isIdentifier(n)) follow(meaning(n), w); else for (const e of n.elements) if (!ts.isOmittedExpression(e)) bind(e.name, w); };
   const add = (n: ts.Node, to: ts.Expression, values: ts.Expression[], w: Way) => {
@@ -236,10 +238,11 @@ export function usesOf({ source, checker, isLibrary, meaning, uses }: Read, symb
   // ---- adds that need more: data that goes back in, and data of others
   /** A variable of the file from which data is taken out again, such as a queue. */
   const isQueue = (s: ts.Symbol) => uses(s).some(n => { let t: ts.Node = n; while (isAccess(t.parent) && t.parent.expression === t) t = t.parent; const p = t.parent; return isAssign(p) && p.left === t && (t === n || isEmpty(p.right)) || ts.isCallExpression(p) && p.expression === t && /^(shift|pop|splice|clear|delete)$/.test(method(p)); });
+  /** What a function is given stands in the call too, so its parameters are not followed to its other calls. */
   const queueIn = (n: ts.Node, at: Fn, seen: Set<ts.Symbol | ts.Node>): string => {
     let out = ''; const go = (x: ts.Node): void => {
       if (out || seen.has(x)) return; seen.add(x);
-      if (ts.isCallExpression(x)) { const f = functionOf(x.expression); if (f) for (const r of returned(f)) out ||= queueIn(r, f, seen); const r = ts.isPropertyAccessExpression(x.expression) && /^(shift|pop|splice)$/.test(method(x)) ? rootOf(x.expression.expression) : undefined; if (r?.kind === K.ThisKeyword) out ||= x.expression.getText().slice(0, 40); }
+      if (ts.isCallExpression(x)) { const f = functionOf(x.expression); if (f) { for (const q of f.parameters) if (ts.isIdentifier(q.name)) seen.add(meaning(q.name)!); for (const r of returned(f)) out ||= queueIn(r, f, seen); } const r = ts.isPropertyAccessExpression(x.expression) && /^(shift|pop|splice)$/.test(method(x)) ? rootOf(x.expression.expression) : undefined; if (r?.kind === K.ThisKeyword) out ||= x.expression.getText().slice(0, 40); }
       if (ts.isIdentifier(x) && !(ts.isPropertyAccessExpression(x.parent) && x.parent.name === x) && !(ts.isPropertyAssignment(x.parent) && x.parent.name === x)) {
         const s = meaning(x), home = homeOf(s); if (s && s !== symbol && home && !seen.has(s)) { seen.add(s); if (home !== at && !ts.findAncestor(home, h => h === at) && !plain(x) && isQueue(s)) out ||= s.name; else for (const g of given(s)) if (g) out ||= queueIn(g, fnOf(g), seen); }
       }
@@ -250,6 +253,8 @@ export function usesOf({ source, checker, isLibrary, meaning, uses }: Read, symb
   if (!ts.isVariableDeclaration(own) || !ts.isIdentifier(own.name)) no(ts.isParameter(own) || ts.isBindingElement(own) ? 'It comes from other code' : 'It is no variable that is declared in its file');
   else if (own.initializer && !isEmpty(own.initializer)) no(ts.isNewExpression(bare(own.initializer)) && !(bare(own.initializer) as ts.NewExpression).arguments?.length ? 'What the methods of its class do is not followed' : 'It can have had data from its start');
   follow(symbol, {});
+  // After the first use that is not known, the rest is only for the list of lines.
+  for (let i = 0, more = 200; i < todo.length && more > 0; i++) { use(...todo[i]); if (why) more--; else if (i > MOST) no('It has too many uses to follow them all'); }
   for (const [n, to] of moves) { const r = rootOf(to), s = ts.isIdentifier(r) ? meaning(r) : undefined; if (from(to) !== 'yes' && !(s && putIn.has(s))) no('puts data of it in another place too', n); }
   for (const [n, values] of adds) {
     if (ts.findAncestor(n, x => isFn(x) || ts.isPropertyDeclaration(x))?.kind === K.PropertyDeclaration) no('adds to it where a class sets its fields', n);

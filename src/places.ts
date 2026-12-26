@@ -1,12 +1,12 @@
 /** The places in a file that add to a variable: which function holds each, and what shows that it came to the line that adds. */
 import ts from 'typescript';
 import type { Lines, Place, Places } from './recording.ts';
-import { fnOf, isFn, usesOf, type Fn, type Read } from './uses.ts';
+import { fnOf, isFn, usesOf, type Fn, type Read, type Uses } from './uses.ts';
 
 /** `own`: where the variable is declared. */
 export function placesOf(read: Read, symbol: ts.Symbol, own: ts.Declaration): Places {
   const { source } = read, at = (pos: number) => source.getLineAndCharacterOfPosition(pos).line + 1, lineOf = (n: ts.Node) => at(n.getStart());
-  const fns = functions(source), { adds, why } = usesOf(read, symbol, own);
+  const fns = functions(source), { adds, why } = follow(read, symbol, own);
 
   const nameOf = (f: Fn): string => { if (ts.isSourceFile(f) || ts.isClassStaticBlockDeclaration(f)) return ''; if (ts.isConstructorDeclaration(f)) return f.parent.name?.text ?? ''; const n = f.name ?? (ts.isVariableDeclaration(f.parent) || ts.isPropertyAssignment(f.parent) || ts.isPropertyDeclaration(f.parent) ? f.parent.name : undefined); return n && (ts.isIdentifier(n) || ts.isStringLiteral(n) || ts.isPrivateIdentifier(n)) ? n.text : ''; };
   const called = (n: ts.Node) => ts.isCallExpression(n) || ts.isNewExpression(n) ? ts.isIdentifier(n.expression) ? n.expression.text : ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : '' : '';
@@ -39,6 +39,9 @@ export function placesOf(read: Read, symbol: ts.Symbol, own: ts.Declaration): Pl
   };
   return { places: adds.map(place).sort((x, y) => x.line - y.line), ...(why ? { why } : {}), ...(ts.isSourceFile(fnOf(own)) ? {} : { around: place(own) }) };
 }
+
+/** TypeScript can run out of stack in a very long function. Then nothing is known, and the variable keeps its line. */
+function follow(...of: Parameters<typeof usesOf>): Uses { try { return usesOf(...of); } catch (e) { if (e instanceof RangeError) return { adds: [], why: 'Its file is too long to follow all uses' }; throw e; } }
 
 /** The right side of these runs only sometimes. */
 const SKIPS = new Set([ts.SyntaxKind.AmpersandAmpersandToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.QuestionQuestionEqualsToken, ts.SyntaxKind.BarBarEqualsToken, ts.SyntaxKind.AmpersandAmpersandEqualsToken]);
