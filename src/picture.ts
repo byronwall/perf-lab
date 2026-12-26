@@ -28,18 +28,18 @@ function ofFinding(a: Analysis, f: Finding): Of<'finding'> {
 
 /** Writes four files into the folder of the recording: PNG and SVG, light and dark. `before`: an earlier recording; the picture is then what changed. */
 export function draw(dir: string, o: { finding?: string; before?: string }): { files: string[]; link: string; says: string } {
-  const chrome = chromePath(); if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perf-lab folder.');
+  const chrome = chromePath(); if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perfly folder.');
   const a = analyze(load(dir)), b = o.before === undefined ? undefined : analyze(load(o.before)), page = join(dir, 'page.html');
   const f = b ? undefined : a.findings().find(f => f.id === (o.finding ?? 'F1')); if (!b && !f) throw new Error(o.finding ? `there is no finding ${o.finding}. \`explain ${dir} --all\` lists them.` : 'the recording has no finding');
   if (b || !existsSync(page)) writePage(dir, a, o.before);
   const hash = b ? '#v=compare' : `#f=${f!.id}`, what = b ? { of: 'change' as const, titles: [b.rec.meta.title, a.rec.meta.title] as [string, string], result: compare(b, a) } : ofFinding(a, f!);
   const more = { product: PRODUCT, link: `page.html${hash}`, machine: a.rec.meta.machine, date: a.rec.meta.date ? new Date(a.rec.meta.date).toLocaleDateString('en-US', { dateStyle: 'medium' }) : '' };
-  const tmp = mkdtempSync(join(tmpdir(), 'perf-lab-picture-')), html = join(tmp, 'picture.html'), template = readFileSync(TEMPLATE, 'utf8'), files: string[] = [];
+  const tmp = mkdtempSync(join(tmpdir(), 'perfly-picture-')), html = join(tmp, 'picture.html'), template = readFileSync(TEMPLATE, 'utf8'), files: string[] = [];
   const run = (...args: string[]) => execFileSync(chrome, ['--headless', `--user-data-dir=${join(tmp, 'chrome')}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', `--window-size=${SIZE}`, '--virtual-time-budget=5000', ...args, pathToFileURL(html).href], { maxBuffer: 64e6, timeout: 120_000, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
   try {
     for (const theme of ['light', 'dark'] as const) {
       const out = join(dir, `picture-${b ? 'change' : f!.id}-${theme}`), data = JSON.stringify({ ...what, ...more, theme } satisfies Picture).replaceAll('<', '\\u003c');
-      writeFileSync(html, template.replace('__PERF_LAB_DATA__', () => `picture:${data}`));
+      writeFileSync(html, template.replace('__PERFLY_DATA__', () => `picture:${data}`));
       const svg = /<svg[^>]*id="picture"[\s\S]*?<\/svg>/.exec(run('--dump-dom'))?.[0]; if (!svg) throw new Error('Chrome did not draw the picture');
       writeFileSync(`${out}.svg`, svg.replace(' id="picture"', '')); run('--force-device-scale-factor=2', `--screenshot=${resolve(out)}.png`); files.push(`${out}.png`, `${out}.svg`);
     }
