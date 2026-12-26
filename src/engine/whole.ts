@@ -5,7 +5,7 @@ import type { Id, Recording, Span, Us } from '../recording.ts';
 
 export type Place = {
   /** The user's code, such as `read (a.ts:12)`. '' when the recording does not say. */ where: string; file: string; line: number;
-  /** The code that called it for most of `us`. '' when there is none. */ from: string;
+  /** The code that called it, the one with the most time. '' when there is none. */ from: string; /** How many callers there are. */ callers: number;
   us: Us; share: number;
 };
 /** `us`: the time in which at least one was open. Calls overlap, so their times do not add up. */
@@ -19,6 +19,7 @@ export type Calls = Place & {
 /** `code`: of the time in the samples, `sampled`, in which code ran or a call blocked its thread. `unnamed`: the part with no code of the user. */
 export type Whole = { end: Us; sampled: Us; unnamed: Us; code: Place[]; files: Calls[]; commands: Calls[] };
 
+const NO_NAME = /^\(?anonymous\)?$|^$|<anonymous>|<(lambda|genexpr|listcomp|setcomp|dictcomp)>$/;
 const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/, LONGEST = 300; // the recorder cuts a command there
 
 /** The innermost code of the user in a stack, and the code that called it. `ours`: the recorder itself works there, not code that it calls. */
@@ -27,26 +28,32 @@ function code(rec: Recording, stack: Id): { at: Id; from: Id; ours: boolean } {
   for (let i = s.length - 1; i >= 0; i--) {
     const f = rec.frames[s[i]];
     if (RECORDER.test(f.file)) { if (at < 0) return { at, from: -1, ours: true }; continue; }
-    if (f.kind !== 'own' || f.file.startsWith('async node:')) continue;
-    if (at < 0) at = s[i]; else if (f.name !== rec.frames[at].name || f.file !== rec.frames[at].file) return { at, from: s[i], ours: false };
+    if (f.kind !== 'own' || f.file.startsWith('async node:') || f.file === 'v8/gc') continue; // v8/gc: how the recorder starts a collection
+    if (at < 0) at = s[i]; else if (f.name !== rec.frames[at].name || f.file !== rec.frames[at].file || (NO_NAME.test(f.name) && f.line !== rec.frames[at].line)) return { at, from: s[i], ours: false };
   }
   return { at, from: -1, ours: false };
 }
-const most = (m: Map<Id, Us>) => { let id = -1, us = -1; for (const [k, v] of m) if (v > us) { id = k; us = v; } return id; };
-const add = (m: Map<Id, Us>, k: Id, us: Us) => m.set(k, (m.get(k) ?? 0) + us);
+const most = <K>(m: Map<K, Us>): K => [...m].reduce((a, b) => b[1] > a[1] ? b : a)[0];
+/** The time in which at least one of these was open, and how many began while another was. */
+function union(open: [Us, Us][]) {
+  let us = 0, to = -1, overlap = 0;
+  for (const [a, b] of open.sort((x, y) => x[0] - y[0])) { if (a < to) overlap++; if (b > to) { us += b - Math.max(a, to); to = b; } }
+  return { us, overlap };
+}
 
 export function whole(g: Graph): Whole {
-  const { rec } = g, end = rec.meta.end, fns = new Map<string, { us: Us; at: Map<Id, Us>; from: Map<Id, Us> }>();
-  const place = (at: Id, from: Id) => { const f = rec.frames[at]; return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, from) }; };
+  const { rec } = g, end = rec.meta.end, fns = new Map<string, Map<Id, Map<Id, Us>>>(); // function, caller, line of the function
+  const place = (at: Id, from: Map<Id, Us>) => { const f = rec.frames[at]; return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, most(from)), callers: [...from.keys()].filter(k => k >= 0).length }; };
   let sampled = 0, unnamed = 0;
   for (const s of rec.samples) {
     if (offCpu(rec, s.stack)) continue;
     const c = code(rec, s.stack); if (c.ours) continue;
     sampled += s.us; if (c.at < 0) { unnamed += s.us; continue; }
     // A sample has the line of the function in Node and Chrome, and the line that ran in Python.
-    const f = rec.frames[c.at], k = `${f.file}\n${f.name}${rec.threads[s.thread]?.runtime === 'python' ? '' : `\n${f.line}`}`;
-    let e = fns.get(k); if (!e) fns.set(k, e = { us: 0, at: new Map(), from: new Map() });
-    e.us += s.us; add(e.at, c.at, s.us); add(e.from, c.from, s.us);
+    const f = rec.frames[c.at], k = `${f.file}\n${f.name}${rec.threads[s.thread]?.runtime === 'python' && !NO_NAME.test(f.name) ? '' : `\n${f.line}`}`;
+    let e = fns.get(k); if (!e) fns.set(k, e = new Map());
+    let at = e.get(c.from); if (!at) e.set(c.from, at = new Map());
+    at.set(c.at, (at.get(c.at) ?? 0) + s.us);
   }
   // A call knows only the code that ran when it began, and that has the line of the await before it. The node that the call made has the stack of the call itself.
   const made = new Map<Id, Id[]>(); // the calls that each node made, in time
@@ -62,21 +69,23 @@ export function whole(g: Graph): Whole {
   const calls = (kind: string): Calls[] => {
     const own = rec.spans.filter(s => s.attrs.io === kind), next = new Map<Id, Us>(), until = own.map(() => Infinity);
     for (let i = own.length - 1; i >= 0; i--) { until[i] = next.get(own[i].node) ?? Infinity; next.set(own[i].node, own[i].t0); }
-    const by = new Map<string, { at: Id; from: Map<Id, Us>; what: string; by: string; waits: boolean; open: [Us, Us][]; names: Set<string>; cut: boolean }>();
+    const by = new Map<string, { at: Id; from: Map<Id, [Us, Us][]>; what: string; by: string; waits: boolean; open: [Us, Us][]; names: Set<string>; cut: boolean }>();
     const put = (name: string, t0: Us, t1: Us, root: Id, stack: Id, waits: boolean) => {
       const c = code(rec, stack), f = rec.frames[c.at], what = name.split(' ')[0].split('/').pop()!, owner = f || root < 0 ? '' : rec.roots[root].name, k = [what, f?.file, f?.name, f?.line, owner, waits].join('\n');
       let e = by.get(k); if (!e) by.set(k, e = { at: c.at, from: new Map(), what, by: owner, waits, open: [], names: new Set(), cut: false });
-      e.open.push([t0, t1]); e.names.add(name); add(e.from, c.from, t1 - t0); if (name.length >= LONGEST) e.cut = true;
+      e.open.push([t0, t1]); e.names.add(name); const l = e.from.get(c.from); if (l) l.push([t0, t1]); else e.from.set(c.from, [[t0, t1]]); if (name.length >= LONGEST) e.cut = true;
     };
     for (const n of rec.nodes) if (kind === 'child' && n.type === 'subprocess' && n.io?.done !== undefined && n.io.done >= n.init) put(n.io.detail, n.init, n.io.done, n.root, n.stack, true);
     // A call that blocks makes no node, so its line is not known.
     own.forEach((s, i) => put(s.name, s.t0, s.t1, s.root, /^\w+Sync /.test(s.name) ? -1 : stackAt(s, until[i]), false));
     return [...by.values()].map(({ at, from, open, names, cut, ...e }) => {
-      open.sort((a, b) => a[0] - b[0]);
-      let us = 0, to = -1, overlap = 0;
-      for (const [a, b] of open) { if (a < to) overlap++; if (b > to) { us += b - Math.max(a, to); to = b; } }
-      return { ...place(at, most(from)), ...e, calls: open.length, ...(cut ? {} : { different: names.size }), overlap, us, share: us / (end || 1) };
+      const { us, overlap } = union(open);
+      return { ...place(at, new Map([...from].map(([k, l]) => [k, union(l).us]))), ...e, calls: open.length, ...(cut ? {} : { different: names.size }), overlap, us, share: us / (end || 1) };
     }).sort((a, b) => b.us - a.us);
   };
-  return { end, sampled, unnamed, code: [...fns.values()].map(e => ({ ...place(most(e.at), most(e.from)), us: e.us, share: e.us / sampled })).sort((a, b) => b.us - a.us), files: calls('fs'), commands: calls('child') };
+  const rows = [...fns.values()].map(e => {
+    const from = new Map([...e].map(([k, at]) => [k, [...at.values()].reduce((a, b) => a + b, 0)])), us = [...from.values()].reduce((a, b) => a + b, 0);
+    return { ...place(most(e.get(most(from))!), from), us, share: us / sampled }; // a line that this caller ran
+  });
+  return { end, sampled, unnamed, code: rows.sort((a, b) => b.us - a.us), files: calls('fs'), commands: calls('child') };
 }
