@@ -25,7 +25,7 @@ type Part = [number, number]; // from, to
  *  time of the program, and stays. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
   const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), parent = new Map(files.map(([key, p]) => [key, files.find(([, x]) => x.pid === p.ppid)?.[0]]));
-  const add = (to: Map<string, Part[]>, key: string, parts: Part[]) => { const l = to.get(key); if (l) l.push(...parts); else to.set(key, [...parts]); };
+  const add = (to: Map<string, Part[]>, key: string, parts: Part[]) => to.set(key, (to.get(key) ?? []).concat(parts));
   const above = (key: string) => { const out: string[] = []; for (let k = parent.get(key); k && !out.includes(k); k = parent.get(k)) out.push(k); return out; };
   for (const [key, p] of files) { const us = took.get(key); if (us) for (const k of above(key)) add(waits, k, [[p.end, p.end + us]]); }
   const from = Math.min(...[...waits.values()].flat().map(w => w[0]));
