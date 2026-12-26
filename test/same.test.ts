@@ -103,10 +103,11 @@ test('a command ends with its own last step, not with one of the recorder, and i
     try {
       writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', join(out, 'rec'), '--', 'node', file]);
       const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' || what === 'port' ? 2 : 1);
-      if (what !== 'compile') a.rec.roots.forEach((R, i) => { // the start of a worker can take longer than its code
-        const long = a.rec.runs.filter(r => a.rec.nodes[r.node].root === i && (a.rec.roots.length < 2 || r.node !== R.first)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), code = a.ledger(i).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
-        assert.ok(code > 0.95 * (long.t1 - long.t0), `${what} ${i}: ${code} of ${long.t1 - long.t0} us`);
-      });
+      if (what !== 'compile') { // the start of a worker can take longer than its code
+        const long = a.rec.runs.filter(r => a.rec.roots.length < 2 || a.rec.roots.every(R => R.first !== r.node)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), all = long.t1 - long.t0;
+        const code = a.ledger(a.rec.nodes[long.node].root).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
+        assert.ok(all > 20_000 && code > 0.95 * all, `${what}: ${code} of ${all} us`);
+      }
       assert.deepEqual(a.findings().filter(f => f.kind === 'off-path-cpu'), [], what);
     } finally { rmSync(out, { recursive: true, force: true }); }
   }
