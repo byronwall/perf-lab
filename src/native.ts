@@ -36,22 +36,38 @@ export function nativeEnv(out: string): { env: NodeJS.ProcessEnv } | { failed: s
 }
 
 type Raw = { t: number; cpu: number; waits: boolean; pcs: number[] };
-/** What a wait is, from the names of its innermost functions, the innermost first. `sure`: the name decides it. */
+/** What a wait is. `sure`: the name of the system function decides it. */
 type Wait = { kind: Node['kind']; io?: IoKind; type: string; detail: string; sure: boolean };
-const RULES: [RegExp, Omit<Wait, 'type'>][] = [
+type Rule = [call: RegExp, by: RegExp | undefined, wait: Omit<Wait, 'type'>];
+const JOIN = 'waits for another thread to end (pthread_join)';
+const io = (io: IoKind, detail: string, sure = true): Omit<Wait, 'type'> => ({ kind: 'io', io, detail, sure });
+/** The names of system calls, whole: a function of the program can be called send_report. */
+const calls = (names: string) => new RegExp(`^_{0,2}(${names})(_nocancel)?$`);
+const ULOCK = calls('ulock_wait2?'), SEMWAIT = calls('semwait_signal');
+/** `call` is the innermost function. `by` is a system function that called it, for a call that serves more than one kind of wait. */
+const RULES: Rule[] = [
   // Never the kind 'threadpool': to the engine that is libuv's pool of 4 threads.
-  [/pthread_join/, { kind: 'io', io: 'other', detail: 'waits for another thread to end (pthread_join)', sure: true }],
-  [/psynch_mutexwait|os_unfair_lock_lock_slow|psynch_rw_|pthread_mutex_.*lock_wait/, { kind: 'io', io: 'other', detail: 'waits for a lock that another thread holds', sure: true }],
-  [/^(__)?semwait_signal|^nanosleep|^usleep|^sleep$/, { kind: 'timer', detail: 'sleep', sure: true }],
-  [/psynch_cvwait|^__ulock_wait|semaphore_wait|dispatch_semaphore|dispatch_group_wait|dispatch_sync/, { kind: 'io', io: 'other', detail: 'waits for a signal from another thread (a condition or a semaphore)', sure: true }],
-  [/^(__)?(wait4|waitpid|waitid|posix_spawn)/, { kind: 'io', io: 'child', detail: 'waits for a child process', sure: true }],
-  [/^(__)?(fsync|fdatasync)|^(__)?fcntl/, { kind: 'io', io: 'fs', detail: 'fsync: waits until the disk has the data', sure: true }],
-  [/^(__)?(open|openat|stat|lstat|fstat|access|unlink|rename|mkdir|rmdir|getattrlist|getdirentries|close|ftruncate|lseek)/, { kind: 'io', io: 'fs', detail: 'a call on a file name or a folder', sure: true }],
-  [/^(__)?(recv|send|connect|accept|getaddrinfo|recvfrom|sendto|recvmsg|sendmsg)/, { kind: 'io', io: 'net', detail: 'network', sure: true }],
-  [/^(__)?(read|pread|readv|preadv)(_nocancel)?$/, { kind: 'io', io: 'fs', detail: 'read of a file, a pipe or a socket', sure: false }],
-  [/^(__)?(write|pwrite|writev|pwritev)(_nocancel)?$/, { kind: 'io', io: 'fs', detail: 'write to a file, a pipe or a socket', sure: false }],
-  [/^(__)?(kevent|select|poll|pselect)/, { kind: 'io', io: 'net', detail: 'waits for a socket, a pipe or a timer to be ready', sure: false }],
-  [/^mach_msg/, { kind: 'io', io: 'other', detail: 'waits for a message from another process (mach_msg)', sure: false }],
+  [calls('ulock_wait2?|semwait_signal'), /^_?pthread_join/, io('other', JOIN)],
+  [calls('psynch_mutexwait|psynch_rw_(rd|wr|longrd|yieldwr)lock'), undefined, io('other', 'waits for a lock that another thread holds')],
+  [ULOCK, /^_?os_unfair_(recursive_)?lock_lock/, io('other', 'waits for a lock that another thread holds')],
+  [ULOCK, undefined, io('other', 'waits for another thread: a lock, a signal or its end', false)],
+  [SEMWAIT, /^(nanosleep|usleep|sleep)(\$\w+)?$/, { kind: 'timer', detail: 'sleep', sure: true }],
+  [SEMWAIT, undefined, { kind: 'timer', detail: 'a sleep, or a signal from another thread', sure: false }],
+  [calls('psynch_cvwait'), undefined, io('other', 'waits on a condition: a signal from another thread, or its time limit')],
+  [/^semaphore_(timed)?wait(_signal)?_trap$/, undefined, io('other', 'waits on a semaphore: a signal from another thread, or its time limit')],
+  [calls('sem_wait|semop|semsys'), undefined, io('other', 'waits on a semaphore: a signal from another thread or process')],
+  [calls('wait4|waitid'), undefined, io('child', 'waits for a child process')],
+  [calls('posix_spawn'), undefined, io('child', 'starts a child process')],
+  [calls('fsync|fdatasync'), undefined, io('fs', 'fsync: waits until the disk has the data')],
+  [calls('flock'), undefined, io('other', 'waits for a file lock (flock)')],
+  [calls('fcntl'), undefined, io('fs', 'fcntl: a file lock, or a wait until the disk has the data', false)],
+  [calls('open|openat|stat|stat64|lstat|lstat64|fstatat|fstatat64|access|faccessat|unlink|unlinkat|rename|renameat|renamex_np|renameatx_np|mkdir|mkdirat|rmdir|readlink|getattrlist|getattrlistbulk|getdirentries|getdirentries64|truncate|ftruncate'), undefined, io('fs', 'a call on a file name or a folder')],
+  [calls('close|fstat|fstat64|lseek'), undefined, io('fs', 'a call on an open file, a pipe or a socket', false)],
+  [calls('recvfrom|sendto|recvmsg|sendmsg|recvmsg_x|sendmsg_x|connect|connectx|accept'), undefined, io('net', 'a socket: the network, or another process on this Mac', false)],
+  [calls('read|pread|readv|preadv'), undefined, io('fs', 'read of a file, a pipe or a socket', false)],
+  [calls('write|pwrite|writev|pwritev'), undefined, io('fs', 'write to a file, a pipe or a socket', false)],
+  [calls('kevent|kevent64|kevent_id|kevent_qos|select|poll|pselect'), undefined, io('net', 'waits for a socket, a pipe or a timer to be ready', false)],
+  [/^mach_msg2?(_overwrite)?_trap$/, undefined, io('other', 'waits for a message from another process (mach_msg)', false)],
 ];
 
 /** The lines of a file of the sampler, in pieces: it can be longer than the longest string. The text ends at the first zero byte, and
@@ -119,9 +135,13 @@ function convert(file: string, from: From): ProcessFile | string {
     const key = out.join(); let s = stackId.get(key); if (s === undefined) stackId.set(key, s = stacks.push(out) - 1); return s;
   };
   const waitOf = (s: Raw): Wait | undefined => {
-    const inner = s.pcs.slice(0, 6).map((a, k) => names.get(k ? a + 1 : a) ?? '').filter(Boolean); if (!inner.length || !system(images.get(imageOf(s.pcs[0])) ?? '/usr/lib/')) return undefined;
-    for (const [rx, w] of RULES) if (inner.some(n => rx.test(n))) return { ...w, type: inner[0] };
-    return /^__|^mach_|^semaphore_/.test(inner[0]) && !/mutexdrop|cvsignal|cvbroad|ulock_wake|munmap|mmap|madvise|exit|kill|mach_absolute_time|mach_vm|commpage|thread_start|bsdthread|workq/.test(inner[0]) ? { kind: 'io', io: 'other', type: inner[0], detail: `waits in ${inner[0]}`, sure: false } : undefined;
+    const inner: string[] = []; // the system functions at the inner end, the innermost first. After them comes the code that called them.
+    for (let k = 0; k < Math.min(s.pcs.length, 6); k++) { const path = images.get(imageOf(s.pcs[k])) ?? '/usr/lib/'; if (!system(path)) break; inner.push(names.get(k ? s.pcs[k] + 1 : s.pcs[k]) ?? ''); }
+    if (!inner.length) return undefined;
+    if (s.pcs.slice(0, 6).some(a => SAMPLER.test(images.get(imageOf(a)) ?? ''))) return { ...io('other', 'the sampler: a fork waits until it is between two samples'), type: inner[0] };
+    for (const [call, by, w] of RULES) if (call.test(inner[0]) && (!by || inner.some(n => by.test(n)))) return { ...w, type: inner[0] };
+    // The kernel says that the thread waits, and no rule has the name. A new thread that has not run yet is no wait.
+    const name = inner[0] || 'a system function with no name'; return s.waits && !/^_*(thread_start|start_wqthread|bsdthread)/.test(name) ? { ...io('other', `waits in ${name}`, false), type: name } : undefined;
   };
 
   // ---- each thread: run, wait, run, wait ----
@@ -152,7 +172,7 @@ function convert(file: string, from: From): ProcessFile | string {
       if (!open) return; const o = open; open = undefined;
       if (!o.w.sure) guessed++;
       const detail = o.w.sure ? o.w.detail : `${o.w.detail} [inferred]`;
-      for (const p of /pthread_join/.test(o.w.detail) ? joined(th, o.from, o.to) : [{ from: o.from, to: o.to, by: -1 }]) {
+      for (const p of o.w.detail === JOIN ? joined(th, o.from, o.to) : [{ from: o.from, to: o.to, by: -1 }]) {
         runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(p.from)), turn: 0 });
         cur = nodes.push({ kind: o.w.kind, type: o.w.type, init: us(p.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(p.to) - us(p.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(p.to) } } : {}) }) - 1;
         runFrom = Math.max(runFrom, p.to); if (th === 0) mainNodes.push({ t: p.from, node: cur });
