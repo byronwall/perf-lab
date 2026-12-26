@@ -433,7 +433,7 @@ __attribute__((constructor)) static void start(void) {
     int e = errno;
     snprintf(name, sizeof name, "%s/%d.txt", dir ? dir : "", getpid());
     int fd = dir ? open(name, O_WRONLY | O_CREAT | O_TRUNC, 0644) : -1;
-    if (fd >= 0) { (void)!write(fd, "W\n", 2); close(fd); }
+    if (fd >= 0) { dprintf(fd, "P %llu %d %d %s\nW\n", clock_gettime_nsec_np(CLOCK_UPTIME_RAW), getpid(), getppid(), getprogname()); close(fd); }
     errno = e;
 }
 #endif
