@@ -39,10 +39,21 @@ const HELP = `perfly: says what every request, click or command waited for, and 
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, tokens: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
+
+/** What to run to record this again: what was typed, without `--out`, `--open` and the values of `--drive` and `--url`. Those two can hold a secret, so only their names are saved. */
+const again = () => {
+  const mine = dash < 0 ? rest : rest.slice(0, dash), kept: (string | undefined)[] = [...mine];
+  for (const t of args.tokens) {
+    if (t.kind !== 'option' || !['out', 'open', 'drive', 'url'].includes(t.name)) continue;
+    kept[t.index] = t.name === 'drive' || t.name === 'url' ? `--${t.name}` : undefined;
+    if (t.value !== undefined && !t.inlineValue) kept[t.index + 1] = undefined; // the value is the next word
+  }
+  return { cwd: process.cwd(), args: [verb, ...kept.filter(a => a !== undefined), ...rest.slice(mine.length)] };
+};
 
 const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
 
@@ -73,15 +84,15 @@ try {
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perfly why -- node server.js');
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
-    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}`, again: again() }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
+    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
     try { report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }
     endAs(code);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
-    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
+    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
