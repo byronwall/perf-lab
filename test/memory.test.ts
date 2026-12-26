@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
-import { allocators, memory } from '../src/memory.ts';
+import { allocators, keeps, memory } from '../src/memory.ts';
 import { recorderEnv } from '../src/run.ts';
 import type { Recording } from '../src/recording.ts';
 
@@ -52,10 +52,11 @@ test('memory: what each event allocated, what the heap held, and who allocated i
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
 
+const blank = { meta: { end: 1000 }, roots: [], nodes: [], runs: [], samples: [], allocs: [], frames: [], stacks: [], kept: [] };
 /** A recording by hand: heaps in MB, read at each time, and full collections that left so much. */
 function hand(threads: { read: [number, number][]; left: [number, number][] }[]) {
   return memory({
-    meta: { end: 1000 }, threads: threads.map((_, i) => ({ pid: i })), roots: [], nodes: [], runs: [], samples: [], allocs: [], frames: [], stacks: [],
+    ...blank, threads: threads.map((_, i) => ({ pid: i })),
     memory: threads.flatMap((th, thread) => th.read.map(([t, mb]) => ({ t, thread, heap: mb * 1e6, rss: -1, buffers: 0 }))),
     pauses: threads.flatMap((th, thread) => th.left.map(([t, mb]) => ({ kind: 'gc', detail: 'major', thread, t0: t - 1, t1: t, before: (mb + 1) * 1e6, after: mb * 1e6 }))),
   } as unknown as Recording);
@@ -77,4 +78,13 @@ test('memory: what stays is what the full collections left', () => {
   assert.deepEqual(stays(none, 500), [10]); assert.equal(none.unknownAt(500), 8e6); assert.equal(two.unknownAt(120), 0);
   // Before the first full collection of any thread nothing is known.
   assert.equal(two.knowsStays(50), false); assert.equal(two.staysAt(50), 0); assert.equal(two.knowsStays(100), true);
+});
+
+test('memory: the snapshot at the end is the last point of what stays, and says if it grows', () => {
+  const at = (mid: number[], end: number) => {
+    const rec = { ...blank, threads: [{ pid: 7, name: 'main' }], memory: [0, 1000].map(t => ({ t, thread: 0, heap: 90e6, rss: -1, buffers: 0 })), pauses: mid.map(mb => ({ kind: 'gc', detail: 'major', thread: 0, t0: 499, t1: 500, before: 91e6, after: mb * 1e6 })),
+      kept: [{ pid: 7, total: (end + 5 + 2) * 1e6, outside: 5e6, variables: [], smaller: { n: 0, bytes: 0 }, rest: { unnamed: end * 1e6, code: 5e6, node: 0, recorder: 2e6 } }] } as unknown as Recording, m = memory(rec), k = keeps(rec, m)!;
+    assert.equal(m.staysAt(1000), end * 1e6); assert.equal(k.total, (end + 5) * 1e6); return k.trend;
+  };
+  assert.deepEqual([at([20], 40), at([39], 40), at([], 40)], ['grows', 'level', undefined]);
 });

@@ -100,10 +100,11 @@ export function Place(p: { f: Id; bare?: boolean }) {
   const f = () => data.rec.frames[p.f];
   return <Show when={f()}><button class="link code" {...card(() => <><div class="sub mono wrap">{f().file}:{f().line}</div><b class="mono">{fnName(p.f)}</b><Code f={p.f} around={3} /></>, 520)} onClick={e => { e.stopPropagation(); hideTip(); go({ s: `n:${p.f}` }); }}><Show when={!p.bare}>{fnName(p.f)} </Show><span class={p.bare ? '' : 'sub'}>{p.bare ? `${fileOf(f())}${f().line > 0 ? `:${f().line}` : ''}` : beside(p.f)}</span></button></Show>;
 }
-/** The lines around a place, with the line marked. */
-export function Code(p: { f: Id; around?: number }) {
-  const f = () => data.rec.frames[p.f], s = () => linesAt(f(), p.around);
-  return <Show when={!data.changed.includes(f().file)} fallback={<p class="sub">{fileOf(f())} changed after the recording, so its lines do not match. Record again to see them.</p>}><Show when={s()} fallback={<p class="sub">{isOwn(f()) ? 'The source was not there when the page was written.' : 'Library or runtime code. The page keeps only the lines of your own code.'}</p>}>{s => <pre class="lines"><For each={s().lines}>{(t, i) => <div classList={{ at: s().from + i() === f().line }}><i>{s().from + i()}</i><span>{t || ' '}</span></div>}</For></pre>}</Show></Show>;
+/** The lines around a function's place, with the line marked. */
+export const Code = (p: { f: Id; around?: number }) => <Lines of={data.rec.frames[p.f]} around={p.around} missing={isOwn(data.rec.frames[p.f]) ? undefined : 'Library or runtime code. The page keeps only the lines of your own code.'} />;
+export function Lines(p: { of: { file: string; line: number }; around?: number; missing?: string }) {
+  const f = () => p.of, s = () => linesAt(f(), p.around);
+  return <Show when={!data.changed.includes(f().file)} fallback={<p class="sub">{fileOf(f())} changed after the recording, so its lines do not match. Record again to see them.</p>}><Show when={s()} fallback={<p class="sub">{p.missing ?? 'The source was not there when the page was written.'}</p>}>{s => <pre class="lines"><For each={s().lines}>{(t, i) => <div classList={{ at: s().from + i() === f().line }}><i>{s().from + i()}</i><span>{t || ' '}</span></div>}</For></pre>}</Show></Show>;
 }
 
 /* ---------- parts of a page ---------- */

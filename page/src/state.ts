@@ -1,10 +1,10 @@
 /** The whole state of the page is in the URL hash. Each field is its own memo, so a change of one does not wake the others. */
 import { createMemo, createRoot, createSignal } from 'solid-js';
 
-/** r the open event · x a step of a command, in `evs()` · f fix · t time zoom · k name filter · c color filter, or the kind to compare · s what is selected inside: s:from-to, n:function, b:run, x:lock or pool, g:large allocation, a:time of the memory ·
+/** r the open event · x a step of a command, in `evs()` · f fix · t time zoom · k name filter · c color filter, or the kind to compare · s what is selected inside: s:from-to, n:function, b:run, x:lock or pool, g:large allocation, a:time of the memory, h:variable ·
  *  z zoom inside the event · cut waits cut out · m events: the list shows events · y off: no inspector · v compare: the comparison · d before: the earlier of two recordings · l: the memory lane of the timeline is open ·
- *  le: the memory lane of an event is open */
-const FIELDS = ['r', 'x', 'f', 't', 'k', 'c', 's', 'z', 'cut', 'm', 'y', 'v', 'd', 'l', 'le'] as const;
+ *  le: the memory lane of an event is open · q kept or made: what the list says about memory */
+const FIELDS = ['r', 'x', 'f', 't', 'k', 'c', 's', 'z', 'cut', 'm', 'y', 'v', 'd', 'l', 'le', 'q'] as const;
 export type Field = typeof FIELDS[number];
 type State = Partial<Record<Field, string>>;
 

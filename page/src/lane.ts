@@ -37,7 +37,7 @@ const HEAD = 52;
 export type Lane = {
   c: CanvasRenderingContext2D; p: ReturnType<typeof P>; left: number; right: number; top: number; base: number; end: number;
   win: [number, number]; x: (t: number) => number; hi: Float64Array; stays: (t: number) => number; peak: number;
-  marks: Mark[]; makers: Maker[]; rowsName: string; picked?: number;
+  marks: Mark[]; makers: Maker[]; rowsName: string; picked?: number; /** When the snapshot was taken, if it has one. */ snap?: number;
 };
 /** The height of a number of bytes. */
 export const heightOf = (top: number, base: number, peak: number) => (v: number) => base - v / (peak * 1.03 || 1) * (base - top - HEAD);
@@ -60,8 +60,9 @@ export function openLane(q: Lane): { flags: Flag[]; boxes: Box[] } {
   c.globalAlpha = 0.95; c.beginPath(); c.moveTo(L, base);
   for (let i = 0; i <= n; i += 2) c.lineTo(L + i * sw, Y(Math.min(q.hi[Math.min(n - 1, i)], q.stays(win[0] + i / n * (win[1] - win[0])))));
   c.lineTo(right, base); c.fill(); c.globalAlpha = 1; c.fillStyle = p.line; c.fillRect(L, base, pw, 1);
+  if (q.snap !== undefined && q.snap <= win[1]) { c.fillStyle = p.ink; c.fillRect(Math.min(right, x(q.snap)) - 2, top + 21, 2, base - top - 20); }
 
-  const flags = place(q.marks.map(m => { const t = `+${size(m.bytes)} ${short(m.name, 24)}`, mx = Math.max(L + 4, Math.min(right - 4, x(m.t))); return { i: m.i, mx, y: Y(m.v), t, w: c.measureText(t).width }; }), L, right)
+  const flags = place(q.marks.map(m => { const t = `+${size(m.bytes)} ${short(m.name, 24)}`, mx = Math.max(L + 4, Math.min(right - 4, x(m.t))); return { i: m.i, mx, y: Y(m.v), t, w: c.measureText(t).width }; }), L, q.snap === undefined ? right : right - 6)
     .map(f => ({ i: f.i, x: f.mx, y: f.y, t: f.t, tx: f.tx, ty: top + 28 + f.row * 13, w: f.row < 0 ? 0 : f.w }));
   c.lineWidth = 1; c.strokeStyle = p.faint;
   for (const f of flags) if (f.w) { c.beginPath(); c.moveTo(Math.round(f.x) + 0.5, f.ty + 6); c.lineTo(Math.round(f.x) + 0.5, f.y - 9); c.stroke(); }

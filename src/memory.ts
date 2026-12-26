@@ -1,6 +1,6 @@
 /** Memory over time: what the heap held, what the process had in RAM, and what each root allocated. The page and the terminal both use it.
  *  A thread's heap is known at each reading and at the start and end of each collection. What it grew in between was allocated. */
-import type { Id, Recording, Us } from './recording.ts';
+import type { Id, Kept, Recording, Us, Variable } from './recording.ts';
 
 type Line = { t: Us[]; /** Bytes on the heap. */ v: number[]; /** All that was allocated until then. */ made: number[] };
 export type Fact = { t: Us; v: number };
@@ -89,8 +89,12 @@ export function memory(rec: Recording) {
     all ??= rec.runs.filter(r => rec.nodes[r.node].root >= 0).map(r => ({ root: rec.nodes[r.node].root, thread: r.thread, t0: r.t0, t1: r.t1, bytes: made(r.thread, r.t0, r.t1) }));
     const out = new Float64Array(rec.roots.length); for (const r of all) if (r.t1 > t0 && r.t0 < t1) out[r.root] += r.t0 >= t0 && r.t1 <= t1 ? r.bytes : made(r.thread, Math.max(r.t0, t0), Math.min(r.t1, t1)); return out;
   };
-  /** What the full collections of each thread left. */
-  const left = heaps.map((_, th) => { const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1); return { t: l.map(g => g.t1), v: calm(l.map(g => g.after)) }; });
+  /** What the full collections of each thread left. The snapshot at the end is one more. */
+  const left = heaps.map((h, th) => {
+    const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1).map(g => [g.t1, g.after]), k = rec.kept.find(k => mainOf(rec, k) === th);
+    if (k && h.t.length) l.push([h.t.at(-1)!, onHeap(k)]);
+    return { t: l.map(x => x[0]), v: calm(l.map(x => x[1])) };
+  });
   /** For Python, which tells no heap: the lowest RAM of each process from each reading on. */
   const lows = new Map([...rams].map(([pid, l]) => { const v = [...l.v]; for (let i = v.length - 2; i >= 0; i--) v[i] = Math.min(v[i], v[i + 1]); return [pid, v]; }));
   /** Whether a full collection had run by then, so that `staysAt` knows something. */
@@ -119,6 +123,27 @@ export function memory(rec: Recording) {
     peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };
 }
 export type MemoryOf = ReturnType<typeof memory>;
+
+/* ---------- the snapshot at the end ---------- */
+/** The thread that a snapshot is of. Workers have none. */
+const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
+const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
+export type Holder = Variable & { pid: number };
+export type Keeps = { /** All that the programs kept, without what only perf-lab kept: the sum of all that follows. */ total: number; variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
+  /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
+  /** How far what stays on the heap moved over the last half. Not known when a process had no full collection near the middle: the line between two far ones says nothing about it. */ change?: number; trend?: 'level' | 'grows' | 'falls' };
+/** What the snapshots of all processes say together. */
+export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
+  if (!rec.kept.length) return undefined;
+  const sum = (of: (k: Kept) => number) => rec.kept.reduce((s, k) => s + of(k), 0), end = rec.meta.end, total = sum(k => k.total - k.rest.recorder);
+  const seen = rec.kept.every(k => m.collections(end * 0.25, end * 0.75, mainOf(rec, k)).some(g => g.detail === 'major')), change = seen ? m.staysAt(end) - m.staysAt(end / 2) : undefined, much = Math.max(1e6, total * 0.1);
+  return { total, outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
+    variables: rec.kept.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid }))).sort((x, y) => y.bytes - x.bytes),
+    change, trend: change === undefined ? undefined : change > much ? 'grows' : change < -much ? 'falls' : 'level' };
+}
+/** The verdict in words. */
+export const verdict = (k: Keeps) => `It keeps ${size(k.total)}${k.trend === 'grows' ? ', and that still grows' : k.trend === 'falls' ? ', and that went down' : k.trend ? ', and that is level' : ''}`;
+export const placeOf = (v: { file: string; line: number }) => v.file ? `${v.file.split('/').at(-1)}${v.line ? `:${v.line}` : ''}` : '';
 
 /** Bytes in words, with three digits at most. */
 export const size = (b: number) => { const k = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']] as const; for (const [n, u] of k) if (b >= n * 0.9995) { const v = b / n; return `${v >= 99.95 ? Math.round(v) : v >= 9.95 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(1)} ${u}`; } return `${Math.round(b)} B`; };
