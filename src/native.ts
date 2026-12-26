@@ -84,7 +84,7 @@ function* lines(file: string) {
   } finally { closeSync(fd); }
 }
 
-type From = { /** The program before the exec began at this time. */ first?: number; /** When the process ended, if we saw it. */ over?: number };
+type From = { /** The program before the exec began at this time. */ first?: number; failed: boolean; /** When the process ended, if we saw it. */ over?: number };
 /** Reads one file of the sampler. A text: why there is nothing to show. */
 function convert(file: string, from: From): ProcessFile | string {
   const images = new Map<number, string>(), names = new Map<number, string>(), byThread = new Map<string, Raw[]>(), begun = new Map<string, number>(), ended = new Map<string, number>(), known = new Map<string, number[]>();
@@ -209,13 +209,13 @@ function convert(file: string, from: From): ProcessFile | string {
   if (full) gaps.push(`The file of the sampler was full after ${Math.round((lastNs - startNs) / 1e9)} s. What the program did after that is not shown.`);
   if (guessed) gaps.push(`${guessed} waits carry the tag [inferred]: the name of the system function does not decide what it waited for, or the thread that ended a wait is read from the times.`);
   if (stripped) gaps.push('The program has no symbols (stripped), so its own functions show as addresses.');
-  return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots: [{ kind: 'command', name: basename(prog) || 'command', t0: begin, t1: stop, first: 0, last, failed: false, attrs: {}, parent: -1 }],
+  return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots: [{ kind: 'command', name: basename(prog) || 'command', t0: begin, t1: stop, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }],
     nodes, runs, resources: [], holds: [], pauses: [], spans: [], frames, stacks, samples, memory: [], allocs: [] };
 }
 
 /** After the program ended: writes proc-<pid>.json for each process that the sampler was in and that has no recorder of its own.
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
-export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** Why there is no sampler. */ failed?: string }) {
+export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** Why there is no sampler. */ failed?: string }) {
   const dir = folder(out), last = new Map<number, number>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
   let made = 0, why = p.failed ?? 'the program did not load the recorder. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop it';
   for (const f of existsSync(dir) ? readdirSync(dir) : []) { const m = FILE.exec(f); if (m) last.set(+m[1], Math.max(last.get(+m[1]) ?? 0, +(m[2] ?? 0))); }
@@ -224,7 +224,7 @@ export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: 
     const path = (k: number) => join(dir, k ? `${pid}-${k}.txt` : `${pid}.txt`); let file: ProcessFile | string;
     try {
       let first: number | undefined; if (n) for (const l of lines(path(0))) if (l[0] === 'P') { first = +l.split(' ')[1]; break; }
-      file = convert(path(n), { first, over: pid === p.pid ? p.end : undefined });
+      file = convert(path(n), { first, failed: pid === p.pid && p.bad, over: pid === p.pid ? p.end : undefined });
       if (typeof file !== 'string') writeFileSync(join(out, `proc-${pid}.json`), JSON.stringify(file));
     } catch (e) { file = `the file of the sampler could not be read (${(e as Error).message})`; }
     if (typeof file !== 'string') made++; else if (pid === p.pid) why = file;
@@ -233,7 +233,7 @@ export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: 
   rmSync(dir, { recursive: true, force: true });
   if (made || readdirSync(out).some(f => /^proc-.*\.json$/.test(f))) return; // a recording is there
   const file: ProcessFile = { pid: p.pid, argv: p.cmd, start: p.start, end: p.end, gaps: [`Native detail is missing: ${why}. Only the length of the run is known.`], parents: {}, threads: [{ name: basename(p.cmd[0]), pid: p.pid, runtime: 'native', loop: true }],
-    roots: [{ kind: 'command', name: basename(p.cmd[0]), t0: p.start, t1: p.end, first: 0, last: 0, failed: false, attrs: {}, parent: -1 }],
+    roots: [{ kind: 'command', name: basename(p.cmd[0]), t0: p.start, t1: p.end, first: 0, last: 0, failed: p.bad, attrs: {}, parent: -1 }],
     // One run at the start and no more: the rest of the time has no known cause, which is the truth.
     nodes: [{ kind: 'entry', type: 'program start', init: p.start, creator: -1, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }], runs: [{ node: 0, thread: 0, t0: p.start, t1: p.start, turn: 0 }],
     resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [] };
