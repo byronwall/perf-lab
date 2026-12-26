@@ -9,23 +9,37 @@ export function load(folder: string): Recording {
   const files = readdirSync(folder).filter(f => /^proc-.*\.json$/.test(f)).sort();
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
+  const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), zero = Math.min(...processes.map(([, p]) => p.start));
+  const heaps = new Map<string, HeapFile>(); for (const [key] of processes) { const file = join(folder, `heap-${key}.json`); if (existsSync(file)) heaps.set(key, JSON.parse(readFileSync(file, 'utf8'))); }
+  const rec = merge(processes, info, new Map([...heaps].flatMap(([key, h]) => 'kept' in h && h.kept.walk ? [[key, h.kept.walk.took]] : [])));
   for (const [key, p] of processes) {
-    const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
-    const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));
-    if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => v.lengths ? { ...v, lengths: v.lengths.map(([t, n]): [number, number] => [t - zero, n]) } : v), end: p.end - zero }); else rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
+    const h = heaps.get(key); if (!h) continue;
+    if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => v.lengths ? { ...v, lengths: v.lengths.map(([t, n]): [number, number] => [t - zero, n]) } : v), end: p.end - zero }); else if ('failed' in h) rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
   }
   return rec;
 }
 
-export function merge(files: [string, ProcessFile][], info: RunInfo): Recording {
-  const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([, p]) => p.end)) - zero;
+/** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
+ *  the times of the parent, and of the parent's parent. */
+function without(files: [string, ProcessFile][], took: Map<string, number>) {
+  const waits = new Map<string, [number, number][]>(), parent = new Map(files.map(([key, p]) => [key, files.find(([, x]) => x.pid === p.ppid)?.[0]]));
+  for (const [key, p] of files) { const us = took.get(key); if (us) for (let k = parent.get(key), n = 0; k && n < files.length; k = parent.get(k), n++) (waits.get(k) ?? waits.set(k, []).get(k)!).push([p.end, p.end + us]); }
+  for (const list of waits.values()) { list.sort((a, b) => a[0] - b[0]); for (let i = 1; i < list.length; i++) list[i] = [Math.max(list[i][0], list[i - 1][1]), Math.max(list[i][1], list[i - 1][1])]; } // no part goes out two times
+  return {
+    at: (key: string, t: number) => waits.get(key)?.reduce((x, [a, b]) => x - Math.max(0, Math.min(t, b) - a), t) ?? t,
+    inside: (key: string, t: number) => !!waits.get(key)?.some(([a, b]) => t > a && t < b),
+  };
+}
+
+/** `took`: how long each process read its variables. */
+export function merge(files: [string, ProcessFile][], info: RunInfo, took = new Map<string, number>()): Recording {
+  const cut = without(files, took), zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([key, p]) => cut.at(key, p.end))) - zero;
   const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];
-  const at = (t: number) => t < 0 ? -1 : t - zero;
   for (const [key, p] of files) {
+    const at = (t: number) => t < 0 ? -1 : cut.at(key, t) - zero;
     const o = { thread: out.threads.length, root: out.roots.length, node: out.nodes.length, resource: out.resources.length, hold: out.holds.length, span: out.spans.length, frame: out.frames.length, stack: out.stacks.length };
     const id = (k: keyof typeof o, i: Id) => i < 0 ? -1 : i + o[k];
     for (const g of p.gaps) (gaps.get(g) ?? gaps.set(g, new Set()).get(g)!).add(key);
@@ -41,12 +55,17 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1) });
     for (const f of p.frames) out.frames.push(f);
     for (const s of p.stacks) out.stacks.push(s.map(f => f + o.frame));
-    for (const s of p.samples) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
-    for (const m of p.memory) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const s of p.samples) if (!cut.inside(key, s.t)) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
+    for (const m of p.memory) if (!cut.inside(key, m.t)) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
     for (const x of p.allocs) out.allocs.push({ ...x, stack: id('stack', x.stack) });
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
+  const unread = files.filter(([, p]) => p.unread).length;
+  if (unread) {
+    out.meta.unread = unread;
+    out.meta.gaps.push(unread === 1 ? 'What the module variables of a Python child process held: it ended by itself, and to read them would make its parent wait.' : `What the module variables of ${unread} Python child processes held: they ended by themselves, and to read them would make their parents wait.`);
+  }
   // A wait for a message ends because of the code that sent it. The bytes tell which message it was. If the
   // same bytes went into two pipes, nothing tells them apart, and the wait keeps its own reason.
   for (const list of sent.values()) list.sort((a, b) => a.t - b.t);

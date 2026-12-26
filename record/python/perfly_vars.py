@@ -355,6 +355,16 @@ def kept(limit, t):
     }
 
 
+def announce(out):
+    """Tells perfly to wait for this process: the program that perfly started can end before it."""
+    try:
+        os.makedirs(out, exist_ok=True)
+        with open(os.path.join(out, f'busy-{os.getpid()}'), 'w') as f:
+            f.write(str(os.getpid()))
+    except OSError:
+        pass
+
+
 def write(out, t):
     """Writes heap-<pid>.json beside the recording. It never raises: the program must end as it would."""
     enabled = gc.isenabled()
@@ -370,15 +380,14 @@ def write(out, t):
     try:
         try:
             found = kept(float(os.environ.get('PERFLY_WALK_MS') or 2000) / 1000, t)
-            result = {'kept': found} if found else None
+            result = {'kept': found} if found else {'nothing': True}
         except BaseException as e:
             result = {'failed': type(e).__name__}  # the message of an error can have data in it
-        if result:
-            import json
-            path = os.path.join(out, f'heap-{os.getpid()}.json')
-            with open(path + '.tmp', 'w') as f:
-                json.dump(result, f, separators=(',', ':'))
-            os.replace(path + '.tmp', path)
+        import json
+        path = os.path.join(out, f'heap-{os.getpid()}.json')
+        with open(path + '.tmp', 'w') as f:
+            json.dump(result, f, separators=(',', ':'))
+        os.replace(path + '.tmp', path)
     except BaseException as e:
         sys.stderr.write(f'perfly: the variables of process {os.getpid()} are not in the recording: {type(e).__name__}\n')
     finally:

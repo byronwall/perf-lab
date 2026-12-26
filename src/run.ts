@@ -33,7 +33,7 @@ export function pace(out: string, what: { title: string; command: string }): () 
 }
 
 /** Makes the folder, without the files of an older recording. */
-export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+$/.test(f)) rmSync(join(out, f)); }
+export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (/^(proc|heap)-.*\.json$|^busy-\d+$|^stopping$/.test(f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 /** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
@@ -63,16 +63,18 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const byUs = (s: NodeJS.Signals) => stopped && (sent.has(s) || (s === 'SIGKILL' && sent.has('SIGUSR2') && existsSync(join(o.out, `proc-${p.pid}.json`))));
   const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; ok(c ?? (byUs(s!) ? 0 : s!)); }); });
   const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
+  // Python children read what their variables hold only when this file is there: at another time their parent would wait for that.
+  const ending = () => { try { writeFileSync(join(o.out, 'stopping'), ''); } catch {} };
   const send = (signal: NodeJS.Signals) => { sent.add(signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
   const stop = () => {
     if (over || stopped || interrupted) return;
-    stopped = true; send('SIGTERM');
+    stopped = true; ending(); send('SIGTERM');
     later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
     later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
   };
   // Ctrl-C reaches the program itself, or we pass it on to its own group. Then the program ends as it wants to, and we stay to read what it wrote.
-  const ctrlC = () => { if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };
+  const ctrlC = () => { if (!over) ending(); if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };
   process.on('SIGINT', ctrlC);
   try {
     if (o.drive) {

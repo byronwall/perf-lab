@@ -37,6 +37,8 @@ export type Meta = {
   machine: string;
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** How many Python processes did not read what their module variables hold: a child that ends by itself does not, because its parent can wait for it. */
+  unread?: number;
   /** How long one fixed piece of work took at each time, in microseconds. Longer means that the machine was busy or slow. */
   pace?: [Us, number][];
 };
@@ -149,7 +151,7 @@ export type Variable = {
 };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
-export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
+export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
@@ -158,5 +160,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+  /** Python: the process that started it. */ ppid?: number;
+  /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
