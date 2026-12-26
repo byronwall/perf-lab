@@ -100,6 +100,8 @@ export function memory(rec: Recording) {
    *  went below after it. Never more than there is then. */
   const staysAt = (t: Us) => !hasHeap ? [...rams].reduce((s, [pid, l]) => s + Math.min(last(l, t), lows.get(pid)![before(l.t, t) + 1] ?? Infinity), 0)
     : !knowsStays(t) ? 0 : left.reduce((s, l, th) => { if (!l.t.length) return s; const i = before(l.t, t), j = i + 1; return s + Math.min(last(heaps[th], t), i < 0 ? l.v[0] : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : l.v[i]); }, 0);
+  /** The heap of threads that never had a full collection: nothing tells how much of it stays. */
+  const unknownAt = (t: Us) => hasHeap ? left.reduce((s, l, th) => l.t.length ? s : s + last(heaps[th], t), 0) : 0;
   /** How far the RAM of a process rose in a time, above where it stood at its start. */
   const ramRise = (t0: Us, t1: Us, pid: number) => {
     const l = rams.get(pid); if (!l) return 0;
@@ -108,7 +110,7 @@ export function memory(rec: Recording) {
     return Math.max(0, top - from);
   };
   const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
-  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, knowsStays, ramRise, collections,
+  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, knowsStays, unknownAt, ramRise, collections,
     large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
     /** The bytes of a large allocation that were made inside a time. */
     madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),

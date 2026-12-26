@@ -72,6 +72,9 @@ test('memory: what stays is what the full collections left', () => {
   // A second process has its first full collection late. Before it, it counts what that one left, or all it has when that is less.
   const two = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10]] }, { read: [[0, 3], [150, 3], [200, 8], [900, 8]], left: [[300, 5]] }]);
   assert.deepEqual(stays(two, 120, 250, 300), [13, 15, 15]);
+  // A process that never had one adds nothing to what stays, and its heap is not known.
+  const none = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10]] }, { read: [[0, 8], [900, 8]], left: [] }]);
+  assert.deepEqual(stays(none, 500), [10]); assert.equal(none.unknownAt(500), 8e6); assert.equal(two.unknownAt(120), 0);
   // Before the first full collection of any thread nothing is known.
   assert.equal(two.knowsStays(50), false); assert.equal(two.staysAt(50), 0); assert.equal(two.knowsStays(100), true);
 });

@@ -106,12 +106,12 @@ export function MemoryList(p: { of: Ev[]; open: (e: Ev) => void; keep: string })
 
 /* ---------- one large allocation, one moment ---------- */
 /** A time in words, on the clock of what is shown: of the event that is open, else of the recording. */
-const clock = (t: number) => { const r = at('r'), d = r === undefined ? t : t - data.rec.roots[+r].t0; return d < 0 ? `${ms(-d)} before it began` : `at ${ms(d)}`; };
+const clock = (t: number) => { const r = at('r'), d = t - (r === undefined ? 0 : data.rec.roots[+r]?.t0 ?? 0); return d < 0 ? `${ms(-d)} before it began` : `at ${ms(d)}`; };
 /** A part of the inspector that the lane selects: `g:` a large allocation, `a:` a time. */
 export const memoryPart = (s: string) => { const m = /^([ag]):(\d+)$/.exec(s); return m && tracked() && (m[1] === 'a' || bigs()[+m[2]]) ? s : undefined; };
 export const MemoryPart = (p: { s: string; open: (e: Ev) => void }) => <Show when={p.s[0] === 'g'} fallback={<Moment t={+p.s.slice(2)} open={p.open} />}><BigInfo b={bigs()[+p.s.slice(2)]} /></Show>;
 function BigInfo(p: { b: BigAt }) {
-  const b = p.b, r = b.root >= 0 ? data.rec.roots[b.root] : undefined, inEvent = () => at('r') !== undefined, gap = Math.max(b.t1 - b.t0, 2000);
+  const b = p.b, r = b.root >= 0 ? data.rec.roots[b.root] : undefined, inEvent = () => data.rec.roots[+at('r')!] !== undefined, gap = Math.max(b.t1 - b.t0, 2000);
   const zoom = () => go(inEvent() ? { z: range(Math.max(0, b.t0 - gap - data.rec.roots[+at('r')!].t0), b.t1 + gap - data.rec.roots[+at('r')!].t0) } : { t: range(Math.max(0, b.t0 - gap), Math.min(END(), b.t1 + gap)) });
   return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />{clock(b.t0)}, in {ms(b.t1 - b.t0)}</span><div class="save"><div><strong class="num">+{size(b.bytes)}</strong></div><span class="sub">made on the heap{r && whole()[b.root] >= b.bytes ? `, ${pct(b.bytes / whole()[b.root])} of what ${inEvent() && +at('r')! !== b.root ? `#${b.root}` : `this ${noun(1)}`} made` : ''}</span></div>
       <div class="acts"><Show when={r && !inEvent()}><button class="btn primary" onClick={() => go({ r: b.root, s: `g:${b.i}`, z: undefined, x: undefined, le: 1 })}>Open the {noun(1)}</button></Show><button class="btn" onClick={zoom}>Zoom to it</button></div></div>
@@ -121,13 +121,14 @@ function BigInfo(p: { b: BigAt }) {
 }
 /** A click on the open lane. The total is known there. */
 function Moment(p: { t: number; open: (e: Ev) => void }) {
-  const m = mem(), heap = m.hasHeap, now = heap ? m.heapAt(p.t) : m.ramAt(p.t), known = m.knowsStays(p.t), stays = Math.min(now, m.staysAt(p.t));
+  const m = mem(), heap = m.hasHeap, now = heap ? m.heapAt(p.t) : m.ramAt(p.t), known = m.knowsStays(p.t), stays = Math.min(now, m.staysAt(p.t)), unknown = m.unknownAt(p.t);
   const of = madeInAll(), open = evs().filter(e => !e.step && e.t0 <= p.t && e.t1 >= p.t).sort((x, y) => of(y) - of(x)), big = bigs().filter(b => b.t0 <= p.t && b.t1 >= p.t - 1e6).sort((x, y) => y.bytes - x.bytes);
   // With nothing there at all, the program was not running.
   const none = () => now === 0 ? p.t > Math.min(...data.rec.memory.map(x => x.t)) ? 'The program had ended.' : 'Nothing was read yet.' : undefined;
   return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />{clock(p.t)}</span><div class="save"><div><strong class="num">{size(now)}</strong></div><span class="sub">{heap ? 'on the heap in all' : 'of RAM in all, with the recorder'}</span></div></div>
     <Show when={known && now > 0} fallback={<p class="sub">{none() ?? 'No full collection had run yet, so what stays is not known.'}</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
-      <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(now - stays)}</dd></dl></Show>
+      <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(Math.max(0, now - stays - unknown))}</dd>
+        <Show when={unknown >= 1e5}><dt>Not known</dt><dd class="num">{size(unknown)} <span class="sub">no full collection ran there</span></dd></Show></dl></Show>
     <Show when={big.length}><Title t="In the second before" tag="measured" why={WHY_BIG} sub="function is likely" /><Some of={big} most={4}>{b => <Bar name={bigName(b)} note={eventName(b.root)} plus bytes={b.bytes} top={big[0].bytes} pick={() => go({ s: `g:${b.i}` })} />}</Some></Show>
     <Show when={open.length} fallback={<p class="sub">No {noun(1)} was open.</p>}><Head t="Open at that moment" n={open.length} sub={heap ? 'and all that each made' : 'and how far RAM rose in each'} /><Some of={open} most={5}>{e => <button class="row two" {...card(() => <RootCard i={e.root} />)} onClick={() => p.open(e)}><span class="cut">{e.name} <span class="sub num">#{e.root}</span></span><span class="num">{size(of(e))}</span></button>}</Some></Show></>;
 }
