@@ -2,7 +2,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { count, data, many, ms, noun, ordered } from '../data.ts';
 import { CAUSE_TEXT } from '../../../src/engine/index.ts';
-import { banded, by, clear, failedNote, headline, machineNote, sayLost, why, type Change, type Lost } from '../../../src/compare.ts';
+import { banded, by, clear, costOf, failedNote, headline, machineNote, sayLost, why, type Change, type Lost } from '../../../src/compare.ts';
 import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Axis, bars, logScale, Spread, type Scale } from '../dots.tsx';
@@ -41,7 +41,7 @@ export default function Compare() {
       <Key />
       <Show when={C().lost.length}><section class="cmplost"><Head t="What costs time" n={C().lost.length} sub={C().each ? `for each ${noun(1)} from outside, before above after` : `over all ${noun()}, before above after`} />
         <Some of={C().lost} most={10}>{x => { const say = sayLost(x), key = LOST + x.key; return <button class="row cmprow lostrow" classList={{ on: at('c') === key }} aria-pressed={at('c') === key} onClick={() => pick(key)} onFocus={() => pick(key)}><Dot c={x.cause} /><span class="wrap">{x.name}</span><span class={say.tone === 'good' ? 'better' : say.tone === 'bad' ? 'worse' : 'sub'}>{say.text}</span>
-          <span class="pairbar"><i style={{ width: `${x.cost[0] / longest * 100}%`, background: P().busy }} /><i style={{ width: `${x.cost[1] / longest * 100}%`, background: P().muted }} /></span><span class="num r"><span class="sub">{ms(x.cost[0])}</span> → <b>{ms(x.cost[1])}</b></span></button>; }}</Some></section></Show>
+          <span class="pairbar"><i style={{ width: `${x.cost[0] / longest * 100}%`, background: P().busy }} /><i style={{ width: `${x.cost[1] / longest * 100}%`, background: P().muted }} /></span><span class="num r"><span class="sub">{costOf(x, 0)}</span> → <b>{costOf(x, 1)}</b></span></button>; }}</Some></section></Show>
     </Show></div>;
 }
 const Plot = (p: { x: Change; s: Scale }) => {
@@ -67,7 +67,7 @@ const Said = (p: { v: string; name: string }) => <><div class="kick"><span class
 function KindInfo(p: { x: Change }) {
   const [all, setAll] = createSignal(false), x = p.x, list = () => x.causes.filter(k => all() || Math.abs(k.now - k.was) >= Math.max(...x.mean) * 0.03), top = Math.max(1, ...x.causes.flatMap(k => [k.was, k.now])), two = (f: (i: 0 | 1) => string) => `${x.count[0] ? f(0) : '–'} → ${x.count[1] ? f(1) : '–'}`;
   return <><Said v={x.verdict} name={x.name} /><p>{why(x)}</p>
-    <dl class="kv2"><dt>Count</dt><dd class="num">{two(i => count(x.count[i]))}</dd><Show when={failedNote(x)}><dt>Failed</dt><dd class="num">{count(x.failed[0])} → {count(x.failed[1])}</dd></Show><dt>Median</dt><dd class="num">{two(i => ms(x.p50[i]))}</dd><dt>95%</dt><dd class="num">{two(i => ms(x.p95[i]))}</dd><dt>Mean</dt><dd class="num">{two(i => ms(x.mean[i]))}</dd></dl>
+    <dl class="kv2"><dt>Count</dt><dd class="num">{two(i => count(x.count[i]))}</dd><For each={[['Failed', x.failed], ['Did not end', x.open]] as const}>{([t, n]) => <Show when={n[0] || n[1]}><dt>{t}</dt><dd class="num">{count(n[0])} → {count(n[1])}</dd></Show>}</For><dt>Median</dt><dd class="num">{two(i => ms(x.p50[i]))}</dd><dt>95%</dt><dd class="num">{two(i => ms(x.p95[i]))}</dd><dt>Mean</dt><dd class="num">{two(i => ms(x.mean[i]))}</dd></dl>
     <Head t={`Where a mean ${noun(1)} spends it`} sub="before, after" /><For each={list()}>{k => <div class="cc"><span class="ccn"><Dot c={k.cause} /><span>{CAUSE_TEXT[k.cause]}</span></span><span class="num r sub">{ms(k.was)}</span><span class="num r">{ms(k.now)}</span><span class="num r strong">{signed(k.now - k.was)}</span><span class="ccb"><i style={{ width: `${k.was / top * 100}%`, background: P().busy }} /><i style={{ width: `${k.now / top * 100}%`, background: colorOf(k.cause) }} /></span></div>}</For>
     <Show when={x.causes.length > list().length || all()}><button class="btn quiet more" onClick={() => setAll(!all())}>{all() ? 'Show only what moved' : `Show ${x.causes.length - list().length} more that hardly moved`}</button></Show><Recordings /></>;
 }
@@ -76,7 +76,7 @@ function LostInfo(p: { x: Lost }) {
   const open = (i: 0 | 1) => i === here ? go({ v: undefined, f: x.found[i]!.id, s: undefined, r: undefined, c: undefined }) : switchTo(i ? 'after' : 'before', x.found[i]!.id);
   const Found = (q: { i: 0 | 1; t: string }) => <><Head t={q.t} /><Show when={x.found[q.i]} fallback={<p class="sub">No finding is about it. {x.cost[q.i] ? 'It still costs the time above.' : 'It costs no time.'}</p>}>{f => <><p class="wrap">{f().title}</p><div class="acts"><button class="btn" onClick={() => open(q.i)}>Open this finding</button></div></>}</Show></>;
   return <><Said v={x.ran ? sayLost(x).text : x.verdict} name={x.name} /><p>{x.ran ? 'The count is the reason, not the speed. ' : ''}{why(x)}</p>
-    <dl class="kv2"><dt>{C().each ? 'For each' : 'In all'}</dt><dd class="num">{ms(x.cost[0])} → {ms(x.cost[1])}</dd><Show when={x.ran}>{r => <><dt>Count</dt><dd class="num">{count(r().count[0])} → {count(r().count[1])}</dd></>}</Show></dl>
+    <dl class="kv2"><dt>{C().each ? 'For each' : 'In all'}</dt><dd class="num">{costOf(x, 0)} → {costOf(x, 1)}</dd><Show when={x.ran}>{r => <><dt>Count</dt><dd class="num">{count(r().count[0])} → {count(r().count[1])}</dd></>}</Show></dl>
     <Found i={0} t="Largest finding before" /><Found i={1} t="Largest finding after" /><Recordings /></>;
 }
 const Recordings = () => <><Head t="The recordings" /><dl class="kv2"><dt>Before</dt><dd class="wrap">{data.compare!.before}</dd><dt>After</dt><dd class="wrap">{data.compare!.after}</dd></dl></>;
