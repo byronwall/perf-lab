@@ -17,7 +17,7 @@ export const holder = (i: number): Holder | undefined => holders()[i];
 const groupOf = (v: Holder) => snapshot()!.variables.includes(v) ? snapshot()! : snapshot()!.earlier!;
 const when = (v: Holder) => `${ms(v.end)}, ${atEnd(data.rec, v.end) ? 'the end' : 'when its process ended'}`;
 export const showKept = () => { hideTip(); go({ l: 1, m: 'memory', q: 'kept', s: undefined }); };
-export const showVariable = (v: Holder) => { hideTip(); go({ s: `h:${holders().indexOf(v)}` }); };
+const pick = (v: Holder) => { hideTip(); go({ s: `h:${holders().indexOf(v)}` }); };
 
 /* ---------- words ---------- */
 const KIND = { text: 'Text', objects: 'Objects, without what is in them', lists: 'The lists and tables around it', numbers: 'Numbers', buffers: 'Buffers' };
@@ -93,7 +93,7 @@ function MapOf(p: { k: Keeps; cells: Cell[] }) {
   const Inner = (q: { b: Box<Cell> }) => <><Show when={q.b.w > 46 && q.b.h > 32}><span class="cut"><b>{q.b.v.t}</b></span><span class="cut num">{size(q.b.v.bytes)}</span></Show>
     <Show when={q.b.w > 110 && q.b.h > 84}><For each={squares(q.b.v.kids.filter(x => x.bytes > q.b.v.bytes * 0.004), 5, 38, q.b.w - 11, q.b.h - 44)}>{x => <i class="kind" style={at(x)}><Show when={x.w > 52 && x.h > 34}><span class="cut">{x.v.t}</span><span class="cut num">{size(x.v.bytes)}</span></Show></i>}</For></Show></>;
   // The keys go through the list below, which has the same variables.
-  return <div class="map" ref={el}><For each={squares(p.cells, 0, 0, s()[0], s()[1])}>{b => !b.v.v ? <div class="cell" classList={{ pale: !b.v.solid }} style={at(b)} {...over(b.v)}><Inner b={b} /></div> : <button class="cell" tabIndex={-1} aria-label={`${b.v.t}, ${size(b.v.bytes)}`} style={at(b)} {...over(b.v)} onClick={() => showVariable(b.v.v!)}><Inner b={b} /></button>}</For></div>;
+  return <div class="map" ref={el}><For each={squares(p.cells, 0, 0, s()[0], s()[1])}>{b => !b.v.v ? <div class="cell" classList={{ pale: !b.v.solid }} style={at(b)} {...over(b.v)}><Inner b={b} /></div> : <button class="cell" tabIndex={-1} aria-label={`${b.v.t}, ${size(b.v.bytes)}`} style={at(b)} {...over(b.v)} onClick={() => pick(b.v.v!)}><Inner b={b} /></button>}</For></div>;
 }
 
 /* ---------- the list ---------- */
@@ -109,7 +109,7 @@ export function KeptList(p: { k: Keeps; keep: string }) {
     <Show when={k.types}><div class="bys"><Seg of={[['variable', 'By variable'], ['type', 'By type']]} on={byType() ? 'type' : 'variable'} pick={v => { hideTip(); go({ by: v === 'type' ? v : undefined }, 'replace'); }} /></div></Show>
     <MapOf k={k} cells={byType() ? typeCells(k, byType()!) : cells(k)} />
     <Show when={byType()} fallback={<>
-      <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top()} pick={() => showVariable(v)} />}</Some>
+      <Some of={k.variables} most={5} keep={`${p.keep}|kept`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={top()} pick={() => pick(v)} />}</Some>
       <Still t={many(k.smaller.n, 'smaller variable')} bytes={k.smaller.bytes} top={top()} /><Rest /></>}>{t => <>
       <Some of={typed(t())} most={6} keep={`${p.keep}|types`}>{r => <TypeBar r={r} top={top()} total={k.total} />}</Some>
       <Still t={many(t().smaller.n, 'smaller type')} bytes={t().smaller.bytes} top={top()} /><Rest />
@@ -117,7 +117,7 @@ export function KeptList(p: { k: Keeps; keep: string }) {
       <Head t="Raw text, numbers and lists" sub="whole heap" /><For each={t().raw.filter(x => x.n)}>{x => <div class="line rawline"><span class="cut">{RAW[x.kind]}</span><span class="sub num times">×{count(x.n)}</span><span class="grow" /><span class="num bytes">{size(x.bytes)}</span></div>}</For>
       <p class="sub">Small whole numbers, and numbers in a list of numbers, are not counted: they are not objects of their own. The rows above have these bytes too. Do not add them.</p></>}</Show>
     <Show when={k.earlier}>{e => <><Title t="Ended earlier" tag="exact" sub={e().n === 1 ? '1 process' : `${count(e().n)} processes`} /><p class="sub">Kept {size(e().total)}, {e().n === 1 ? 'at its own end' : 'each at its own end'}. That is not in the numbers above.</p>
-      <Show when={byType() && e().types} fallback={<Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => showVariable(v)} />}</Some>}>{t => <Some of={typed(t())} most={3} keep={`${p.keep}|gonetypes`}>{r => <TypeBar r={r} top={typed(t())[0].bytes} total={e().total} />}</Some>}</Show></>}</Show></div>;
+      <Show when={byType() && e().types} fallback={<Some of={e().variables} most={3} keep={`${p.keep}|gone`}>{v => <Bar mono name={v.name} note={where(v)} bytes={v.bytes} top={e().variables[0].bytes} pick={() => pick(v)} />}</Some>}>{t => <Some of={typed(t())} most={3} keep={`${p.keep}|gonetypes`}>{r => <TypeBar r={r} top={typed(t())[0].bytes} total={e().total} />}</Some>}</Show></>}</Show></div>;
 }
 
 /* ---------- one variable ---------- */
@@ -126,7 +126,7 @@ export function VariableInfo(p: { v: Holder }) {
   return <><div class="fixhead"><span class="kick gap"><Tag k={walk ? knownHow() : 'exact'} why={walk ? walkWhy() : undefined} />at {when(v)}</span><h1 class="mono wrap">{v.name} <span class="sub">{placeOf(v)}</span></h1>
       <div class="save"><div><strong class="num">{size(v.bytes)}</strong></div><span class="sub">{pct(v.bytes / k.total)} of what {walk ? `module variables ${k.ended ? 'held' : 'hold'}` : k.n > 1 ? `${k.n} processes ${k.ended ? 'kept' : 'keep'}` : k.ended ? 'it kept' : 'it keeps'}{v.times > 1 ? `, in ${count(v.times)} variables made at this line` : ''}</span></div><div class="acts"><Copy label="Copy for an agent" text={() => agentText(v, k)} /></div></div>
     <p class="why">{says(v)} {!walk ? goes(v) : v.also.length ? 'These also reach a part of the same data:' : ''}</p>
-    <For each={v.also}>{a => { const o = k.variables.find(x => x.pid === v.pid && x.name === a.name && x.file === a.file && x.line === a.line), body = <><b class="mono">{a.name}</b> <span class="sub">{placeOf(a)}</span></>; return <Show when={o} fallback={<div class="line"><span class="cut">{body}</span><span class="grow" /><span class="num bytes">{size(a.bytes)}</span></div>}><button class="row two" onClick={() => showVariable(o!)}><span class="cut">{body}</span><span class="num">{size(a.bytes)}</span></button></Show>; }}</For>
+    <For each={v.also}>{a => { const o = k.variables.find(x => x.pid === v.pid && x.name === a.name && x.file === a.file && x.line === a.line), body = <><b class="mono">{a.name}</b> <span class="sub">{placeOf(a)}</span></>; return <Show when={o} fallback={<div class="line"><span class="cut">{body}</span><span class="grow" /><span class="num bytes">{size(a.bytes)}</span></div>}><button class="row two" onClick={() => pick(o!)}><span class="cut">{body}</span><span class="num">{size(a.bytes)}</span></button></Show>; }}</For>
     <Head t="What is in it" sub={v.times > 1 ? `in all ${count(v.times)}` : undefined} /><For each={v.inside}>{x => <div class="line"><span class="cut">{KIND[x.kind]}</span><span class="sub num times">×{count(x.n)}</span><span class="grow" /><span class="num bytes">{size(x.bytes)}</span></div>}</For>
     <Show when={v.copies >= v.bytes * 0.01}><p class="sub">The same text is there more than once. The copies take {size(v.copies)}.</p></Show>
     <Lengths v={v} />

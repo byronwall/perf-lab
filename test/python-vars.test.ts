@@ -5,7 +5,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { counted, leftByCount } from '../src/counted.ts';
+import { counted } from '../src/counted.ts';
 import { load } from '../src/load.ts';
 import { heapsRead, record, recorderEnv } from '../src/run.ts';
 
@@ -166,10 +166,15 @@ subprocess.Popen([sys.executable, 'worker.py']).wait()
 });
 
 // Each count is known from the source: 60 rounds, and in each one all events run at the same time.
-const EVENTS = `import asyncio, collections, threading
+const EVENTS = `import asyncio, collections, signal, threading
 import perfly
 NOTES, ROOMS, CACHE, SWAP, STARTED = {}, {}, {}, {}, {}
-ITEMS, WORK, DIRECT, PLAIN = [], [], [], []
+ITEMS, WORK, DIRECT, PLAIN, LATE, SIGNALS, EMPTY = [], [], [], [], [], [], collections.deque()
+class Odd: __eq__ = __ne__ = lambda *a: 1 / 0
+class Strange(list): pass
+Strange.__module__ = Odd()
+STRANGE = Strange()
+signal.signal(signal.SIGUSR1, lambda *a: SIGNALS.append(1))
 OLD = [0] * 7
 class Registry:
     names = []
@@ -179,6 +184,9 @@ def event(fn):
         with perfly.root(fn.__name__):
             await fn(i)
     return run
+@event
+async def alarm(i):
+    signal.raise_signal(signal.SIGUSR1)
 @event
 async def note(i):
     await asyncio.sleep(0); NOTES[i] = {'text': 'n' * 100}; await asyncio.sleep(0); OLD.append(i)
@@ -217,12 +225,12 @@ def ask(name):
         with perfly.root(name):
             if not STARTED:
                 STARTED.update(q=asyncio.Queue(), r=asyncio.Event()); STARTED['t'] = [asyncio.create_task(works(STARTED['q'])), asyncio.create_task(drains(STARTED['r']))]
-            STARTED['q'].put_nowait(name); todo.append(name); STARTED['r'].set(); await asyncio.sleep(0)
+            STARTED['q'].put_nowait(name); todo.append(name); STARTED['r'].set(); asyncio.get_running_loop().call_soon(LATE.append, i); await asyncio.sleep(0); await asyncio.sleep(0)
     return run
 async def main():
     await asyncio.sleep(.12)
     for i in range(60):
-        await asyncio.gather(*(f(i) for f in (note, read, join, post, fill, evict, replace, ask('ask.a'), ask('ask.b'))))
+        await asyncio.gather(*(f(i) for f in (note, alarm, read, join, post, fill, evict, replace, ask('ask.a'), ask('ask.b'))))
 asyncio.run(main())
 gate = threading.Barrier(2)
 def spin():
@@ -241,20 +249,21 @@ test('which event filled a variable: each count is the one that the source gives
   writeFileSync(file, EVENTS);
   const env = recorderEnv(out, false, true);
   execFileSync(python, [file], { env: { ...env, PYTHONPATH: `${env.PYTHONPATH}:${join(import.meta.dirname, '../sdk/python')}`, PERFLY_COUNT_MS: '60000' } });
-  const rec = load(out), [k] = rec.kept, of = (name: string) => counted(rec, k.pid, k.variables.find(v => v.name === name)!)!;
-  const by = (name: string) => Object.fromEntries(of(name).of.map(x => [x.name, [x.added, x.removed]])), lost = (name: string) => Object.fromEntries(of(name).lost.map(x => [x.why, x.added]));
+  const rec = load(out), [k] = rec.kept, of = (name: string) => counted(rec, k.variables.find(v => v.name === name)!)!;
+  const by = (name: string) => Object.fromEntries(of(name).of.map(x => [x.name, [x.added, x.removed]])), other = (name: string) => [of(name).other.added, of(name).other.removed];
+  const lost = (name: string) => of(name).lost.map(x => [x.why, x.added]), before = 'were in it when the count began';
   rmSync(dir, { recursive: true });
-  assert.deepEqual([by('NOTES'), lost('NOTES'), of('NOTES').one?.name], [{ note: [60, 0] }, {}, 'note']);
-  assert.deepEqual([by('Registry.names'), of('Registry.names').one?.name], [{ join: [60, 0] }, 'join']);
-  assert.deepEqual([by('OLD'), lost('OLD'), of('OLD').one], [{ note: [60, 0] }, { before: 7 }, undefined]);
-  assert.deepEqual([by('ROOMS'), of('ROOMS').exact, of('ROOMS').one], [{ join: [5, 0] }, true, undefined], 'another event filled the lists inside, so join does not have the bytes');
-  assert.deepEqual([by('CACHE'), of('CACHE').exact], [{ fill: [60, 0], evict: [0, 50] }, false]);
-  assert.deepEqual([by('SWAP'), of('SWAP').exact, of('SWAP').one], [{ fill: [20, 0] }, false, undefined], 'evict put others in their place, which no length shows');
-  assert.deepEqual([by('ITEMS'), lost('ITEMS')], [{}, { before: 3 }], 'the entries of a new list are not the work of the event that is seen first');
-  assert.deepEqual([by('WORK'), by('DIRECT')], [{}, {}], 'a worker adds for others');
+  assert.deepEqual([by('NOTES'), other('NOTES'), lost('NOTES')], [{ note: [60, 0] }, [0, 0], []]);
+  assert.deepEqual(by('Registry.names'), { join: [60, 0] });
+  assert.deepEqual([by('OLD'), lost('OLD')], [{ note: [60, 0] }, [[before, 7]]]);
+  assert.deepEqual(by('ROOMS'), { join: [5, 0] });
+  assert.deepEqual(by('CACHE'), { fill: [60, 0], evict: [0, 50] });
+  assert.deepEqual(by('SWAP'), { fill: [20, 0] }, 'evict put others in their place, which no length shows');
+  assert.deepEqual([by('ITEMS'), lost('ITEMS')], [{}, [[before, 3]]], 'the entries of a new list are not the work of the event that is seen first');
+  for (const name of ['WORK', 'DIRECT', 'LATE', 'SIGNALS']) assert.deepEqual([by(name), other(name)], [{}, [name === 'SIGNALS' ? 60 : 120, 0]], `${name}: a worker, a timer or a signal handler adds`);
+  assert.ok(k.variables.some(v => v.name === 'EMPTY'), 'a list that stays empty is no reason to lose the others');
   // Two threads that never wait: what one of them added is not told from the other. No count can be more than the truth.
-  const plain = of('PLAIN'); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), plain.entries); assert.ok(lost('PLAIN').both > 0);
-  assert.equal(leftByCount(rec, { variables: k.variables.map(v => ({ ...v, pid: k.pid, end: k.end })) }).find(x => x.name === 'join')?.variables.includes('ROOMS'), false);
+  const plain = of('PLAIN'); assert.equal(plain.other.added, 0); assert.equal(plain.of.reduce((s, x) => s + x.added, 0) + plain.lost.reduce((s, x) => s + x.added, 0), 4000); assert.ok(lost('PLAIN').some(x => x[0] === 'came or went while more than one thread ran'));
 });
 
 test('a worker that is told to stop again and again keeps its recording, and perfly does not wait for one that is dead', async () => {

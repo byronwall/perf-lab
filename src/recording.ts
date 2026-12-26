@@ -87,8 +87,6 @@ export type Node = {
   io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us };
   /** The grant this node waited for. */
   hold?: Id;
-  /** Python: it took something out of a queue that another event had put there. */
-  took?: true;
 };
 
 export type Run = {
@@ -155,13 +153,12 @@ export type Variable = {
   /** Lines that put something in it. */ adds: number[];
   /** Node: those of them that add data each time that they run, and what a CPU sample must show so that one ran. */ code?: Place[];
   /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
-  /** Python: the same length, read before and after each run. */ counts?: Counts;
+  /** Python: which event changed that length. */ counts?: Counts;
 };
 
-/** How the length of a Python list, dict, set or deque changed. `steps`: a node, and what its runs added and removed. In place of a node: -1 outside of any run,
- *  -2 while two threads ran, -3 while perfly did not read, to keep its cost low. */
-export type Counts = { /** Entries when the count began. */ before: number; steps: [Id, number, number][];
-  /** Each entry at the end was seen to come in, and their order is the same. */ same: boolean; /** Also what the entries hold is the same as when they came in. */ whole: boolean };
+/** How the length of a Python list, dict, set or deque changed. `steps`: an event, and what it added and removed while it was open, in the task or thread in which it
+ *  began. In place of an event: -1 other code, -2 more than one thread ran, -3 perfly did not read, to keep its cost low, -4 perfly could not say which code ran. */
+export type Counts = { /** Entries when the count began. */ before: number; steps: [Id, number, number][] };
 
 /** The first and the last. */
 export type Lines = [number, number];
