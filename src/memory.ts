@@ -122,8 +122,11 @@ export function memory(rec: Recording) {
     for (let i = before(l.t, t0) + 1; i < l.t.length && l.t[i] <= t1; i++) top = Math.max(top, l.v[i]);
     return Math.max(0, top - from);
   };
-  const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
-  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, leftOf, knowsStays, unknownAt, ramRise, collections,
+  /** The collections of the program. Not those that perf-lab caused. */
+  const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && !p.ours && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
+  /** When full collections ended, also those that perf-lab caused: each says what stayed. */
+  const fulls = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.detail === 'major' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th)).map(p => p.t1);
+  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, leftOf, knowsStays, unknownAt, ramRise, collections, fulls,
     large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
     /** The bytes of a large allocation that were made inside a time. */
     madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),
@@ -175,7 +178,7 @@ export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;
   // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.
-  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.collections(t0, t1, th).filter(g => g.detail === 'major').length;
+  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.fulls(t0, t1, th).length;
   // Without one in the first half, nothing tells what stayed at the middle.
   const few = threads.some(th => full(th, end * 0.25, end * 0.75) < 3 || !full(th, 0, end / 2));
   const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);

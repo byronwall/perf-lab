@@ -72,11 +72,11 @@ function init(id, type, trigger, resource) {
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
   if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
-let deep = 0; // how many callbacks run inside each other
+let deep = 0, began = 0, ran = 0; // how many callbacks run inside each other, when the outer one began, and how long they all ran
 const hook = createHook({
   init,
-  before(id) { if (writing) return; deep++; if (id === ourTimer) { inOurs = id; return; } memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep) slice(t); },
+  before(id) { if (writing) return; if (!deep++) began = now(); if (id === ourTimer) { inOurs = id; return; } memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep) slice(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
 });
@@ -181,7 +181,7 @@ function profile() { certificates(); session = new Session(); session.connect();
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
-function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); }
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); if (t - lowAt > 500) { lowAt = t; low = [m.heapUsed, low[0]]; } else if (m.heapUsed < low[0]) low[0] = m.heapUsed; }
 function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) return; sample(); sliceAt = now(); arm(FIRST); }
 
 /** Who makes objects, in slices, so that each allocation has a time range. V8 ends a slice with one full collection. It is ours, not the
@@ -194,10 +194,12 @@ function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) re
  *  slice after two seconds, between two callbacks. */
 const FIRST = 1000, GAP = 500, SHARE = 0.02, slices = [], rates = [];
 const sample = () => post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
-let sliceAt = 0, spent = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, idleAt = 0;
+let sliceAt = 0, spent = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, ranAt = 0;
+/** The least on the heap in this half second and in the one before. The time of a collection goes by what lives, and garbage can be most of the heap. */
+let low = [Infinity, Infinity], lowAt = -Infinity;
 /** The earliest time for the next slice. */
 function due(t) {
-  const mb = process.memoryUsage().heapUsed / 1e6, cost = rates.length ? 1 + mb * 1.25 * Math.max(...rates) : 5 + mb * 0.6, past = t - START;
+  const mb = Math.min(process.memoryUsage().heapUsed, ...low) / 1e6, cost = rates.length ? 1 + mb * 1.25 * Math.max(...rates) : 5 + mb * 0.6, past = t - START;
   // While the program did nothing at all, there is little to tell.
   return Math.max(START + FIRST, sliceAt + Math.max(GAP, past / (count === seen ? 10 : 40)), START + (spent + cost) / SHARE);
 }
@@ -206,8 +208,8 @@ let timer, arming = false, ourTimer = -1, inOurs = -1;
 function arm(ms) { arming = true; try { timer = later(look, ms).unref(); } finally { arming = false; } }
 function look() {
   if (writing || full) return;
-  const t = now(), idle = performance.nodeTiming.idleTime, near = t - lookAt, quiet = near < 200 && near - (idle - idleAt) < 2; lookAt = t; idleAt = idle;
-  const at = due(t); if (t < at) { dueAt = -1; late = at + 2500; return arm(Math.min(at - t, 5000)); }
+  const t = now(), quiet = t - lookAt < 300 && ran - ranAt < 2; lookAt = t; ranAt = ran; // Node's own idle time is wrong here: the signals of the CPU sampler cut it
+  const at = due(t); if (t < at) { dueAt = -1; late = at + 2500; return arm(Math.min(at - t, 250)); }
   if (dueAt < 0) dueAt = t;
   const waited = t - dueAt; if (quiet && (!openRoots || waited > 500) || waited > 2000) { slice(t); if (late === Infinity) return; }
   arm(15);
@@ -219,7 +221,7 @@ function slice(t) {
     const head = pack(post('HeapProfiler.stopSampling').profile.head); sample();
     const heap = process.memoryUsage().heapUsed, end = now(); // with what the answer of the profiler left on it
     slices.push({ t0: sliceAt, t1: a, end, heap, before: m.heapUsed, head }); buffers += head.byteLength;
-    spent += end - a; rates.unshift((end - a) / (m.heapUsed / 1e6)); rates.length = Math.min(2, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
+    spent += end - a; rates.unshift((end - a) / (Math.min(m.heapUsed, ...low) / 1e6)); rates.length = Math.min(2, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
   } catch (e) { late = Infinity; gaps.push(`What makes objects is recorded only until ${Math.round(t - START)} ms: ${e.message}`); }
 }
 

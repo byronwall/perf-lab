@@ -22,7 +22,7 @@ export type Recording = {
   samples: Sample[];
   /** Sorted by thread, then t. */
   memory: Memory[];
-  /** What made objects on the heap, over the whole recording. Sampled, so the bytes are an estimate. */
+  /** What made objects on the heap, in slices of the recording. Sampled, so the bytes are an estimate. */
   allocs: Alloc[];
   /** What was on the heap at the end, for each process that has a snapshot. */
   kept: Kept[];
@@ -95,7 +95,9 @@ export type Run = {
 
 export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capacity: number };
 export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
-export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
+export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number;
+  /** perf-lab caused it: the full collection at the end of a slice of the allocation sampler, with all the time that it held the thread. No run is in it.
+   *  It is never the program's work, but what it left on the heap is a real reading. */ ours?: true };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
 export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
@@ -103,7 +105,8 @@ export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
 /** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
 export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
-export type Alloc = { stack: Id; bytes: number };
+/** `t0` to `t1`: the slice of the sampler in which they were made. */
+export type Alloc = { stack: Id; bytes: number; t0: Us; t1: Us };
 
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
  *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
