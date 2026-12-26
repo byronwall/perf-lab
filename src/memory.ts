@@ -48,6 +48,9 @@ function large(rec: Recording, made: (th: Id, t0: Us, t1: Us) => number, own: (f
  *  the next two. It is never above what was read, and the last one stays as it was read. */
 const calm = (v: number[]) => v.map((_, i) => Math.min(...v.slice(i, i + 3)));
 
+/** A process has ended when its last reading is longer ago than this. */
+const GONE = 20_000;
+
 /** The last index whose time is at or before t, or -1. */
 const before = (l: ArrayLike<number>, t: number) => { let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m] <= t) lo = m + 1; else hi = m; } return lo - 1; };
 
@@ -69,7 +72,7 @@ export function memory(rec: Recording) {
   const made = (th: Id, t0: Us, t1: Us) => th >= 0 && heaps[th].t.length ? Math.max(0, upTo(th, t1) - upTo(th, t0)) : 0;
   const hasHeap = heaps.some(h => h.t.length > 1), hasRam = rams.size > 0;
   /** Between two readings: on the line from one to the other. A process that has ended has no memory: the recorder reads it once more at the end. */
-  const last = (l: { t: Us[]; v: number[] }, t: Us) => { const i = before(l.t, t), j = i + 1; return i < 0 ? 0 : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : t > l.t[i] + 20_000 ? 0 : l.v[i]; };
+  const last = (l: { t: Us[]; v: number[] }, t: Us) => { const i = before(l.t, t), j = i + 1; return i < 0 ? 0 : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : t > l.t[i] + GONE ? 0 : l.v[i]; };
   const heapAt = (t: Us, th?: Id) => th !== undefined ? last(heaps[th], t) : heaps.reduce((s, h) => s + last(h, t), 0);
   const ramAt = (t: Us, pid?: number) => pid !== undefined ? rams.has(pid) ? last(rams.get(pid)!, t) : 0 : [...rams.values()].reduce((s, l) => s + last(l, t), 0);
   /** The highest total of a time, and when. */
@@ -89,23 +92,29 @@ export function memory(rec: Recording) {
     all ??= rec.runs.filter(r => rec.nodes[r.node].root >= 0).map(r => ({ root: rec.nodes[r.node].root, thread: r.thread, t0: r.t0, t1: r.t1, bytes: made(r.thread, r.t0, r.t1) }));
     const out = new Float64Array(rec.roots.length); for (const r of all) if (r.t1 > t0 && r.t0 < t1) out[r.root] += r.t0 >= t0 && r.t1 <= t1 ? r.bytes : made(r.thread, Math.max(r.t0, t0), Math.min(r.t1, t1)); return out;
   };
-  /** What the full collections of each thread left. The snapshot at the end is one more. */
+  /** What the full collections of each thread left. The snapshot at the end is one more, and it is exact, so it does not make an earlier one lower. */
   const left = heaps.map((h, th) => {
-    const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1).map(g => [g.t1, g.after]), k = rec.kept.find(k => mainOf(rec, k) === th);
-    if (k && h.t.length) l.push([h.t.at(-1)!, onHeap(k)]);
-    return { t: l.map(x => x[0]), v: calm(l.map(x => x[1])) };
+    const l = rec.pauses.filter(g => g.thread === th && g.kind === 'gc' && g.detail === 'major' && g.after >= 0).sort((x, y) => x.t1 - y.t1), k = rec.kept.find(k => mainOf(rec, k) === th), t = l.map(g => g.t1), v = calm(l.map(g => g.after));
+    if (k && h.t.length) { t.push(h.t.at(-1)!); v.push(onHeap(k)); }
+    return { t, v };
   });
+  /** What stays of one thread at a time: on the line between the full collections around it. Two that are more than a quarter of the recording
+   *  apart, or one that is so far away, say nothing about the time between. Before its first one, a thread counts what that one left, so that the
+   *  sum does not jump there. Never more than there is then. */
+  const far = rec.meta.end / 4, leftOf = (th: Id, t: Us) => {
+    const l = left[th]; if (!l.t.length) return; const i = before(l.t, t), j = i + 1, a = l.t[i] ?? t, b = l.t[j] ?? t;
+    if (a !== t && b - a > far) return;
+    return Math.min(last(heaps[th], t), i < 0 ? l.v[0] : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - a) / (b - a || 1) : l.v[i]);
+  };
   /** For Python, which tells no heap: the lowest RAM of each process from each reading on. */
   const lows = new Map([...rams].map(([pid, l]) => { const v = [...l.v]; for (let i = v.length - 2; i >= 0; i--) v[i] = Math.min(v[i], v[i + 1]); return [pid, v]; }));
-  /** Whether a full collection had run by then, so that `staysAt` knows something. */
-  const knowsStays = (t: Us) => !hasHeap || left.some(l => l.t.length && l.t[0] <= t);
-  /** What stays at a time: with a heap, what the full collections around it left, and nothing before the first one. A thread that
-   *  has had none yet counts what its first one left, so that the sum does not jump there. With RAM only, what the process never
-   *  went below after it. Never more than there is then. */
+  /** The heap of the threads of which nothing tells how much stays then. */
+  const unknownAt = (t: Us) => hasHeap ? left.reduce((s, _, th) => leftOf(th, t) === undefined ? s + last(heaps[th], t) : s, 0) : 0;
+  /** Whether `staysAt` says something: a full collection had run by then, and for most of the heap one ran near that time. */
+  const knowsStays = (t: Us) => !hasHeap || left.some(l => l.t.length && l.t[0] <= t) && unknownAt(t) <= heapAt(t) / 3;
+  /** What stays at a time: with a heap, what the full collections around it left. With RAM only, what the process never went below after it. */
   const staysAt = (t: Us) => !hasHeap ? [...rams].reduce((s, [pid, l]) => s + Math.min(last(l, t), lows.get(pid)![before(l.t, t) + 1] ?? Infinity), 0)
-    : !knowsStays(t) ? 0 : left.reduce((s, l, th) => { if (!l.t.length) return s; const i = before(l.t, t), j = i + 1; return s + Math.min(last(heaps[th], t), i < 0 ? l.v[0] : j < l.t.length ? l.v[i] + (l.v[j] - l.v[i]) * (t - l.t[i]) / (l.t[j] - l.t[i] || 1) : l.v[i]); }, 0);
-  /** The heap of threads that never had a full collection: nothing tells how much of it stays. */
-  const unknownAt = (t: Us) => hasHeap ? left.reduce((s, l, th) => l.t.length ? s : s + last(heaps[th], t), 0) : 0;
+    : knowsStays(t) ? left.reduce((s, _, th) => s + (leftOf(th, t) ?? 0), 0) : 0;
   /** How far the RAM of a process rose in a time, above where it stood at its start. */
   const ramRise = (t0: Us, t1: Us, pid: number) => {
     const l = rams.get(pid); if (!l) return 0;
@@ -114,7 +123,7 @@ export function memory(rec: Recording) {
     return Math.max(0, top - from);
   };
   const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
-  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, knowsStays, unknownAt, ramRise, collections,
+  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, leftOf, knowsStays, unknownAt, ramRise, collections,
     large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
     /** The bytes of a large allocation that were made inside a time. */
     madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),
@@ -128,21 +137,30 @@ export type MemoryOf = ReturnType<typeof memory>;
 /** The thread that a snapshot is of. Workers have none. */
 const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
 const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
-export type Holder = Variable & { pid: number };
-export type Keeps = { /** All that the programs kept, without what only perf-lab kept: the sum of all that follows. */ total: number; variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
+export type Holder = Variable & { pid: number; end: Us };
+export type Keeps = { /** How many processes. */ n: number; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perf-lab kept: the sum of all that follows. */ total: number;
+  variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
-  /** How far what stays on the heap moved over the last half. Not known when a process had no full collection near the middle: the line between two far ones says nothing about it. */ change?: number; trend?: 'level' | 'grows' | 'falls' };
-/** What the snapshots of all processes say together. */
+  /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
+  /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
+/** What the snapshots of all processes say together. Those of processes that ended earlier are from another time, so they do not count for the end. */
 export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
-  if (!rec.kept.length) return undefined;
-  const sum = (of: (k: Kept) => number) => rec.kept.reduce((s, k) => s + of(k), 0), end = rec.meta.end, total = sum(k => k.total - k.rest.recorder);
-  const seen = rec.kept.every(k => m.collections(end * 0.25, end * 0.75, mainOf(rec, k)).some(g => g.detail === 'major')), change = seen ? m.staysAt(end) - m.staysAt(end / 2) : undefined, much = Math.max(1e6, total * 0.1);
-  return { total, outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
-    variables: rec.kept.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid }))).sort((x, y) => y.bytes - x.bytes),
-    change, trend: change === undefined ? undefined : change > much ? 'grows' : change < -much ? 'falls' : 'level' };
+  const { end } = rec.meta, alive = rec.kept.filter(k => k.end >= end - GONE), gone = rec.kept.filter(k => k.end < end - GONE);
+  const all = (of: Kept[], ended: boolean): Keeps => {
+    const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
+    return { n: of.length, ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
+      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes) };
+  };
+  if (!alive.length) return gone.length ? all(gone, true) : undefined;
+  // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.
+  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), few = threads.some(th => m.collections(end * 0.25, end * 0.75, th).filter(g => g.detail === 'major').length < 3);
+  const moved = few ? [] : threads.map(th => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
+  if (moved.length && !Number.isNaN(change)) { now.change = change; now.trend = change > much ? 'grows' : change < -much ? 'falls' : 'level'; }
+  if (gone.length) now.earlier = all(gone, true);
+  return now;
 }
 /** The verdict in words. */
-export const verdict = (k: Keeps) => `It keeps ${size(k.total)}${k.trend === 'grows' ? ', and that still grows' : k.trend === 'falls' ? ', and that went down' : k.trend ? ', and that is level' : ''}`;
+export const verdict = (k: Keeps) => k.ended ? k.n > 1 ? `${k.n} processes kept ${size(k.total)}, each at its own end` : `It kept ${size(k.total)} when it ended` : `It keeps ${size(k.total)}${k.trend === 'grows' ? ', and that still grows' : k.trend === 'falls' ? ', and that went down' : k.trend ? ', and that is level' : ''}`;
 export const placeOf = (v: { file: string; line: number }) => v.file ? `${v.file.split('/').at(-1)}${v.line ? `:${v.line}` : ''}` : '';
 
 /** Bytes in words, with three digits at most. */

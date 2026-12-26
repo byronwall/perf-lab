@@ -13,6 +13,7 @@ import { agentText, CAUSE_OF, costAt, doIt, howTo, isExact, savesAll, tenth, toF
 import { evs, filtered, inView, ofFix, stepMode, chosen, type Ev } from './evs.ts';
 import { open } from './timeline.tsx';
 import { EventBigs, MemoryFacts, MemoryList, memoryMode, memoryPart, MemoryPart, tracked, WhatAllocates } from './memory.tsx';
+import { snapshot } from './kept.tsx';
 import { callsOf, versus } from './facts.ts';
 import type { Id } from '../../src/recording.ts';
 
@@ -51,7 +52,7 @@ const keepScroll = (el: HTMLDivElement) => { const { of, top } = kept; if (of ==
 function List() {
   const mode = () => at('m') === 'events' ? 'events' : at('m') === 'memory' && tracked() ? 'memory' : 'fixes', top = Math.max(1, ...data.findings.map(f => f.saving.us)), max = () => Math.max(1, ...order().slice(0, 200).map(e => e.us));
   return <><header class="listhead"><Seg of={[['fixes', `Fixes ${count(fixes().length)}`], ['events', `${cap(noun())} ${count(order().length)}`], ...(tracked() ? [['memory', 'Memory'] as ['memory', string]] : [])]} on={mode()} pick={v => go({ m: v === 'fixes' ? undefined : v, ...v === 'memory' ? { l: 1 } : {} }, 'replace')} />
-    <div class="listcols sub"><span>{mode() === 'fixes' ? 'What to change' : mode() === 'memory' ? memoryMode() === 'kept' ? 'At the end of the recording' : at('t') ? 'In the time that is shown' : 'Over the whole recording' : 'Slowest first'}</span><span>{mode() === 'fixes' ? `Saves, over all ${noun()}` : ''}</span></div></header>
+    <div class="listcols sub"><span>{mode() === 'fixes' ? 'What to change' : mode() === 'memory' ? memoryMode() === 'kept' ? snapshot()!.ended ? 'At the end of each process' : 'At the end of the recording' : at('t') ? 'In the time that is shown' : 'Over the whole recording' : 'Slowest first'}</span><span>{mode() === 'fixes' ? `Saves, over all ${noun()}` : ''}</span></div></header>
     <div class="scroll" ref={keepScroll} onScroll={e => { kept = { of: listOf(), top: e.currentTarget.scrollTop }; }}><Show keyed when={listOf()}>{of => <Show when={mode() !== 'memory'} fallback={<MemoryList of={order()} open={open} keep={of} />}><Show when={mode() === 'fixes'} fallback={<Some of={order()} most={24} word={noun()} keep={of}>{e => <button class="row evrow1" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}>
       <span class="cut">{e.name} <span class="sub num">{e.step ? e.n > 1 ? `×${count(e.n)}` : '' : `#${e.root}`}</span></span><Show when={e.step} fallback={<CauseBar totals={a.ledger(e.root).totals} of={max()} h={10} />}><i class="meterbar"><i style={{ width: `${e.us / max() * 100}%`, background: e.cause ? colorOf(e.cause) : P()[e.g] }} /></i></Show><span class="num r">{ms(e.us)}</span></button>}</Some>}>
       <Show when={fixes().length} fallback={<p class="none">No fix is known for what is in view.</p>}><Some of={fixes()} most={10} word="fixes" keep={of}>{x => <button class="row fixrow" onClick={() => toFix(x.f)}>

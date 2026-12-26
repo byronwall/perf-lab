@@ -66,7 +66,9 @@ test('memory: what stays is what the full collections left', () => {
   const stays = (m: ReturnType<typeof memory>, ...t: number[]) => t.map(t => m.staysAt(t) / 1e6);
   // A leak ends higher than it began, and the end shows what the last collection left.
   const leak = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10], [200, 20], [300, 30], [400, 40]] }]);
-  assert.deepEqual(stays(leak, 100, 400, 800), [10, 40, 40]);
+  assert.deepEqual(stays(leak, 100, 400, 600), [10, 40, 40]);
+  // Too long after the last one, nothing tells what stays.
+  assert.equal(leak.knowsStays(800), false);
   // A collection that ran while an event still held its data is not what stays.
   const high = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10], [200, 50], [300, 10]] }]);
   assert.deepEqual(stays(high, 100, 200, 300), [10, 10, 10]);
@@ -75,16 +77,22 @@ test('memory: what stays is what the full collections left', () => {
   assert.deepEqual(stays(two, 120, 250, 300), [13, 15, 15]);
   // A process that never had one adds nothing to what stays, and its heap is not known.
   const none = hand([{ read: [[0, 90], [900, 90]], left: [[100, 10]] }, { read: [[0, 8], [900, 8]], left: [] }]);
-  assert.deepEqual(stays(none, 500), [10]); assert.equal(none.unknownAt(500), 8e6); assert.equal(two.unknownAt(120), 0);
+  assert.deepEqual(stays(none, 300), [10]); assert.equal(none.unknownAt(300), 8e6); assert.equal(two.unknownAt(120), 0);
   // Before the first full collection of any thread nothing is known.
   assert.equal(two.knowsStays(50), false); assert.equal(two.staysAt(50), 0); assert.equal(two.knowsStays(100), true);
 });
 
-test('memory: the snapshot at the end is the last point of what stays, and says if it grows', () => {
-  const at = (mid: number[], end: number) => {
-    const rec = { ...blank, threads: [{ pid: 7, name: 'main' }], memory: [0, 1000].map(t => ({ t, thread: 0, heap: 90e6, rss: -1, buffers: 0 })), pauses: mid.map(mb => ({ kind: 'gc', detail: 'major', thread: 0, t0: 499, t1: 500, before: 91e6, after: mb * 1e6 })),
-      kept: [{ pid: 7, total: (end + 5 + 2) * 1e6, outside: 5e6, variables: [], smaller: { n: 0, bytes: 0 }, rest: { unnamed: end * 1e6, code: 5e6, node: 0, recorder: 2e6 } }] } as unknown as Recording, m = memory(rec), k = keeps(rec, m)!;
-    assert.equal(m.staysAt(1000), end * 1e6); assert.equal(k.total, (end + 5) * 1e6); return k.trend;
-  };
-  assert.deepEqual([at([20], 40), at([39], 40), at([], 40)], ['grows', 'level', undefined]);
+test('memory: the snapshots at the end are the last points of what stays, and say if it grows', () => {
+  const gc = (thread: number) => ([t, mb]: number[]) => ({ kind: 'gc', detail: 'major', thread, t0: t - 1, t1: t, before: 91e6, after: mb * 1e6 });
+  const snapshot = (pid: number, mb: number, end: number) => ({ pid, end, total: (mb + 5 + 2) * 1e6, outside: 5e6, variables: [], smaller: { n: 0, bytes: 0 }, rest: { unnamed: mb * 1e6, code: 5e6, node: 0, recorder: 2e6 } });
+  const E = 1e6, make = (left: number[][], page: number[][], kept: object[]) => { const rec = { ...blank, meta: { end: E }, threads: [{ pid: 7, name: 'main' }, { pid: 8, name: 'page' }], memory: [0, 1].flatMap(thread => [0, E].map(t => ({ t, thread, heap: thread ? 30e6 : 90e6, rss: -1, buffers: 0 }))), pauses: [...left.map(gc(0)), ...page.map(gc(1))], kept } as unknown as Recording, m = memory(rec); return { m, k: keeps(rec, m)! }; };
+  const mid = (mb: number[]) => mb.map((v, i) => [3e5 + i * 1e5, v]);
+  const trend = (left: number[][], page: number[][] = []) => make([...left, [8e5, 40]], page, [snapshot(7, 40, E)]).k.trend;
+  assert.deepEqual([trend(mid([10, 15, 20, 25])), trend(mid([39, 41, 40, 40])), trend(mid([80, 80, 80, 80, 80])), trend([[5e5, 39]])], ['grows', 'level', 'falls', undefined]);
+  assert.equal(trend(mid([39, 41, 40, 40]), [...mid([5, 5, 5, 5]), [9e5, 29]]), 'level', 'a thread with no snapshot does not count');
+  // A leak with one early collection that ran while much was open: nothing says what stayed in between, and the snapshot does not change what that one left.
+  const { m, k } = make([[1e5, 66]], [], [snapshot(7, 40, E)]); assert.equal(m.leftOf(0, 1e5), 66e6); assert.equal(m.leftOf(0, 5e5), undefined); assert.equal(m.knowsStays(5e5), false); assert.equal(m.leftOf(0, E), 40e6); assert.equal(k.total, 45e6);
+  // A process that ended before the recording did does not count for the end.
+  const two = make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)]).k; assert.deepEqual([two.total, two.earlier!.total, two.earlier!.ended], [45e6, 35e6, true]);
+  assert.equal(make([], [], [snapshot(7, 40, 2e5), snapshot(8, 30, 3e5)]).k.total, 80e6);
 });

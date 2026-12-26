@@ -18,7 +18,7 @@ export function overview(a: Analysis, most = 8): string {
   if (gs.length > 12) out.push(`${gs.length - 12} more kinds`);
   const m = memory(rec), end = rec.meta.end, gc = m.collections(0, end);
   if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
-  const kept = keeps(rec, m); if (kept) out.push(`At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}. ${kept.variables.slice(0, 3).map(v => `${v.name} ${placeOf(v)} ${size(v.bytes)}`).join(', ')}`.trim());
+  const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : ''));
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`);
