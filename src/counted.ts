@@ -4,7 +4,6 @@ import { hasEvents } from './likely.ts';
 import { size, type Keeps } from './memory.ts';
 import type { Id, Recording, Variable } from './recording.ts';
 
-
 type Why = 'both' | 'between' | 'unread' | 'other' | 'later' | 'before';
 export type Count = { name: string; /** One of them, or -1. */ root: Id; added: number; removed: number; /** In how many events of this name, of all. */ in: number; all: number };
 export type Counted = {
