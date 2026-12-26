@@ -8,7 +8,7 @@ import { colorOf, GROUP_OF, inkOn, P } from './look.ts';
 import { at, go, pair, range, toTimeline } from './state.ts';
 import { Canvas, Dot, hideTip, RootCard, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './queue.ts';
-import { bigName, bigs, bigsIn, Chevron, closeLane, heapLines, laneName, laneOpen, madeBy, mem, openLaneNow, peakAll, MemoryAt, Tag, tracked, WHY_BIG } from './memory.tsx';
+import { bigName, bigs, bigsIn, Chevron, closeLane, heapLines, laneName, laneOpen, madeBy, mem, openLaneNow, peakAll, MemoryAt, Tag, toMark, tracked, WHY_BIG } from './memory.tsx';
 import { chartTop, heightOf, openLane, ROW, ROWS, type Maker } from './lane.ts';
 import { size } from '../../src/memory.ts';
 import { chosen, evs, inView, litEvs, passes, stepMode, type Ev } from './evs.ts';
@@ -141,7 +141,7 @@ export function Timeline(p: { h: number }) {
     return evs().filter(e => passes(e) && e.t1 > a0 && e.t0 < b0 && of(e) > 1e6).sort((q, r) => of(r) - of(q)).slice(0, 80).flatMap(e => { const row = taken.findIndex(r => r.every(([s, t]) => e.t0 > t + gap || e.t1 < s - gap)); if (row < 0) return []; taken[row].push([e.t0, Math.max(e.t1, e.t0 + gap * 2)]); return [{ e, t0: e.t0, t1: e.t1, bytes: of(e), name: e.name, row }]; });
   });
   /** The 14 largest allocations in view, at the highest the heap was in each. */
-  const marked = createMemo(() => laneOpen() ? bigsIn(win()[0], win()[1]).slice(0, 14).map(b => ({ i: b.i, t: (b.t0 + b.t1) / 2, v: mem().peakHeap(b.t0, b.t1).v, bytes: b.bytes, name: bigName(b) })) : []);
+  const marked = createMemo(() => laneOpen() ? toMark(bigsIn(win()[0], win()[1]), 14).map(b => ({ i: b.i, t: (b.t0 + b.t1) / 2, v: mem().peakHeap(b.t0, b.t1).v, bytes: b.bytes, name: bigName(b) })) : []);
   /** What the last picture of the lane put where. */
   let hits: ReturnType<typeof openLane> = { flags: [], boxes: [] };
   const lane = (c: CanvasRenderingContext2D, w: number, hi: Float64Array) => { const sel = /^g:(\d+)$/.exec(at('s') ?? ''); return openLane({ c, p: P(), left: L, right: w - R, top: my(), base: base(), end: bottom(), win: win(), x, hi, stays: mem().staysAt, peak: peakAll().v, marks: marked(), makers: makers(), rowsName: mem().hasHeap ? 'Made most' : 'Raised RAM', picked: sel ? +sel[1] : undefined }); };
@@ -201,7 +201,7 @@ export function Timeline(p: { h: number }) {
   return <div class="stack" ref={box}><Canvas h={p.h} draw={draw} label={`${count(inView().length)} ${noun()} over time`} />
     <Canvas h={p.h} draw={over} label="The recording over time. Left and right step through the longest events, Enter opens one. Drag to zoom." class="overplot" keys={keys} onBlur={() => setHover(undefined)} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} />
     <Show when={M()}><button class="lanebtn" classList={{ open: laneOpen() }} aria-expanded={laneOpen()} style={{ top: `${laneOpen() ? my() - 1 : my() - 2}px`, height: `${laneOpen() ? 34 : M() + 4}px` }} onClick={() => laneOpen() ? closeLane() : openLaneNow()}><b><Chevron open={laneOpen()} />{laneName()}</b><span class="num">to {size(peakAll().v)}</span></button></Show>
-    <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left. Between two full collections the line is drawn straight, and a narrow peak or dip of it is smoothed out.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on.'} />
+    <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left: each takes the lowest of itself and the next two, and the line is straight from one to the next.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on.'} />
       <Show when={bigs().length}><span class="tri">▲</span>Large allocation, and its function<Tag k="likely" why={WHY_BIG} /></Show></div></Show></div>;
 }
 
