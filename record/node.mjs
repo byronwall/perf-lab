@@ -161,17 +161,16 @@ function version(path, name) {
 // A number for each other text or object. It has a meaning only in this process, so a recording holds no value of the environment, and no hash of one.
 const ids = new Map(), objects = new WeakMap(); let others = 0;
 const idOf = k => { const m = k && typeof k === 'object' ? objects : ids; let n = m.get(k); if (n === undefined) m.set(k, n = ++others); return n; };
-const environment = pairs => idOf(pairs.slice().sort().join('\0')), own = () => Object.entries(process.env).map(([k, v]) => `${k}=${v}`), FIRST = environment(own());
+const environment = pairs => idOf(pairs.slice().sort().join('\0')), own = () => Object.entries(process.env).map(([k, v]) => `${k}=${v}`);
 /** A command as Node gives it to the system: its text, its facts, and `key`, a number for all that decides its answer: each argument in full, the
  *  folder, the environment, the user and the input. No key when one of them is not known. */
 function command(o) {
   const [file, args, dir, env, uid, gid] = ['file', 'args', 'cwd', 'envPairs', 'uid', 'gid'].map(k => field(o, k));
   const list = l => Array.isArray(l) && !isProxy(l) ? Array.from({ length: l.length }, (_, i) => field(l, i)) : undefined, A = args == null ? [] : list(args), E = env == null ? own() : list(env);
   const word = x => typeof x === 'string' ? x : '?', text = [typeof file === 'string' && file ? file : 'a command', ...(A ?? []).slice(1).map(word)].join(' '), attrs = { io: 'child' };
-  if (text.length > 300) attrs.cut = 1;
   let key; try {
     const at = real(dir == null ? folder() : pathOf(dir)), name = nameOf(at); if (name !== '.') attrs.cwd = name;
-    if ([file, ...A, ...E].every(x => typeof x === 'string') && [uid, gid].every(x => x == null || typeof x === 'number')) { const e = environment(E); if (e !== FIRST) attrs.env = 1; key = [file, A, at, e, uid, gid]; }
+    if ([file, ...A, ...E].every(x => typeof x === 'string') && [uid, gid].every(x => x == null || typeof x === 'number')) { key = [file, A, at, environment(E), uid, gid]; }
   } catch {}
   return { text: text.slice(0, 300), attrs, key };
 }
@@ -231,13 +230,12 @@ function hooks() {
   attempt('File names', () => { for (const [o, asks] of [[fs.promises, /^(readFile|readdir|stat|access)$/], [fs, /^(readFile|readdir)(Sync)?$/]]) for (const m of Object.keys(o)) if (asks.test(m) || CHANGES.test(m)) timed(o, m, a => {
     const write = /^open/.test(m) && writes(a[1]), read = asks.test(m); if (o === fs && /^open/.test(m) && !write) return;
     const path = pathOf(a[0]); if (m === 'readFileSync' && (typeof a[0] === 'string' ? /^file:|node_modules/.test(a[0]) : path && !isUint8Array(a[0]))) return; // Node loads modules with it
-    const name = path && nameOf(/^mkdtemp/.test(m) ? `${path}XXXXXX` : path), attrs = { io: 'fs', ...(write ? { write: 1 } : {}) }, text = `${m} ${name ?? 'an open file'}`;
+    const name = path && nameOf(path), attrs = { io: 'fs', ...(write ? { write: 1 } : {}) }, text = `${m} ${name ?? 'an open file'}`;
     if (read) {
       const h = path && how(m.replace('Sync', ''), a[1]), v = h === undefined ? undefined : version(path, name); if (h) attrs.how = h;
       if (typeof a[1] === 'object' && a[1] && writes(field(a[1], 'flag'))) attrs.write = 1; // it makes or empties the file
       return [text, attrs, v && (() => { if (version(path, name) === v) attrs.v = v; })]; // changed while it was read: nobody knows which one it got
     }
-    const to = /^(rename|copyFile|cp|link|symlink)/.test(m) && pathOf(a[1]); if (to) attrs.to = nameOf(to);
     return [text, attrs];
   }); });
   attempt('Closed files', () => { for (const m of ['close', 'closeSync']) {

@@ -1,6 +1,6 @@
 /** "Asked again" against what programs really do. Each case is a program that runs twice: by itself, and with the recorder. It says each answer
  *  that it got, so the truth does not come from perfly: a thing was asked for again when its answers, one after the other, are the same.
- *  C1 to X13 are the 21 breaks that reviews found (TASK-0256). E are other shapes. ONLY=X9,E1 runs a few, CLI=file another perfly, CASES=file other cases. */
+ *  C1 to X19b are breaks that reviews found (TASK-0256). E are other shapes. ONLY=X9,E1 runs a few, CLI=file another perfly, CASES=file other cases. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,11 +13,11 @@ type Case = { id: string; what: string; code: string;
   /** What is asked for again: the name of a file or a command, and how many times one after the other with one answer. */ again?: Record<string, number>;
   /** Asked for again in truth, but perfly says nothing, and why. */ quiet?: Record<string, string>;
   /** Text that the findings must have. */ says?: RegExp[]; not?: RegExp;
-  /** Only that the program does the same. */ loose?: boolean; /** A recording for each value of V. */ runs?: string[]; /** Two of the recordings, and the lines about repeats that `compare` prints for them. */ compare?: [number, number, RegExp[]][] };
+  /** Only that the program does the same. */ loose?: boolean; };
 
 const HEAD = `import fs from 'node:fs'; import cp from 'node:child_process'; import os from 'node:os'; import path from 'node:path'; import { createRequire } from 'node:module'; import { Worker, isMainThread, workerData } from 'node:worker_threads';
 import { root } from '${ROOT}/sdk/js/index.js';
-const require = createRequire(import.meta.url), W = process.cwd(), V = process.env.V, log = [], fsp = fs.promises, sleep = ms => new Promise(r => setTimeout(r, ms));
+const require = createRequire(import.meta.url), W = process.cwd(), log = [], fsp = fs.promises, sleep = ms => new Promise(r => setTimeout(r, ms));
 const say = (thing, answer) => { log.push([thing, String(answer)]); return answer; }, text = f => fs.readFileSync(f, 'utf8'), out = (f, a = [], o) => String(cp.execFileSync(f, a, o));
 const tried = f => { try { return f(); } catch (e) { return e.name + ' ' + e.code + ' ' + e.message; } }, three = async (ask, change) => { for (let i = 0; i < 3; i++) { await ask(i); await change?.(i); } };
 if (isMainThread) process.on('exit', () => fs.writeSync(1, '\\n@@' + JSON.stringify(log) + '\\n'));
@@ -40,25 +40,13 @@ const CASES: Case[] = [
   { id: 'C5', what: 'a folder with a slash at its end', code: `fs.mkdirSync('data'); await three(async () => say('data', await fsp.readdir('data/')), i => fsp.writeFile('data/' + i, 'x'));` },
   { id: 'C6', what: 'a running command writes the file', code: `
     fs.writeFileSync('c', '0'); const p = cp.spawn('/bin/sh', ['-c', 'for i in 1 2 3 4; do echo $i > c; echo $i; read x; done']); for await (const x of p.stdout) { say('c', text('c')); p.stdin.write('go\\n'); }` },
-  { id: 'C9', what: 'compare: nothing changed, and a real fix', runs: ['1', '1', '2'], again: { a: 3, b: 3, n: 20 }, code: `
-    process.chdir(fs.mkdtempSync(path.join(os.tmpdir(), 'rep-'))); for (const f of 'abn') fs.writeFileSync(f, f); const ls = require('node:util').promisify(cp.execFile), D = process.cwd();
-    await root('fix', async () => { for (let i = 0; i < (V === '2' ? 1 : 3); i++) say('a', text('a')); for (let i = 0; i < 3; i++) say('b', text('b')); for (let i = 0; i < (V === '2' ? 3 : 20); i++) say('n', await fsp.readFile('n', 'utf8')); });
-    async function lint() { await ls('ls', ['/usr']); return fsp.readFile('b'); } async function types() { await ls('ls', ['/etc']); return fsp.readFile('b'); } async function docs() { await ls('ls', ['/bin']); return fsp.readFile('b'); }
-    await root('beside', () => Promise.all([lint(), types(), docs()]));`,
-    compare: [[0, 1, []], [0, 2, [/less often/, /\bn( in \S+)?: 20 times in one request before, 3 times now/, /\ba( in \S+)?: 3 times in one request before, once now/]]] },
   { id: 'C10', what: 'the title has a count that one request had', again: { a: 4, b: 4, c: 6 }, says: [/^R1 .*mixed reads c 6 times in one request/m], code: `
     for (const f of 'abc') fs.writeFileSync(f, f); async function many(f, n) { for (let i = 0; i < n; i++) say(f, await fsp.readFile(f)); }
     await root('mixed', async () => { await many('a', 4); await many('b', 4); }); await root('mixed', () => many('c', 6));` },
   { id: 'X1', what: 'a file is replaced three times, and read three times after each', again: { data: 3 }, says: [/once after each change/], not: /once in a request/, code: `
     for (let i = 1; i <= 3; i++) { fs.writeFileSync('data.next', 'v' + i); fs.renameSync('data.next', 'data'); for (let k = 0; k < 3; k++) say('data', text('data')); }` },
-  { id: 'X2', what: 'compare: the same command moves to another folder', runs: ['p', 'q', 'p q'], again: { 'ls -1 in p': 3 }, code: `
-    for (const d of 'pq') { fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(d + '/' + d, d); } for (const cwd of V.split(' ')) for (let i = 0; i < 3; i++) say('ls -1 in ' + cwd, out('ls', ['-1'], { cwd }));`,
-    compare: [[0, 1, [/less often/, /ls -1 in (\S+\/)?p: 3 times .* not at all now/, /more often/, /ls -1 in (\S+\/)?q: not at all .* 3 times now/]], [0, 2, [/more often/, /ls -1 in (\S+\/)?q: not at all .* 3 times now/]]] },
   { id: 'X3', what: 'a closed file, and one that did not open, hide nothing', again: { log: 4, 'git --version': 4 }, code: `
     const fd = fs.openSync('log', 'w'); fs.writeSync(fd, 'done'); fs.closeSync(fd); try { fs.openSync('log', 'wx'); } catch {} for (let i = 0; i < 4; i++) { say('log', text('log')); say('git --version', out('git', ['--version'])); }` },
-  { id: 'X4', what: 'compare: one of two temporary files is gone, the other is as before', runs: ['1', '2'], code: `
-    const [p, q] = ['job-', 'cache-'].map(n => fs.mkdtempSync(path.join(os.tmpdir(), n)) + '/data.json'); fs.writeFileSync(p, 'p'); fs.writeFileSync(q, 'q');
-    for (let i = 0; i < 3; i++) { text(p); if (V === '1') text(q); }`, compare: [[0, 1, [/less often/, /cache-.*data.json: 3 times .* not at all now/]]] },
   { id: 'X5', what: 'the program changes its own environment between the calls', code: `for (const v of 'abc') { process.env.MODE = v; say('printenv MODE', out('printenv', ['MODE'])); }` },
   { id: 'X6', what: 'a request that waits between its reads', quiet: { f: 'it waits and asks again' }, code: `fs.writeFileSync('f', 'f'); await root('Refresh', async () => { for (let i = 0; i < 12; i++) { await sleep(8); say('f', text('f')); } });` },
   { id: 'X7', what: 'a worker inserts rows between the queries', code: `
@@ -70,10 +58,8 @@ const CASES: Case[] = [
     let n = 0; fs.mkdirSync('other'); say('pwd', path.basename(out('/bin/pwd', [], { get cwd() { return ++n === 1 ? W : W + '/other'; } }).trim()) === path.basename(W)); say('n', n);` },
   { id: 'X9', what: 'one read, a rewrite, four reads', again: { config: 4 }, says: [/once after each change/], not: /once in a request/, code: `
     fs.writeFileSync('config', 'old'); const load = () => say('config', text('config')); load(); const fd = fs.openSync('config', 'w'); fs.writeSync(fd, 'new'); fs.closeSync(fd); for (let i = 0; i < 4; i++) load();` },
-  { id: 'X10', what: 'compare: one unchanged program with 1,200 temporary folders', runs: ['1', '1'], code: `
-    for (let i = 0; i < 1200; i++) { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'run-')), f = d + '/file'; fs.writeFileSync(f, 'ok'); for (let j = 0; j < 3; j++) fs.readFileSync(f); fs.unlinkSync(f); fs.rmdirSync(d); }`, compare: [[0, 1, []]] },
-  { id: 'X11', what: 'one full path, read from two folders', runs: ['p q', 'p', 'q'], again: { f: 6 }, not: /same 2 files/, code: `
-    fs.writeFileSync('f', 'f'); for (const d of V.split(' ')) { fs.mkdirSync(path.join(W, d), { recursive: true }); process.chdir(path.join(W, d)); for (let i = 0; i < 6 / V.split(' ').length; i++) say('f', text(W + '/f')); }`, compare: [[1, 2, []]] },
+  { id: 'X11', what: 'one full path, read from two folders', again: { f: 6 }, not: /same 2 files/, code: `
+    fs.writeFileSync('f', 'f'); for (const d of 'pq') { fs.mkdirSync(path.join(W, d), { recursive: true }); process.chdir(path.join(W, d)); for (let i = 0; i < 3; i++) say('f', text(W + '/f')); }` },
   { id: 'X12', what: 'three environments with as many variables', code: `
     const all = { ...process.env }, one = k => { const e = { ...all }; for (const x of ['LANG', 'LC_ALL', 'LC_TIME']) if (x !== k) delete e[x]; return e; };
     for (const k of ['LANG', 'LC_ALL', 'LC_TIME']) say('env', out('/usr/bin/env', [], { env: one(k) }).split('\\n').filter(x => /^L(ANG|C_)/.test(x)).join());` },
@@ -93,6 +79,8 @@ const CASES: Case[] = [
     for (const ask of asks) { put('a' + asks.indexOf(ask)); await root('build', () => { for (let i = 0; i < 5; i++) ask(); }); put('b' + asks.indexOf(ask)); await root('build', () => { ask(); put('c' + asks.indexOf(ask)); for (let i = 0; i < 3; i++) ask(); }); }` },
   { id: 'X19b', what: 'a file that each request reads once, and that changes between two requests', quiet: { conf: 'one time in each request, so it is a question' }, says: [/need to read conf each time\? 24 requests did/, /Up to/], not: /It did not change/, code: `
     for (const v of 'ab') { fs.writeFileSync('conf', v); for (let i = 0; i < 12; i++) await root('GET /', () => say('conf', text('conf'))); }` },
+  { id: 'X19c', what: 'a file is written while the last command runs', again: { 'ls d': 3 }, says: [/runs ls d 3 times in one request with no change in between/], not: /No recorded|once in a request/, code: `
+    fs.mkdirSync('d'); await root('late', async () => { for (let i = 0; i < 3; i++) say('ls d', out('ls', ['d'])); const last = new Promise(r => cp.execFile('ls', ['d'], r)); fs.writeFileSync('d/x', ''); await last; });` },
 
   { id: 'E1', what: 'a write through another name of the file, and one of its folder', again: { same: 3 }, code: `
     fs.writeFileSync('real', '0'); fs.symlinkSync('real', 'link'); fs.linkSync('real', 'hard'); fs.mkdirSync('d1'); fs.mkdirSync('d2'); fs.writeFileSync('d1/f', '1'); fs.writeFileSync('d2/f', '2'); fs.writeFileSync('same', 's');
@@ -150,10 +138,6 @@ const CASES: Case[] = [
   { id: 'E15', what: 'a command reads what the program writes to a database or an open file', code: `
     const { DatabaseSync } = require('node:sqlite'), db = new DatabaseSync('x.db'); db.exec('create table t (v int)'); const n = () => out(process.execPath, ['-e', 'console.log(new (require("node:sqlite").DatabaseSync)("x.db").prepare("select count(*) as n from t").get().n)']);
     await three(() => say('node', n()), i => db.exec('insert into t values (' + i + ')')); const h = await fsp.open('h', 'w'); await three(() => say('cat h', out('cat', ['h'])), i => h.write('x'));` },
-  { id: 'E16', what: 'compare: files that the program names by chance, and a command with such a name', runs: ['1', '2'], loose: true, code: `
-    const f = 'tmp-' + Math.random().toString(36).slice(2); fs.writeFileSync(f, 'x'); fs.mkdirSync('out/' + f, { recursive: true }); fs.writeFileSync('out/' + f + '/y', 'y'); fs.writeFileSync('steady', 's'); for (let i = 0; i < 3; i++) { say(f, text(f)); say('out/' + f + '/y', text('out/' + f + '/y')); say('steady', text('steady')); } for (let i = 0; i < 3; i++) say('cat ' + f, out('cat', [f]));`, compare: [[0, 1, []]] },
-  { id: 'E17', what: 'compare: the file that a request no longer reads', runs: ['1', '2'], again: { conf: 5 }, code: `
-    if (V === '1') fs.writeFileSync('conf', 'x'); await root('GET /', async () => { if (V === '1') for (let i = 0; i < 5; i++) say('conf', text('conf')); });`.replace(`if (V === '1') fs.writeFileSync('conf', 'x');`, `cp.execSync('echo x > conf');`), compare: [[0, 1, [/less often/, /conf: 5 times .* not at all now/]]] },
   { id: 'E18', what: 'a worker made from text inserts rows, and one that is stopped writes a file', code: `
     const { DatabaseSync } = require('node:sqlite'), db = new DatabaseSync('t.db'); db.exec('create table t (v int)'); const n = db.prepare('select count(*) as n from t'), ran = c => new Promise(r => new Worker(c, { eval: true }).once('exit', r));
     for (let i = 0; i < 9; i++) { say('select count(*) as n from t', n.get().n); await ran('new (require("node:sqlite").DatabaseSync)("t.db").exec("insert into t values (1)")'); }
@@ -163,8 +147,8 @@ const CASES: Case[] = [
   { id: 'E20', what: 'a command that does not read its large input', code: `for (const i of 'abc') await new Promise(r => { const c = cp.spawn('/bin/sh', ['-c', 'head -c 1; exit 0']); let o = ''; c.stdin.on('error', () => {}); c.stdout.on('data', d => o += d); c.once('close', () => { say('head', o); r(); }); c.stdin.write(i.repeat(3e6)); });` },
 ];
 
-const run = (cmd: string[], cwd: string, V = '') => new Promise<{ code: number | string; out: string; said: [string, string][] | undefined }>(ok => {
-  const p = spawn(cmd[0], cmd.slice(1), { cwd, env: { ...process.env, LANG: 'C', LC_ALL: 'C', LC_TIME: 'C', V }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
+const run = (cmd: string[], cwd: string) => new Promise<{ code: number | string; out: string; said: [string, string][] | undefined }>(ok => {
+  const p = spawn(cmd[0], cmd.slice(1), { cwd, env: { ...process.env, LANG: 'C', LC_ALL: 'C', LC_TIME: 'C' }, stdio: ['ignore', 'pipe', 'pipe'] }); let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d);
   p.once('close', (c, s) => ok({ code: c ?? s!, out, said: JSON.parse(/^@@(.*)$/m.exec(out)?.[1] ?? 'null') ?? undefined }));
 });
 const clean = (d: string) => { rmSync(d, { recursive: true, force: true }); mkdirSync(d); };
@@ -177,34 +161,27 @@ function truth(said: [string, string][]) {
 }
 
 async function check(c: Case) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'perfly-again-'))), W = join(base, 'w'), file = join(base, 'p.mjs'), recs: string[] = [];
+  const base = realpathSync(mkdtempSync(join(tmpdir(), 'perfly-again-'))), W = join(base, 'w'), file = join(base, 'p.mjs'), rec = join(base, 'rec');
   try {
     writeFileSync(file, HEAD + c.code);
-    for (const [i, V] of (c.runs ?? ['']).entries()) {
-      clean(W); const alone = await run(['node', file], W, V); assert.ok(alone.said, alone.out);
-      clean(W); recs.push(join(base, `rec${i}`)); const seen = await run(['node', CLI, 'why', '--no-heap', '--all', '--out', recs[i], '--', 'node', file], W, V);
-      const plain = (l: [string, string][] | undefined) => l?.map(([a, b]) => c.id === 'E16' ? a.replace(/tmp-\w+/, '') : `${a}: ${b}`);
-      assert.deepEqual([seen.code, plain(seen.said)], [alone.code, plain(alone.said)], 'the program does the same with the recorder');
-      assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples
-      for (const f of readdirSync(recs[i])) assert.ok(!readFileSync(join(recs[i], f), 'latin1').includes('secret-word'), `${f} has a secret`);
-      if (i) continue;
-      const most = truth(seen.said!), text = seen.out.slice(seen.out.indexOf('Asked again')), json = JSON.parse((await run(['node', CLI, 'explain', recs[i], '--json'], W)).out);
-      // `each` is a question about many requests. Another perfly can say names with the full folder.
-      const short = (w: string) => w.replaceAll(`${W}/`, '').replace(/^\/.*\/rep-[^/]*\/(?=.$)| in \/.*\/rep-[^/]*$/, '').replace(/^\/bin\/sh -c echo \$A \$B$/, 'printenv A B'), found = json.findings.filter((f: any) => f.kind === 'again' && !/each time\?/.test(f.title)), got: string[] = [...new Set<string>(found.flatMap((f: any) => f.whats.map(short)))];
-      const again = c.again ?? {}, quiet = c.quiet ?? {};
-      if (seen.said!.length && !c.loose) {
-        assert.deepEqual(got.sort(), Object.keys(again).sort(), 'what perfly calls asked again');
-        for (const [w, n] of Object.entries(again)) assert.equal(most.get(w), n, `the table says ${n} equal answers of ${w}`);
-        for (const [w, n] of most) if (n >= 3 && !(w in again)) assert.ok(w in quiet, `${w} had ${n} equal answers, and the table does not say so`);
-        for (const f of found) { assert.ok(f.most <= Math.max(...f.whats.map((w: string) => again[short(w)])), f.title); assert.equal(new Set(f.whats).size, f.whats.length, `${f.title}: one name two times`); }
-        for (const [w, n] of Object.entries(again)) assert.ok(found.some((f: any) => f.most >= n && f.whats.some((x: string) => short(x) === w)), `no finding has ${n} calls for ${w}`);
-      }
-      for (const r of c.says ?? []) assert.match(text, r); if (c.not) assert.doesNotMatch(text, c.not);
+    clean(W); const alone = await run(['node', file], W); assert.ok(alone.said, alone.out);
+    clean(W); const seen = await run(['node', CLI, 'why', '--no-heap', '--all', '--out', rec, '--', 'node', file], W);
+    const plain = (l: [string, string][] | undefined) => l?.map(([a, b]) => `${a}: ${b}`);
+    assert.deepEqual([seen.code, plain(seen.said)], [alone.code, plain(alone.said)], 'the program does the same with the recorder');
+    assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples
+    for (const f of readdirSync(rec)) assert.ok(!readFileSync(join(rec, f), 'latin1').includes('secret-word'), `${f} has a secret`);
+    const most = truth(seen.said!), text = seen.out.slice(seen.out.indexOf('Asked again')), json = JSON.parse((await run(['node', CLI, 'explain', rec, '--json'], W)).out);
+    // `each` is a question about many requests. Another perfly can say names with the full folder.
+    const short = (w: string) => w.replaceAll(`${W}/`, '').replace(/^\/bin\/sh -c echo \$A \$B$/, 'printenv A B'), found = json.findings.filter((f: any) => f.kind === 'again' && !/each time\?/.test(f.title)), got: string[] = [...new Set<string>(found.flatMap((f: any) => f.whats.map(short)))];
+    const again = c.again ?? {}, quiet = c.quiet ?? {};
+    if (seen.said!.length && !c.loose) {
+      assert.deepEqual(got.sort(), Object.keys(again).sort(), 'what perfly calls asked again');
+      for (const [w, n] of Object.entries(again)) assert.equal(most.get(w), n, `the table says ${n} equal answers of ${w}`);
+      for (const [w, n] of most) if (n >= 3 && !(w in again)) assert.ok(w in quiet, `${w} had ${n} equal answers, and the table does not say so`);
+      for (const f of found) { assert.ok(f.most <= Math.max(...f.whats.map((w: string) => again[short(w)])), f.title); assert.equal(new Set(f.whats).size, f.whats.length, `${f.title}: one name two times`); }
+      for (const [w, n] of Object.entries(again)) assert.ok(found.some((f: any) => f.most >= n && f.whats.some((x: string) => short(x) === w)), `no finding has ${n} calls for ${w}`);
     }
-    for (const [a, b, lines] of c.compare ?? []) {
-      const { out } = await run(['node', CLI, 'compare', recs[a], recs[b]], W), at = out.search(/^(No longer a|A)sked again/m), got = at < 0 ? [] : out.slice(at).split('\n').filter(Boolean);
-      assert.equal(got.length, lines.length, `recording ${a} against ${b}:\n${got.join('\n')}`); lines.forEach((r, i) => assert.match(got[i], r));
-    }
+    for (const r of c.says ?? []) assert.match(text, r); if (c.not) assert.doesNotMatch(text, c.not);
   } finally { if (!process.env.KEEP) rmSync(base, { recursive: true, force: true }); else console.log(c.id, base); }
 }
 

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string; /** The folder where the command began. */ home?: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
+export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
 
 /** Joins the files of every process of one recording. */
 export function load(folder: string): Recording {

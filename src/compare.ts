@@ -1,5 +1,4 @@
 /** Two recordings of one program: what changed for each kind of request, which cause it came from, and which findings are gone or new. */
-import { mid, times, type Asked } from './engine/again.ts';
 import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Cause, type Finding } from './engine/index.ts';
 
 export type Change = {
@@ -59,27 +58,6 @@ export function compare(before: Analysis, after: Analysis): Comparison {
   return { pace, changes: changes.sort((x, y) => weigh(y) - weigh(x)), gone: fa.filter(f => !kb.has(f.key)), fresh: fb.filter(f => !ka.has(f.key)), still: fa.flatMap(f => kb.has(f.key) ? [[f, kb.get(f.key)!] as [Finding, Finding]] : []) };
 }
 
-const up = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
-/** The text names something that the program made only in this recording, and in the other it made something else in the same folder. That can be
- *  one thing that gets a new name each time, so it says nothing. */
-const chance = (text: string, here: Asked, there: Asked) => {
-  const beside = new Set([...there.made].filter(p => !here.made.has(p)).map(up));
-  return [text, ...text.split(/[\s'"=:,;()]+/)].some(t => { for (let p = t; p; p = up(p)) if (here.made.has(p) && !there.made.has(p) && beside.has(up(p))) return true; return false; });
-};
-
-/** Repeats that a change made fewer or more. The calls are counted in both recordings, also where they are no repeat, so what differs only in
- *  the caller, or in what else ran at that time, is no change. Half or double is. A kind of request that one recording does not have says nothing. */
-export function repeats(before: Analysis, after: Analysis): { less: string[]; more: string[] } {
-  const A = before.again(), B = after.again(), has = [before, after].map(a => new Set(a.rec.roots.map(r => r.name))), out = { less: [] as [number, string][], more: [] as [number, string][] };
-  for (const k of new Set([...A.findings, ...B.findings].filter(f => !f.minor && has.every(h => h.has(f.name))).flatMap(f => f.labels))) {
-    const a = A.counts.get(k), b = B.counts.get(k), was = a?.n ?? 0, now = b?.n ?? 0;
-    if (!a && chance(b!.text, B, A) || !b && chance(a!.text, A, B)) continue;
-    if (now * 2 <= was || was * 2 <= now) out[now < was ? 'less' : 'more'].push([Math.abs(now - was), `${mid(k)}: ${was ? times(was) : 'not at all'} in one request before, ${now ? times(now) : 'not at all'} now.`]);
-  }
-  const text = (l: [number, string][]) => l.sort((x, y) => y[0] - x[0]).map(x => x[1]);
-  return { less: text(out.less), more: text(out.more) };
-}
-
 export function compareText(before: Analysis, after: Analysis): string {
   const c = compare(before, after), out: string[] = [`${before.rec.meta.title}  →  ${after.rec.meta.title}`, ''];
   if (c.changes.some(x => x.verdict === 'machine not the same')) out.push(`The same piece of work took ${c.pace.toFixed(2)} times as long on this machine in the second recording. So the times below do not tell what your change did. Record both again, one right after the other, when the machine is quiet.`, '');
@@ -93,7 +71,5 @@ export function compareText(before: Analysis, after: Analysis): string {
   if (c.changes.length > 12) out.push(`${c.changes.length - 12} more kinds`);
   const list = (title: string, fs: string[]) => { if (fs.length) out.push('', title, ...fs.slice(0, 8).map(s => `  ${s}`), ...(fs.length > 8 ? [`  ${fs.length - 8} more`] : [])); };
   list('Gone', c.gone.map(f => f.title)); list('New', c.fresh.map(f => f.title)); list('Still there', c.still.map(([, f]) => f.title));
-  // Repeats are counts, so they say something also when the machine was busy.
-  const { less, more } = repeats(before, after); list('Asked again less often', less); list('Asked again more often', more);
   return out.join('\n');
 }

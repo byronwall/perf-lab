@@ -24,7 +24,7 @@ function unit() { const t = performance.now(); let h = 1; for (let i = 0; i < 1_
 let kept = 0;
 
 /** Writes run.json, and measures the pace of the machine until the function that it returns is called. */
-export function pace(out: string, what: { title: string; command: string; home?: string }): () => void {
+export function pace(out: string, what: { title: string; command: string }): () => void {
   const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
   for (let i = 0; i < 20; i++) unit(); // compiled before the first one counts
   const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), Math.round(unit())]); }, 100);
@@ -54,7 +54,7 @@ export type Options = { out: string; title?: string; light?: boolean; /** No sna
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
-  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), home: process.cwd() });
+  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light, !o.noHeap), stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false, interrupted = false;
