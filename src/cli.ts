@@ -22,6 +22,8 @@ const HELP = `perfly: says what every request, click or command waited for, and 
                                           of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
       --light                             Costs less: no source line for each await, and no list of what is on the heap.
       --no-heap                           Does not look at what is on the heap of a Node program when it ends.
+      --native                            Also records a native program (C, C++, Rust, Swift, Go): its stacks, and what each thread waits for.
+                                          A program that Apple signs refuses it, and runs as normal.
   perfly attach PID|:PORT [--seconds 10] [--drive 'CMD']
                                           Records a Node server that already runs. It does not restart, and goes on afterwards.
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.
@@ -36,7 +38,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, 'no-heap': b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
@@ -71,7 +73,7 @@ try {
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
     if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
     try { report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }

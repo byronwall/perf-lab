@@ -5,6 +5,7 @@ import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { saveInfo, type RunInfo } from './load.ts';
 import type { HeapFile } from './recording.ts';
+import { nativeDone, nativeEnv } from './native.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
 
@@ -48,7 +49,7 @@ export async function heapsRead(out: string, most = 60_000) {
   }
 }
 
-export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number };
+export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean };
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
@@ -56,7 +57,8 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
-  const p = spawn(cmd[0], cmd.slice(1), { env: recorderEnv(o.out, o.light, !o.noHeap), stdio: 'inherit', detached: alone });
+  const native = o.native ? nativeEnv(o.out) : undefined, began = Date.now() * 1000;
+  const p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, !o.noHeap), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone });
   let over = false, failed = false, stopped = false, interrupted = false;
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
@@ -85,6 +87,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done; await heapsRead(o.out);
+    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: Date.now() * 1000, failed: 'failed' in native ? native.failed : undefined });
     return failed ? 1 : code;
   } finally { process.off('SIGINT', ctrlC); paced(); }
 }
