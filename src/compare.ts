@@ -2,7 +2,7 @@
  *
  *  It never says why a time changed, for two recordings cannot show that. Every number here is read from the recordings. The one estimate is `machine`, and it says so.
  *  The terminal, `--json`, the page and the picture print the words and numbers of one `Comparison`. None of them has a rule of its own. */
-import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, ledger, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
 import type { Meta } from './recording.ts';
 
 type Two<T = number> = [before: T, after: T];
@@ -142,10 +142,9 @@ export function side(a: Analysis, joined = false): Side {
     if (r.t1 < 0) { k.open++; return; }
     if (r.attrs.status !== undefined) count(k.status, `${r.attrs.status}`);
     // What a failed event waited for is its loss too, and the event that it waited behind can be of any kind.
-    const L = a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = joined && s.cause === 'recorder' ? `own|${r.name}` : thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
+    const L = joined ? ledger(a.rec, i) : a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
     if (r.failed) { k.failed++; return; }
-    const { recorder = 0, ...rest } = L.totals, totals = joined && recorder ? { ...rest, run: (rest.run ?? 0) + recorder } : L.totals;
-    k.ended.push({ us: r.t1 - r.t0, totals, calls: calls.get(i) ?? {}, own });
+    k.ended.push({ us: r.t1 - r.t0, totals: L.totals, calls: calls.get(i) ?? {}, own });
   });
   const outer = roots.filter(r => r.parent < 0).sort((x, y) => x.t0 - y.t0), ends = sorted(outer.flatMap(r => r.t1 < 0 ? [] : [r.t1])); let over = 0;
   const came = outer.map((r, i) => { while (over < ends.length && ends[over] <= r.t0) over++; const others = Math.max(0, i - over); return { name: r.name, t: r.t0, together: others + 1, idle: i ? others ? 0 : Math.max(0, r.t0 - ends[over - 1]) : undefined }; });

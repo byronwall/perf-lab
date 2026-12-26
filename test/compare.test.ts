@@ -30,6 +30,13 @@ function program(events: Event[], unit = 1000, by = 'Node') {
 const every = (gap: number, e: Omit<Event, 't'>, n = 20) => Array.from({ length: n }, (_, i): Event => ({ ...e, t: i * gap }));
 const list = (c: ReturnType<typeof compare>) => c.differs.map(d => `${d.what}: ${d.text}`);
 
+test('compare: a recording that does not tell the time of perfly itself is compared with the whole own code of the other', () => {
+  const plain = program(every(100, { code: 30 })), told = program(every(100, { code: 30 })); told.rec.meta.apart = true; told.rec.recorder.push(...told.rec.runs.map(r => ({ thread: 0, t: r.t1, us: ms(10) })));
+  assert.deepEqual(told.ledger(0).totals, { run: ms(20), recorder: ms(10) });
+  const c = compare(plain, told); assert.deepEqual(c.changes[0].causes, [{ cause: 'run', was: ms(30), now: ms(30) }]); assert.match(c.limits, /perfly itself/);
+  assert.equal(compare(told, told).changes[0].causes.find(x => x.cause === 'recorder')?.now, ms(10));
+});
+
 test('compare: the median, the calls and what the machine alone can move, and never a cause', () => {
   const c = compare(program(every(100, { code: 5, db: 40, calls: 4 })), program(every(100, { code: 5, db: 20, calls: 2 }), 1300)), [x] = c.changes;
   assert.equal(c.title, 'job: the median went from 45 ms to 25 ms, 44% less');
