@@ -7,8 +7,8 @@ export type RunInfo = { title: string; command: string; date: string; machine: s
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
   if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^busy-\d+$/.test(f)) return false;
-  const fd = openSync(join(folder, f), 'r'), b = Buffer.alloc(16);
-  try { return (f.startsWith('busy') ? /^\d+$/ : /^\{"(pid|kept|failed)":/).test(b.toString('latin1', 0, readSync(fd, b, 0, 16, 0))); } catch { return false; } finally { closeSync(fd); }
+  let fd; const b = Buffer.alloc(16);
+  try { fd = openSync(join(folder, f), 'r'); return (f.startsWith('busy') ? /^\d*$/ : /^\{"(pid|kept|failed)":/).test(b.toString('latin1', 0, readSync(fd, b, 0, 16, 0))); } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
 /** Joins the files of every process of one recording. */
