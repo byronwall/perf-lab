@@ -4,7 +4,8 @@ import { constants } from 'node:os';
 import { rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
-import { load } from './load.ts';
+import { load, packFiles } from './load.ts';
+import { size } from './memory.ts';
 import { quote } from './recording.ts';
 import { visit } from './browser.ts';
 import { empty, heapsLeft, heapsRead, pace, record } from './run.ts';
@@ -39,6 +40,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
   perfly compare BEFORE AFTER           Prints what was measured in both: times, calls and load of each kind of request, and what else was not the same.
       --json                              Prints the same as JSON.
+  perfly pack DIR...                    Compresses recordings that an older perfly made, about 12 times. The command why does it itself.
   perfly picture DIR [F1]               Draws one finding as PNG and SVG, light and dark, to show to others. It needs Chrome.
       --before DIR                        Draws before and after instead.
 `;
@@ -73,6 +75,9 @@ function explain(dir: string, late = false) {
 const FILE = process.argv[1], near = relative('', FILE), ME = FILE.endsWith('/src/cli.ts') ? `node ${quote(near.length < FILE.length ? near : FILE)}` : 'npx perfly';
 /** After a recording: the text as soon as it is known, then what a heap snapshot says, then the page when it was asked for. A page that cannot be written does not hide the text. */
 async function report(out: string) {
+  try { await answer(out); } finally { try { packFiles(out); } catch {} } // last: nobody waits for it
+}
+async function answer(out: string) {
   const late = !o.json && heapsLeft(out); if (!late) await heapsRead(out);
   say(''); let a; try { a = explain(out, late); } finally { if (late) await heapsRead(out); }
   if (late) { // a server behind a wrapper can write its recording after the wrapper has ended
@@ -120,5 +125,9 @@ try {
   else if (verb === 'slow' && pos[1]) { const a = analyze(load(pos[0])), name = pos.slice(1).join(' '), text = slow(a, name); say(o.json ? JSON.stringify({ ...a.cohort(name), left: a.left(name) }, null, 1) : text); }
   else if (verb === 'compare' && pos[1]) { const c = compare(analyze(load(pos[0])), analyze(load(pos[1]))); say(o.json ? JSON.stringify(c, null, 1) : compareText(c)); }
   else if (verb === 'picture' && pos[0]) { const p = draw(pos[0], { finding: pos[1], before: o.before }); say([p.says, '', ...p.files.map(f => `Picture: ${f}`), `Page:    ${p.link}`].join('\n')); }
-  else { say(HELP); process.exitCode = 2; }
+  else if (verb === 'pack' && pos[0]) {
+    const sum = { files: 0, left: 0, was: 0, is: 0 };
+    for (const dir of pos) try { const p = packFiles(dir); for (const k of ['files', 'left', 'was', 'is'] as const) sum[k] += p[k]; } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exitCode = 1; }
+    say(`Compressed ${sum.files} file${sum.files === 1 ? '' : 's'}: ${size(sum.was)} is now ${size(sum.is)}.${sum.left ? ` ${sum.left} could not be compressed and stayed as they were.` : ''}`);
+  } else { say(HELP); process.exitCode = 2; }
 } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exitCode ||= 1; }

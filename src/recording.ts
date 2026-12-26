@@ -140,7 +140,7 @@ export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
 
-/** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
+/** What one process writes: `proc-<pid>.json` in the recording's folder. perfly compresses it afterwards, to `proc-<pid>.json.gz`. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
 /** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a

@@ -2692,7 +2692,7 @@ def write():
         out_roots.append({'kind': r.kind, 'name': r.name, 't0': r.t0, 't1': r.t1, 'first': at.get(r.first, -1), 'last': at.get(r.last, -1),
                           'failed': bool(r.failed), 'attrs': r.attrs, 'parent': -1})
     for pid, (line, is_python) in children.items():
-        if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
+        if is_python and not any(os.path.exists(os.path.join(OUT, f'proc-{pid}.json{z}')) for z in ('', '.gz')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     out = {
         'pid': os.getpid(), 'argv': sys.orig_argv, **NOTED, 'start': START, 'end': end, 'gaps': list(gaps),

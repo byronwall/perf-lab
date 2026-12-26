@@ -137,9 +137,9 @@ test('compare: the commands of the text for an agent record the same program aga
       const dir = join(home, `driven${i}`);
       execFileSync(process.execPath, [cli, 'why', '--page', '--out', dir, '--port', `${port}`, ...drive, '--', ...server], { cwd: home, stdio: 'pipe' });
       const files = readdirSync(dir);
-      assert.ok(files.includes('page.html') && files.includes('run.json'));
+      assert.ok(files.some(f => /^proc-.*\.gz$/.test(f)) && files.includes('page.html') && files.includes('run.json'));
       for (const f of files) {
-        const text = readFileSync(join(dir, f), 'utf8'), packed = [...text.matchAll(/type="text\/plain">([A-Za-z0-9+/=]{200,})</g)].map(m => gunzipSync(Buffer.from(m[1], 'base64')).toString());
+        const bytes = readFileSync(join(dir, f)), text = (f.endsWith('.gz') ? gunzipSync(bytes) : bytes).toString(), packed = [...text.matchAll(/type="text\/plain">([A-Za-z0-9+/=]{200,})</g)].map(m => gunzipSync(Buffer.from(m[1], 'base64')).toString());
         if (f === 'page.html') assert.equal(packed.length, 1);
         assert.ok(![text, ...packed].some(t => t.includes('MARKER-7f3a')), f);
       }

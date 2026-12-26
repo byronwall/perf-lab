@@ -41,7 +41,8 @@ Below, `perfly` stands for `npx perfly`. Child processes, workers and services o
 
   A setting can hold a path or a secret, so a recording keeps a value only when it is the number of a known option or a known word, such as `--max-old-space-size=300` or `PYTHONMALLOC=debug`. For any other value, such as `PYTHONPATH`, `--require` or an own word in `NODE_ENV`, it keeps the name and a mark of 24 bits. The mark shows that two values differ. It does not give the value back, but it can confirm a guess. Other variables are not read. The command is kept as you typed it. So are the other options of `why` and `attach` and the folder they ran in: the text that the page copies for an agent uses them to record again. The values of `--drive` and `--url` are not saved there, so the text asks for them. A recording of a page in Chrome still holds the addresses of the page and of its requests, and with no server command it takes the URL as its title and command.
 - `perfly picture DIR F1` draws one finding, and `perfly picture AFTER --before BEFORE` draws before and after, as PNG and SVG, light and dark, 1200 by 630. It writes them into the folder of the recording. It needs Chrome.
-- `perfly explain DIR --json` is for a program or an agent.
+- `perfly explain DIR --json` is for a program or an agent. The files of a recording are compressed, so read them with this and not by name.
+- `perfly pack DIR...` compresses the recordings of an older perfly. They can also stay as they are: every command reads both.
 
 Each number says how it is known. **measured**: the recorder saw it. **inferred**: it follows from what the recorder saw. **bound**: the true value is at most this. What nothing explains is `unknown`; it is never spread over the other causes.
 
@@ -88,7 +89,7 @@ With facts, the page can say "the slow 5% are the cache misses".
 
 ## How it is built
 
-`record/` holds the recorders, which only append to a log and write one file for each process at exit. `src/load.ts` joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (one set of events against another), `again` (repeats), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
+`record/` holds the recorders, which only append to a log and write one file for each process at exit. When the answer is printed, `why` compresses these files (`proc-*.json.gz`, about a twelfth of the size). `src/load.ts` reads both forms and joins the files. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (one set of events against another), `again` (repeats), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
 
 In a clone, `node src/cli.ts` is the command. `pnpm build` makes the empty page that `perfly page` fills.
 

@@ -1,22 +1,53 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import type { Again, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
 export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
 
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
-  if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^busy-\d+$/.test(f)) return false;
-  let fd; const b = Buffer.alloc(16);
-  try { fd = openSync(join(folder, f), 'r'); return (f.startsWith('busy') ? /^\d*$/ : /^\{"(pid|kept|failed)":/).test(b.toString('latin1', 0, readSync(fd, b, 0, 16, 0))); } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+  if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^proc-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json\.gz(\.part)?$|^busy-\d+$/.test(f)) return false;
+  let fd; const b = Buffer.alloc(1024);
+  try {
+    fd = openSync(join(folder, f), 'r'); let head = b.subarray(0, readSync(fd, b, 0, 1024, 0)); if (/\.gz/.test(f)) head = gunzipSync(head, { finishFlush: constants.Z_SYNC_FLUSH }); // only its start
+    return (f.startsWith('busy') ? /^\d*$/ : /^\{"(pid|kept|failed)":/).test(head.toString('latin1', 0, 16));
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** The files of the processes, as the recorder wrote them or packed. When a process has both, the packing was cut off, and the first one counts. */
+function filesOf(folder: string): string[] {
+  const all = readdirSync(folder).filter(f => /^proc-.*\.json(\.gz)?$/.test(f) && ours(folder, f)), key = (f: string) => f.replace(/\.gz$/, '');
+  return all.filter(f => !f.endsWith('.gz') || !all.includes(key(f))).sort((a, b) => key(a) < key(b) ? -1 : 1);
+}
+/** Whether the recorder in this process wrote its file. */
+export const wrote = (folder: string, pid: number | undefined) => ['', '.gz'].some(z => existsSync(join(folder, `proc-${pid}.json${z}`)));
+
+/** Makes the files of a recording about 12 times smaller. A file that a process still writes, or that cannot be packed, stays as it is. In bytes: what was packed, and what it is now. */
+export function packFiles(folder: string): { files: number; left: number; was: number; is: number } {
+  const sum = { files: 0, left: 0, was: 0, is: 0 };
+  for (const f of readdirSync(folder)) {
+    if (!/^proc-.*\.json$/.test(f) || !ours(folder, f)) continue;
+    const file = join(folder, f), part = `${file}.gz.part`;
+    if (existsSync(`${file}.gz`) && !ours(folder, `${f}.gz`)) { sum.left++; continue; } // not ours to replace
+    try {
+      const raw = readFileSync(file); JSON.parse(raw.toString()); // a file that is still written does not parse
+      const small = gzipSync(raw); writeFileSync(part, small, { mode: statSync(file).mode });
+      if (!gunzipSync(readFileSync(part)).equals(raw)) throw new Error('not the same');
+      renameSync(part, `${file}.gz`); rmSync(file); sum.files++; sum.was += raw.length; sum.is += small.length;
+    } catch { sum.left++; try { rmSync(part, { force: true }); } catch {} }
+  }
+  return sum;
 }
 
 /** Joins the files of every process of one recording. Without `heaps`, it leaves out what the snapshots say. */
 export function load(folder: string, heaps = true): Recording {
-  const files = readdirSync(folder).filter(f => f.startsWith('proc-') && ours(folder, f)).sort();
+  const files = filesOf(folder), text = (f: string): string => {
+    try { const b = readFileSync(join(folder, f)); return (f.endsWith('.gz') ? gunzipSync(b) : b).toString(); } catch (e) { if (f.endsWith('.gz') || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return text(`${f}.gz`); } // packed since the folder was listed
+  };
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
+  const processes = files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
   if (heaps) for (const [key, p] of processes) {
     const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
     const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));
