@@ -112,6 +112,23 @@ export type Kept = {
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perf-lab keeps. */ recorder: number };
+  types?: ByType;
+};
+/** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
+export type Inside = { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number };
+/** The bytes of the variables again, by type of object: the sum of `rows`, `smaller` and `loose` is the sum of `variables` and `smaller` of `Kept`. */
+export type ByType = {
+  /** Whether the project has TypeScript object types. */ typed: boolean;
+  /** The largest first. */ rows: TypeRow[]; smaller: { n: number; bytes: number };
+  /** What no object with fields holds. */ loose: { bytes: number; inside: Inside[] };
+  /** Totals over the whole heap. The same bytes are in the numbers above. */ raw: { kind: 'text' | 'numbers' | 'lists' | 'buffers'; n: number; bytes: number }[];
+};
+export type TypeRow = {
+  /** A TypeScript type that has the fields of these objects, a class, objects with the same field names, or all other objects. */ what: 'type' | 'class' | 'fields' | 'other';
+  /** Of the type or class. Empty when the name of a class is not in the code. */ name: string; file: string; line: number;
+  /** More than one type has these fields. */ like?: boolean;
+  /** Field names that are in the code, and how many more there are. */ fields?: string[]; more?: number;
+  /** How many objects. */ n: number; /** Their own bytes, and the texts, numbers, lists and tables that they hold. */ bytes: number; inside: Inside[];
 };
 /** All variables that one declaration made, such as four caches from four calls of one function. */
 export type Variable = {
@@ -119,7 +136,7 @@ export type Variable = {
   /** What counts for it: all that it reaches, except what a variable that reaches more has. */ bytes: number;
   /** What goes when only these let go, which is less when others keep the same data. */ frees: number;
   /** Of the largest of them: such as Map or the name of a class, its bytes, and its entries when they can be counted. */ largest: { what: string; bytes: number; entries?: number; /** How the entries are known: Node does not show small whole numbers. */ sure?: 'exact' | 'least' | 'most' };
-  inside: { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number }[];
+  inside: Inside[];
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];

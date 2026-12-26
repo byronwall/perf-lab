@@ -2,8 +2,10 @@
  *  but not through functions: what a function sees are variables of their own. When several variables reach the same data, it counts for
  *  the one that reaches the most. What no variable reaches goes to a rest with a name. */
 import { fileURLToPath } from 'node:url';
+import { byType } from './by-type.ts';
 import type { Heap } from './heap.ts';
-import type { Kept, Variable } from './recording.ts';
+import type { ByType, Kept, Variable } from './recording.ts';
+import type { Source } from './types.ts';
 
 /** A function from which a variable can be seen, and how many variables of the same name hide it there. `inside`: the function that has it. */
 export type View = { /** The name of the function, if it has one. */ name: string; line: number; column: number; hidden: number; inside: boolean; /** The code that ran: its first letters, and the bytes of all of it. */ code: { start: string; bytes: number } };
@@ -14,7 +16,7 @@ export type Group = {
   /** The pointers from the variables to their values. */ cut: number[];
   /** Their scopes. None: a variable of the top level that the file exports, or one of the global object. */ scopes: number[];
 };
-export type Found = Omit<Kept, 'pid' | 'end' | 'variables'> & { variables: (Omit<Variable, 'name' | 'file' | 'line' | 'adds' | 'also'> & { of: Group; also: { of: Group; bytes: number }[] })[]; viewOf: (g: Group) => View | undefined };
+export type Found = Omit<Kept, 'pid' | 'end' | 'variables' | 'types'> & { /** The same bytes by type. */ byType: (source: Source) => ByType; variables: (Omit<Variable, 'name' | 'file' | 'line' | 'adds' | 'also'> & { of: Group; also: { of: Group; bytes: number }[] })[]; viewOf: (g: Group) => View | undefined };
 
 /** What a walk through data does with an object. */
 const STOP = 0, DATA = 1, /** Only the fields that the program gave it, such as the static ones of a class. */ FUNCTION = 2;
@@ -248,6 +250,13 @@ function sums(h: Heap, { typeOf }: Ask) {
 }
 
 /* ---------- all of it ---------- */
+/** The files of the code that ran, without those of Node and of the recorder. */
+export function scriptsOf(h: Heap, recorder: string): string[] {
+  const q = ask(h), out = new Set<string>();
+  for (let i = 0; i < h.size; i++) if (q.typeOf(i) === 'code') { const s = q.inner(i, 'script'); if (s >= 0) { const file = q.nameOf(s); if (file && !isNode(file) && !file.startsWith(recorder)) out.add(pathOf(file)); } }
+  return [...out];
+}
+
 /** `recorder`: how the names of the recorder's own files begin. */
 export function kept(h: Heap, recorder: string, inCode: InCode): Found {
   const q = ask(h), flow = flowOf(h, q, inCode), scopes = scopesOf(h, q, recorder), walk = walker(h, flow), all = variablesOf(h, q, flow, scopes, inCode), { self, size } = h;
@@ -271,8 +280,10 @@ export function kept(h: Heap, recorder: string, inCode: InCode): Found {
   for (let i = 0; i < size; i++) { const n = owner[i] >= 0 ? place.get(owner[i]) : undefined; if (n !== undefined) add[n].add(i); }
   order.forEach((g, k) => walk(g.values, i => { const n = owner[i] >= 0 && owner[i] !== k ? place.get(owner[i]) : undefined; if (n !== undefined) also[n].set(k, (also[n].get(k) ?? 0) + self[i]); }));
 
+  const grouped = (source: Source) => byType(h, { ...q, property: q.kind.property, isData: i => flow.role[i] === DATA, leads: flow.leads, kindOf: i => KIND[q.typeOf(i)] ?? 'objects', owner, recorder: RECORDER, values: user.flatMap(g => g.values), inCode, pathOf }, source);
+
   return {
-    total: sum, outside, rest, smaller: { n: few.length, bytes: few.reduce((s, x) => s + x.bytes, 0) }, viewOf: viewer(h, q, scopes),
+    total: sum, outside, rest, byType: grouped, smaller: { n: few.length, bytes: few.reduce((s, x) => s + x.bytes, 0) }, viewOf: viewer(h, q, scopes),
     variables: top.map((x, n) => {
       const big = bytes[x.k].reduce((m, b, i, all) => b > all[m] ? i : m, 0), value = x.g.values[big];
       return { of: x.g, times: x.g.values.length, bytes: x.bytes, frees: frees[n], largest: { what: whatIs(q, value), bytes: bytes[x.k][big], ...entriesOf(h, value) }, ...add[n].end(),

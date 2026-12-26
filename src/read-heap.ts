@@ -4,13 +4,14 @@ import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { names, type Declared } from './declared.ts';
 import { readHeap } from './heap.ts';
-import { kept, type Found, type Group, type InCode } from './kept.ts';
+import { kept, scriptsOf, type Found, type Group, type InCode } from './kept.ts';
 import type { HeapFile, Kept } from './recording.ts';
+import { sourceOf } from './types.ts';
 
 const RECORDER = `file://${encodeURI(resolve(import.meta.dirname, '../record'))}/`;
 
 /** Gives each variable its line. */
-export function placed(pid: number, { viewOf, variables, ...rest }: Found): Omit<Kept, 'end'> {
+export function placed(pid: number, { viewOf, variables, byType, ...rest }: Found): Omit<Kept, 'end'> {
   const files = new Map<string, ReturnType<typeof names>>(), known = new Map<Group, Declared>();
   const place = (g: Group) => {
     let p = known.get(g); if (p) return p;
@@ -36,5 +37,10 @@ if (import.meta.main) {
   const [out, id, pid] = process.argv.slice(2), file = join(out, `heap-${id}.json`);
   const write = (x: HeapFile) => { writeFileSync(`${file}.part`, JSON.stringify(x)); renameSync(`${file}.part`, file); };
   // The message of an error can quote the snapshot, which holds the program's text. So it says only where it failed.
-  try { write({ kept: placed(+pid, kept(readHeap(3), RECORDER, codeReader())) }); } catch (e) { write({ failed: `its reader failed (${(e as Error).name})` }); process.exitCode = 1; }
+  try {
+    const heap = readHeap(3), source = sourceOf(scriptsOf(heap, RECORDER)).catch(() => undefined), found = kept(heap, RECORDER, codeReader()), out: Omit<Kept, 'end'> = placed(+pid, found), s = await source;
+    // Without the types, the sums of the variables stay.
+    if (s) try { out.types = found.byType(s); } catch {}
+    write({ kept: out });
+  } catch (e) { write({ failed: `its reader failed (${(e as Error).name})` }); process.exitCode = 1; }
 }
