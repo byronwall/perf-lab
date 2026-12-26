@@ -10,6 +10,7 @@ import { slow } from '../src/text.ts';
 import { load } from '../src/load.ts';
 import { recorderEnv } from '../src/run.ts';
 import { builder, ms, oracle } from './build.ts';
+import { checkIt } from '../page/src/again.ts';
 
 type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
 /** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
@@ -106,4 +107,17 @@ test('slow: each function has its own time, and code that ran is not named by th
   const text = slow(analyze(b.done()), 'GET /split');
   assert.match(text, /\+100 ms  timer: loadUser \(app.js:1\) 25 ms, loadCart \(app.js:1\) 25 ms, loadTax \(app.js:1\) 25 ms, loadAds \(app.js:1\) 25 ms\n/);
   assert.match(text, /\+40 ms  own code: render \(app.js:1\) 40 ms\n/);
+});
+
+test('compare: the commands of the text for an agent record the same program again and compare the two', () => {
+  const home = mkdtempSync(join(tmpdir(), "perfly it's $HOME ")), out = join(home, 'first');
+  const cli = join(import.meta.dirname, '../src/cli.ts'), sh = (line: string) => execFileSync('/bin/sh', ['-c', line.replace('npx perfly', `"${process.execPath}" "${cli}"`)], { encoding: 'utf8', stdio: 'pipe' });
+  try {
+    execFileSync(process.execPath, [cli, 'why', '--out', out, '--title', 'two words', '--', process.execPath, '-e', 'if (process.argv[1] !== "a b; $x") throw 1', 'a b; $x'], { cwd: home, stdio: 'pipe' });
+    const rec = load(out), meta = rec.meta, lines = checkIt(rec, out).filter(l => l.startsWith('  '));
+    assert.equal(lines.length, 2);
+    sh(lines[0].trim());
+    assert.equal(load(`${out}-after`).meta.command, meta.command);
+    assert.match(sh(lines[1].trim()), /two words/);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

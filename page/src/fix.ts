@@ -4,6 +4,7 @@ import { a, beside, data, elapsed, fnName, ms, placeOf, replay, stuck, sum, type
 import { spot, stackOf, type Cause, type Finding } from '../../src/engine/index.ts';
 import { finding as asText } from '../../src/text.ts';
 import { near } from './near.ts';
+import { checkIt } from './again.ts';
 import { go } from './state.ts';
 import { whole } from './request.ts';
 import type { Id } from '../../src/recording.ts';
@@ -30,7 +31,7 @@ export const isExact = (f: Finding) => f.saving.replayed && f.saving.verdict ===
 /** "up to 973 ms", "76.5 ms", or nothing when no saving is known. All requests together. */
 export const savesAll = (f: Finding) => f.saving.us > 0 ? `${isExact(f) ? '' : 'up to '}${ms(f.saving.us)}${tenth(f) ? ' per 10% off' : ''}` : '';
 export const whereIs = (f: Finding) => { const p = placeIn(f); return p >= 0 ? { name: fnName(p), at: beside(p), frame: p } : undefined; };
-export const agentText = (f: Finding) => { const w = whereIs(f), x = w && data.rec.frames[w.frame]; return [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f), '', ...(x ? [`Code: ${x.file}:${x.line}`, ''] : []), 'After the change, record again and compare:', `  node src/cli.ts explain ${data.dir}`].join('\n'); };
+export const agentText = (f: Finding) => { const w = whereIs(f), x = w && data.rec.frames[w.frame]; return [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f), '', ...(x ? [`Code: ${x.file}:${x.line}`, ''] : []), ...checkIt(data.rec, data.dir)].join('\n'); };
 export type Before = { root: Id; now: number; totals: Totals; then?: number; after?: Totals; away?: number; /** Why there is no prediction, or that it is still running. */ wait: string };
 /** The example request now and with the fix. `then` is absent until the replay is done, or when there is no prediction. */
 export function usePrediction(f: () => Finding | undefined) {

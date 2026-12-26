@@ -4,7 +4,7 @@ import { connect } from 'node:net';
 import { cpus } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ours, saveInfo, type RunInfo } from './load.ts';
-import type { HeapFile } from './recording.ts';
+import type { Again, HeapFile } from './recording.ts';
 import { nativeDone, nativeEnv } from './native.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
@@ -27,7 +27,7 @@ const TEXT = JSON.stringify(Array.from({ length: 1500 }, (_, k) => ({ k, name: `
 let kept = 0;
 
 /** Writes run.json, and measures the pace of the machine until the function that it returns is called. */
-export function pace(out: string, what: { title: string; command: string }): () => void {
+export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'again'>): () => void {
   const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
   for (let i = 0; i < 30; i++) { loop(); objects(); } // compiled before the first one counts
   saveInfo(out, info); // before the timer, which would keep us alive when this fails
@@ -51,13 +51,13 @@ export async function heapsRead(out: string, most = 60_000) {
   }
 }
 
-export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean };
+export type Options = { out: string; title?: string; light?: boolean; /** No snapshot of the heap at the end. */ noHeap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean; again?: Again };
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
-  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' ') });
+  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), again: o.again });
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
   const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };

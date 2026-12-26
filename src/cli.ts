@@ -44,6 +44,12 @@ const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
 
+/** What to run to record this again: all that was typed, without the folder to write and `--open`. */
+const again = () => {
+  const end = dash < 0 ? rest.length : dash, mine = rest.slice(0, end);
+  return { cwd: process.cwd(), args: [verb, ...mine.filter((a, i) => !/^--(open$|out($|=))/.test(a) && mine[i - 1] !== '--out'), ...rest.slice(end)] };
+};
+
 const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '-')}`;
 
 function explain(dir: string) {
@@ -73,15 +79,15 @@ try {
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perfly why -- node server.js');
     const out = o.out ?? folder();
     const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
-    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}` }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
-    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined });
+    if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}`, again: again() }); try { await page!(); } finally { paced(); } report(out); process.exit(); }
+    const code = await record(cmd, { out, title: o.title, light: o.light, noHeap: o['no-heap'], native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     if (code) say(`The program exited with ${code}.`);
     // The caller sees the same end as without the recorder.
     try { report(out); } catch (e) { console.error(`perfly: ${(e as Error).message}`); }
     endAs(code);
   } else if (verb === 'attach' && pos[0]) {
     const out = o.out ?? folder();
-    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined });
+    await attach(pos[0], { out, title: o.title, light: o.light, noHeap: o['no-heap'], drive: o.drive, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
