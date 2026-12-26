@@ -5,7 +5,7 @@ import type { Id, Recording, Span, Us } from '../recording.ts';
 
 export type Place = {
   /** The user's code, such as `read (a.ts:12)`. '' when the recording does not say. Python has one name for all lambdas of a scope, so more than one line can be more than one lambda. */ where: string; file: string; line: number;
-  /** The next code of the user above it, the one with the most time. '' when there is none. */ from: string; /** Its part of `us`, and how many there are. */ fromShare: number; callers: number;
+  /** The next code of the user above it, the one with the most time. '' when there is none. */ from: string; /** Its part of `us`. */ fromShare: number; /** How many there are. Absent when the recording does not have the caller of some of the time. */ callers?: number;
   us: Us; share: number;
 };
 /** `us`: the time in which at least one was open. Calls overlap, so their times do not add up. */
@@ -22,14 +22,22 @@ export type Whole = { end: Us; sampled: Us; unnamed: Us; code: Place[]; files: C
 const NO_NAME = /<(lambda|genexpr|listcomp|setcomp|dictcomp)>$/;
 const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/, LONGEST = 300; // the recorder cuts a command there
 
+/** For each frame, the first one that is the same place. Node writes one file as a path, and after an await as an address. */
+function places(rec: Recording): Id[] {
+  const first = new Map<string, Id>();
+  return rec.frames.map((f, i) => {
+    let { file } = f; if (/^(async )?file:/.test(file)) try { file = decodeURIComponent(new URL(file.replace('async ', '')).pathname); } catch {}
+    const k = `${f.name}\n${file}\n${f.line}`; if (!first.has(k)) first.set(k, i); return first.get(k)!;
+  });
+}
 /** The innermost code of the user in a stack, and the next one above it that is another place: a function of the same name can be another function. `ours`: the recorder itself works there, not code that it calls. */
-function code(rec: Recording, stack: Id): { at: Id; from: Id; ours: boolean } {
+function code(rec: Recording, same: Id[], stack: Id): { at: Id; from: Id; ours: boolean } {
   const s = rec.stacks[stack] ?? []; let at = -1;
   for (let i = s.length - 1; i >= 0; i--) {
     const f = rec.frames[s[i]];
     if (RECORDER.test(f.file)) { if (at < 0) return { at, from: -1, ours: true }; continue; }
     if (f.kind !== 'own' || f.file.startsWith('async node:') || f.file === 'v8/gc') continue; // v8/gc: how the recorder starts a collection
-    if (at < 0) at = s[i]; else if (f.line !== rec.frames[at].line || frameText(rec, s[i]) !== frameText(rec, at)) return { at, from: s[i], ours: false };
+    if (at < 0) at = same[s[i]]; else if (same[s[i]] !== at) return { at, from: same[s[i]], ours: false };
   }
   return { at, from: -1, ours: false };
 }
@@ -42,12 +50,12 @@ function union(open: [Us, Us][]) {
 }
 
 export function whole(g: Graph): Whole {
-  const { rec } = g, end = rec.meta.end, fns = new Map<string, Map<Id, Map<Id, Us>>>(); // function, caller, line of the function
-  const place = (at: Id, from: Map<Id, Us>, us: Us) => { const f = rec.frames[at], k = most(from); return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, k), fromShare: from.get(k)! / (us || 1), callers: from.size }; };
+  const { rec } = g, same = places(rec), end = rec.meta.end, fns = new Map<string, Map<Id, Map<Id, Us>>>(); // function, caller, line of the function
+  const place = (at: Id, from: Map<Id, Us>, us: Us) => { const f = rec.frames[at], known = new Map([...from].filter(([k]) => k >= 0)), k = known.size ? most(known) : -1; return { where: frameText(rec, at), file: f?.file ?? '', line: f?.line ?? 0, from: frameText(rec, k), fromShare: (from.get(k) ?? 0) / (us || 1), ...(known.size < from.size ? {} : { callers: from.size }) }; };
   let sampled = 0, unnamed = 0;
   for (const s of rec.samples) {
     if (offCpu(rec, s.stack)) continue;
-    const c = code(rec, s.stack); if (c.ours) continue;
+    const c = code(rec, same, s.stack); if (c.ours) continue;
     sampled += s.us; if (c.at < 0) { unnamed += s.us; continue; }
     // A sample has the line of the function in Node and Chrome, and the line that ran in Python.
     const f = rec.frames[c.at], k = `${f.file}\n${f.name}${rec.threads[s.thread]?.runtime === 'python' ? '' : `\n${f.line}`}`;
@@ -71,7 +79,7 @@ export function whole(g: Graph): Whole {
     for (let i = own.length - 1; i >= 0; i--) { until[i] = next.get(own[i].node) ?? Infinity; next.set(own[i].node, own[i].t0); }
     const by = new Map<string, { at: Id; from: Map<Id, [Us, Us][]>; what: string; by: string; waits: boolean; open: [Us, Us][]; names: Set<string>; cut: boolean }>();
     const put = (name: string, t0: Us, t1: Us, root: Id, stack: Id, waits: boolean) => {
-      const c = code(rec, stack), f = rec.frames[c.at], what = name.split(' ')[0].split('/').pop()!, owner = f || root < 0 ? '' : rec.roots[root].name, k = [what, f?.file, f?.name, f?.line, owner, waits].join('\n');
+      const c = code(rec, same, stack), f = rec.frames[c.at], what = name.split(' ')[0].split('/').pop()!, owner = f || root < 0 ? '' : rec.roots[root].name, k = [what, f?.file, f?.name, f?.line, owner, waits].join('\n');
       let e = by.get(k); if (!e) by.set(k, e = { at: c.at, from: new Map(), what, by: owner, waits, open: [], names: new Set(), cut: false });
       e.open.push([t0, t1]); e.names.add(name); const l = e.from.get(c.from); if (l) l.push([t0, t1]); else e.from.set(c.from, [[t0, t1]]); if (name.length >= LONGEST) e.cut = true;
     };
@@ -85,9 +93,10 @@ export function whole(g: Graph): Whole {
   };
   const rows = [...fns.values()].map(e => {
     const from = new Map([...e].map(([k, at]) => [k, [...at.values()].reduce((a, b) => a + b, 0)])), us = [...from.values()].reduce((a, b) => a + b, 0);
-    const row = place(most(e.get(most(from))!), from, us); // a line that this caller ran
+    const by = [...from].filter(([k]) => k >= 0), at = most(e.get(most(by.length ? new Map(by) : from))!); // a line that the caller with the most time ran
+    const row = place(at, from, us);
     const lines = [...new Set([...e.values()].flatMap(at => [...at.keys()].map(i => rec.frames[i].line)))].sort((a, b) => a - b);
-    if (lines.length > 1 && NO_NAME.test(rec.frames[most(e.get(most(from))!)].name)) row.where = row.where.replace(/:\d+\)$/, `, lines ${lines[0]} to ${lines.at(-1)})`);
+    if (lines.length > 1 && NO_NAME.test(rec.frames[at].name)) row.where = row.where.replace(/:\d+\)$/, `, lines ${lines[0]} to ${lines.at(-1)})`);
     return { ...row, us, share: us / sampled };
   });
   return { end, sampled, unnamed, code: rows.sort((a, b) => b.us - a.us), files: calls('fs'), commands: calls('child') };

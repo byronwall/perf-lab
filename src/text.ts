@@ -14,7 +14,7 @@ function mix(totals: Record<string, number>, most = 3) {
 /** Where the time of the whole recording is: what takes 5% or more, at most three lines of each. */
 function where(a: Analysis): string[] {
   const w = a.whole(), big = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3), n = (x: number) => x.toLocaleString('en');
-  const row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}${x.callers < 2 ? x.from && `, from ${x.from}` : x.fromShare <= 0.5 ? `, from ${x.callers} places` : x.from && `, mostly from ${x.from}`}`;
+  const row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}${x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : ''}`;
   const order = (x: Calls) => x.calls < 2 || x.waits ? '' : !x.overlap ? ', one after the other' : x.overlap <= 0.05 * x.calls ? `, one after the other but for ${n(x.overlap)}` : '';
   const which = (x: Calls) => x.calls < 2 || x.waits || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
   const calls = (k: string) => (x: Calls, i: number) => row(i ? '' : k, x, `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which(x)}${order(x)}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}`);
