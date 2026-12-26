@@ -90,6 +90,9 @@ test('compare: the load is every event that arrived, what it asked for, and how 
   assert.equal(said({ ...was, ahead: 1 }, kind(4, 0))[0], 'faster');
   const c = compareSides(was, kind(40, 0, { n: 30, open: 10 }));
   assert.deepEqual([c.each, c.outside, headline(c).title], [undefined, [40, 40], 'GET /x: 10 of 40 did not end, before 0 of 40']);
+  // The title names the kind with the most of them.
+  const y = compareSides({ ...was, roots: [...was.roots, ...kind(40, 0, { n: 9, name: 'job' }).roots] }, { ...kind(40, 0, { n: 30, open: 10 }), roots: [...kind(40, 0, { n: 30 }).roots, ...kind(40, 0, { n: 8, name: 'job' }).roots], open: { 'GET /x': 10, job: 1, '': 11 } });
+  assert.match(headline(y).title, /^GET \/x: 10 of 40 did not end/);
 });
 
 test('compare: what failed has no time, and a title that is true', () => {
