@@ -87,7 +87,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done; await heapsRead(o.out);
-    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? { texts: await native.end() } : native) });
+    if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? await native.end() : native) });
     return failed ? 1 : code;
   } finally {
     process.off('SIGINT', ctrlC); paced();

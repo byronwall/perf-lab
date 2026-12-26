@@ -28,7 +28,7 @@ function built(source: string, name: string, args: string[]) {
 /** The text of one process, or of one program of it: a part of an open file. */
 export type Text = { fd: number; at: number };
 /** `end`: after the program ended, the texts in the order in which their programs began. A second call gives the same. `close` comes last. */
-export type Sampler = { env: NodeJS.ProcessEnv; end: () => Promise<Text[]>; close: () => void };
+export type Sampler = { env: NodeJS.ProcessEnv; end: () => Promise<{ texts: Text[]; /** Why some are missing. */ failed?: string }>; close: () => void };
 
 /** The environment that loads the sampler, or why it cannot. While the program runs, the samples are in shared memory, which no search of files finds.
  *  Then the keeper (record/native/keeper.c) writes them to a file in `out` that has had no name since before the program began. So nothing is left when we are killed. */
@@ -44,9 +44,12 @@ export async function nativeEnv(out: string): Promise<Sampler | { failed: string
   k.stdin!.on('error', () => {}); k.stderr!.on('data', d => wrong += d);
   await Promise.race([over, new Promise<void>(ok => k.stdout!.on('data', d => { said += d; ok(); }))]);
   if (!said) { closeSync(fd); return { failed: `there is no memory for the samples (${wrong.trim() || 'the keeper ended'})` }; }
-  const texts = over.then(() => { if (k.exitCode !== 0) console.error(`perfly: samples are missing: ${wrong.trim() || 'their keeper was stopped'}`); return said.split('\n').slice(1, -1).map(at => ({ fd, at: +at })); });
+  const ended = over.then(() => {
+    const failed = k.exitCode === 0 ? undefined : `samples are lost, because ${wrong.trim() || 'the process that keeps them was stopped'}`; if (failed) console.error(`perfly: ${failed}`);
+    return { texts: said.split('\n').slice(1, -1).map(at => ({ fd, at: +at })), failed };
+  });
   return { env: { DYLD_INSERT_LIBRARIES: [lib, process.env.DYLD_INSERT_LIBRARIES].filter(Boolean).join(':'), PERFLY_SAMPLES: name }, close: () => closeSync(fd),
-    end: () => { k.stdin!.end(); return texts; } };
+    end: () => { k.stdin!.end(); return ended; } };
 }
 
 type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The register x1, and when it was first seen so. */ x1: number; since: number };
