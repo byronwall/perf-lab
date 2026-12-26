@@ -10,7 +10,7 @@ export type Declared = { /** As the file declares it: it can be exported with an
 
 /** One file, with what each name in it means. No other file is read. */
 export function names(file: string) {
-  const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] };
+  const options: ts.CompilerOptions = { allowJs: true, lib: ['lib.esnext.d.ts'], noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] };
   const program = ts.createProgram([file], options, hostOf(options));
   const source = program.getSourceFile(file); if (!source) return () => undefined;
   const checker = program.getTypeChecker(), lineOf = (n: ts.Node) => source.getLineAndCharacterOfPosition(n.getStart()).line + 1;
@@ -76,6 +76,6 @@ export function names(file: string) {
     // The top level of a module is a function that begins at 0.
     const fn = view && ran(view.code) && (functionAt(view) ?? (view.inside && view.line + view.column === 0 ? source : undefined)), s = top ? exported(name) : fn ? (view.inside ? within(fn, name) : around(fn, name, view.hidden)) : undefined, d = s && (s.valueDeclaration ?? s.declarations?.[0]);
     if (!d || d.getSourceFile() !== source) return;
-    const code = placesOf({ source, meaning, uses }, s, d); return { name: s.name, line: lineOf(d), adds: [...new Set(code.places.map(p => p.line))], code };
+    const code = placesOf({ source, checker, isLibrary: f => program.isSourceFileDefaultLibrary(f), meaning, uses }, s, d); return { name: s.name, line: lineOf(d), adds: [...new Set(code.places.map(p => p.line))], code };
   };
 }

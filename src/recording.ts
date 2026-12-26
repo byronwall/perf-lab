@@ -163,10 +163,11 @@ export type Place = {
   /** Its lines, and those of the functions inside it. */ lines: Lines; inner: Lines[];
   /** The lines on which V8 can say that it begins. */ begins: Lines;
   /** Names of other functions that begin there. `unclear`: one of them cannot be told from this one. */ beside: string[]; unclear: boolean;
-  /** Only when the function can run without adding: what shows that it came to the part that adds. `calls` are made nowhere else in it. */
+  /** Those of its first and last line where another function with the same name has code too. */ mixed: number[];
+  /** Only when the function can run without adding: what shows that it came to the line that adds. `calls` are made nowhere else in it. */
   only?: { calls: string[]; /** Lines with no other code of the function. */ lines: Lines };
 };
-export type Places = { places: Place[]; /** The file exports the variable, or hands it on. So other code can add to it, and no list of places is whole. */ outside: boolean; /** The function that has the variable, when it is not at the top level. */ around?: Place };
+export type Places = { places: Place[]; /** Why the list may not be whole, or a place may not add: a use of the variable that is not followed. Then no event is named. */ why?: string; /** The function that has the variable, when it is not at the top level. */ around?: Place };
 
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
 export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
