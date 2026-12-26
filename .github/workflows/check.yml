@@ -27,6 +27,7 @@ jobs:
           python-version: '3.14'
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
-      - run: pnpm test
+      # One file at a time: the tests read times from real recordings, and this runner has 3 cores.
+      - run: node --test --test-concurrency=1 'test/*.test.ts'
       - name: Check the package contents
         run: npm pack --dry-run
