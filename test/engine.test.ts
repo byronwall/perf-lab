@@ -648,3 +648,21 @@ test('many calls of readFile, one after the other: the calls are one finding, an
   assert.equal(fs.find(x => x.kind === 'own-code')!.title, 'job runs its own code for 11 ms of 41 ms.');
   assert.equal(fs.filter(x => x.kind === 'many-waits' || x.kind === 'serial-awaits').length, 1);
 });
+
+test('a hundred calls of readFile side by side: the code that handles the answers is own code, also in a queue behind many runs', () => {
+  // One run starts 100 calls, 0.02 ms each: 2 ms, and 1.5 ms of it is in the calls. All answers are there at 3 ms. Then, for each call, 0.1 ms of the
+  // runtime and 1 ms of the program: 113 ms. By hand, own code is 100.5 ms: the calls have the rest, also the last one, which has no end.
+  const b = builder(), R = b.root('job', 0, 113), u = b.entry(R, 0), cs: number[] = [], hs: number[] = [];
+  for (let k = 0; k < 100; k++) {
+    const at = k * 0.02, T = 3 + k * 1.1, p = b.promise(R, at + 0.005, u), a = b.io(R, 'fs', at + 0.01, 3, u), h = b.reaction(R, at + 0.018, u, p);
+    b.settle(p, T + 0.1, a); cs.push(a); hs.push(h);
+    b.rec.spans.push({ name: `readFile f${k}`, root: R, parent: -1, node: u, t0: ms(at), t1: k === 99 ? ms(113) : ms(T + 0.1), back: ms(at + 0.015), attrs: { io: 'fs' }, ...(k === 99 ? { open: true as const } : {}) });
+  }
+  b.run(u, 0, 2);
+  for (let k = 0; k < 100; k++) { const T = 3 + k * 1.1; b.run(cs[k], T, T + 0.1); b.run(hs[k], T + 0.1, T + 1.1); }
+  Object.assign(b.rec.roots[R], { first: u, last: hs[99] });
+  const fs = analyze(b.done()).findings(), cost = (kind: string) => fs.filter(f => f.kind === kind).reduce((us, f) => us + f.cost[0].us, 0) / 1000;
+  near(cost('own-code'), 100.5, 0.1, 'the handlers');
+  assert.ok(cost('own-code') + cost('many-waits') <= 113.1, 'no time is counted twice');
+  assert.ok(fs.some(f => f.kind === 'many-waits' && f.evidence.some(e => e.text === '1 of the calls had no answer when the recording ended.')));
+});
