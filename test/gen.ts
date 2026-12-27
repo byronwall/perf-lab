@@ -25,7 +25,7 @@ export type Result = { rec: Recording; truth: Path[]; elapsed: number[]; waits: 
 export function simulate(w: World, mods: Mods = {}): Result {
   const rec: Recording = {
     meta: { title: 'generated', command: '', date: '', end: 0, machine: '', gaps: [] }, threads: [{ name: 'main', pid: 1, runtime: 'node', loop: true }],
-    roots: [], nodes: [], runs: [], resources: w.resources.map((r, i) => ({ name: `res${i}`, kind: r.kind, capacity: mods.cap?.get(i) ?? r.capacity })), holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [],
+    roots: [], nodes: [], runs: [], resources: w.resources.map((r, i) => ({ name: `res${i}`, kind: r.kind, capacity: mods.cap?.get(i) ?? r.capacity })), holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [],
   };
   type Task = { t: number; seq: number; node: Id; go: () => void };
   const { nodes, roots, holds } = rec, macro: Task[] = [], micro: Task[] = [];

@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -30,6 +30,8 @@ export type Seg = {
   span?: readonly [Us, Us];
   /** In a wait for another root: the root that handed over at the end of the wait, and the stack of the node that did so. */
   via?: { root: Id; stack: Id };
+  /** On code of the root: how long the recorder itself worked in it. That time is the segment of cause `recorder` after this one, so the code lasted from t0 to t1 + ours. */
+  ours?: Us;
   known: Known | 'none';
   /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
   stall: Us;
@@ -54,6 +56,31 @@ export type Ledger = {
   cpu: Us; cpuOnPath: Us;
   off: Off[];
 };
+
+/** The ledger with the recorder's own work taken out of the root's code: what ran on the path, and what ran while the path was in the queue
+ *  behind it (`self`). Each segment that has some becomes two: the code, and after it one of cause `recorder` with all of that work, which
+ *  lay anywhere in the time of both (`span`). Time behind the code of another root is not divided. */
+export function without(g: Graph, L: Ledger): Ledger {
+  const { rec } = g; if (!rec.recorder.length) return L;
+  const segs: Seg[] = [], totals = { ...L.totals }; let took = 0, onPath = 0;
+  /** A segment that is the sum of many runs has the part that the recorder had of the root's runs in that time. */
+  const part = (s: Seg, [a, b]: readonly [Us, Us]): Us => {
+    let us = 0, all = 0;
+    for (let i = runAfter(g, s.thread, a); i < g.trAt[s.thread + 1] && rec.runs[i].t0 < b; i++) { const r = rec.runs[i], x = Math.max(r.t0, a), y = Math.min(r.t1, b); if (y > x && rec.nodes[r.node].root === s.by.root) { all += y - x; us += recorderIn(rec, s.thread, x, y); } }
+    return all ? Math.round((s.t1 - s.t0) * us / all) : 0;
+  };
+  for (const s of L.segs) {
+    const ours = (s.cause === 'run' || s.cause === 'self') && !s.via && s.thread >= 0 ? s.span ? part(s, s.span) : recorderIn(rec, s.thread, s.t0, s.t1) : 0;
+    if (!ours) { segs.push(s); continue; }
+    const cut = s.t1 - ours; took += ours; totals[s.cause]! -= ours; if (s.cause === 'run') onPath += ours;
+    if (cut > s.t0) segs.push({ ...s, t1: cut, ...(s.span ? {} : { ours }) });
+    segs.push({ ...s, t0: cut, cause: 'recorder', span: s.span ?? [s.t0, s.t1], known: 'inferred' });
+  }
+  if (!took) return L;
+  totals.recorder = took; for (const c of ['run', 'self'] as const) if (!totals[c]) delete totals[c];
+  let cpu = L.cpu; for (let i = g.rnAt[L.root]; i < g.rnAt[L.root + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = rec.runs[g.nr[j]], a = Math.max(r.t0, L.t0), b = Math.min(r.t1, L.t1); if (b > a) cpu -= recorderIn(rec, r.thread, a, b); }
+  return { ...L, segs, totals, cpu: Math.max(cpu, L.cpuOnPath - onPath), cpuOnPath: L.cpuOnPath - onPath };
+}
 
 type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
 const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;

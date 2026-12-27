@@ -20,6 +20,8 @@ export type Recording = {
   stacks: Id[][];
   /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
   samples: Sample[];
+  /** When the recorder's own work took the thread, from samples. It is in no sample above. Only the recorder for Node tells it: see `Meta.apart`. Sorted by thread, then t. */
+  recorder: Omit<Sample, 'stack'>[];
   /** Sorted by thread, then t. */
   memory: Memory[];
   /** What made objects on the heap, over the whole recording. Sampled, so the bytes are an estimate. */
@@ -42,6 +44,8 @@ export type Meta = {
   noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** The recorder of at least one process told how long its own work took. Absent: that time is not known, and it is in the code of the program. */
+  apart?: true;
   /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
   pace?: [t: Us, loop: number, made?: number][];
 };
@@ -103,7 +107,7 @@ export type Hold = { resource: Id; /** The root that asked. */ root: Id; request
 export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number>; /** Where the call was made. The recorder for Node has it. */ stack?: Id };
-export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
+export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys'; /** Where the code of a lambda or a generator expression of Python begins. `line` is the one that ran. */ def?: number };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
 /** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
@@ -142,6 +146,6 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
  *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };

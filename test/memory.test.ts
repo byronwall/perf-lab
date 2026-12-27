@@ -52,7 +52,7 @@ test('memory: what each event allocated, what the heap held, and who allocated i
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
 
-const blank = { meta: { end: 1000 }, roots: [], nodes: [], runs: [], samples: [], allocs: [], frames: [], stacks: [], kept: [] };
+const blank = { meta: { end: 1000 }, roots: [], nodes: [], runs: [], samples: [], recorder: [], allocs: [], frames: [], stacks: [], kept: [] };
 /** A recording by hand: heaps in MB, read at each time, and full collections that left so much. */
 function hand(threads: { read: [number, number][]; left: [number, number][] }[]) {
   return memory({

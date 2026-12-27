@@ -59,7 +59,7 @@ const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/
 
 function explain(dir: string) {
   const a = analyze(load(dir));
-  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept }, null, 1));
+  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), cpu: a.hot(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept }, null, 1));
   else say(overview(a, o.all ? Infinity : 6));
   return a;
 }

@@ -2,7 +2,7 @@
  *
  *  It never says why a time changed, for two recordings cannot show that. Every number here is read from the recordings. The one estimate is `machine`, and it says so.
  *  The terminal, `--json`, the page and the picture print the words and numbers of one `Comparison`. None of them has a rule of its own. */
-import { CAUSE_TEXT, CAUSES, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
+import { CAUSE_TEXT, CAUSES, ledger, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
 import type { Meta } from './recording.ts';
 
 type Two<T = number> = [before: T, after: T];
@@ -74,7 +74,7 @@ function thing(a: Analysis, name: string, s: Seg): string {
   if (s.via) return `other|${roots[s.via.root].name}`;
   if (s.cause === 'queued') return `queue|${s.by.root >= 0 ? roots[s.by.root].name : ''}`;
   if (s.cause === 'gc' || s.cause === 'threadpool') return s.cause;
-  return `${s.cause === 'run' || s.cause === 'self' ? 'own' : s.cause === 'unknown' ? 'unknown' : 'wait'}|${name}`;
+  return `${s.cause === 'run' || s.cause === 'self' ? 'own' : s.cause === 'unknown' || s.cause === 'recorder' ? s.cause : 'wait'}|${name}`;
 }
 const about = (a: Analysis, f: Finding): string | undefined => {
   const name = a.rec.roots[f.exemplar]?.name ?? '', rest = f.key.slice(f.key.indexOf('|') + 1);
@@ -91,7 +91,7 @@ const about = (a: Analysis, f: Finding): string | undefined => {
     default: return undefined; // time before a request began, or beside its path: no ledger has it, so the two sides cannot be compared
   }
 };
-const CAUSE: Record<string, Cause> = { process: 'process', lock: 'lock', pool: 'pool', other: 'shared', queue: 'queued', gc: 'gc', threadpool: 'threadpool', own: 'run', unknown: 'unknown', wait: 'net' };
+const CAUSE: Record<string, Cause> = { process: 'process', lock: 'lock', pool: 'pool', other: 'shared', queue: 'queued', gc: 'gc', threadpool: 'threadpool', own: 'run', unknown: 'unknown', recorder: 'recorder', wait: 'net' };
 function nameOf(key: string): string {
   const k = key.indexOf('|'), kind = k < 0 ? key : key.slice(0, k), who = k < 0 ? '' : key.slice(k + 1);
   switch (kind) {
@@ -102,6 +102,7 @@ function nameOf(key: string): string {
     case 'wait': return `Waits of ${who}`;
     case 'process': return `${who} waits for another process`;
     case 'unknown': return `Unknown time in ${who}`;
+    case 'recorder': return `Work of perfly itself in ${who}`;
     case 'gc': return 'Garbage collection';
     default: return 'Queue of the thread pool';
   }
@@ -121,7 +122,7 @@ function callsOf({ rec }: Analysis): Map<number, Counts> {
 }
 
 /** Keys of time that belongs to one kind. */
-const OWN = /^(?:own|wait|unknown|process)\|(.*)$/s;
+const OWN = /^(?:own|wait|unknown|process|recorder)\|(.*)$/s;
 type Counts = Record<string, number>;
 const count = (c: Counts, k: string, n = 1) => { c[k] = (c[k] ?? 0) + n; };
 /** How events from outside came. `every`: mean time from one to the next. `idle`: how long nothing was at work before one came, as the median and the 90% value; 0 when something was. `together`: how many were at work when one came, with itself. */
@@ -129,10 +130,11 @@ type Load = { came: number; every?: number; idle?: Two; together: number; most: 
 type Ended = { us: number; totals: Partial<Record<Cause, number>>; calls: Counts; /** Its time that only its kind can have, by thing. */ own: Counts };
 type Kind = { ended: Ended[]; failed: number; open: number; inner: number; load?: Load; /** What events from outside asked for. */ asks: Counts; /** Of all that ended and have one. */ status: Counts };
 /** All that is read from one recording. */
-export type Side = { title: string; command: string; machine: string; noted: NonNullable<Meta['noted']>; python: boolean;
+export type Side = { title: string; command: string; machine: string; noted: NonNullable<Meta['noted']>; python: boolean; /** The other recording tells the time of perfly itself and this one does not, or the other way round. */ joined: boolean;
   /** For each of the two fixed pieces of work: how long it took each time, sorted. */ pace: number[][]; load?: Load; /** Events from outside that ended, failed or not, and the time that all events lost to what kinds share. */ ended: number; shared: Counts; kinds: Map<string, Kind>; found: { key: string; id: string; title: string; us: number }[] };
 
-export function side(a: Analysis): Side {
+/** `joined`: the other recording does not tell the time of the recorder itself, so here too it stays in the code of the program. */
+export function side(a: Analysis, joined = false): Side {
   const { roots, meta, threads } = a.rec, kinds: Side['kinds'] = new Map(), shared: Counts = {}, calls = callsOf(a);
   const of = (name: string) => kinds.get(name) ?? kinds.set(name, { ended: [], failed: 0, open: 0, inner: 0, asks: {}, status: {} }).get(name)!;
   roots.forEach((r, i) => {
@@ -140,7 +142,7 @@ export function side(a: Analysis): Side {
     if (r.t1 < 0) { k.open++; return; }
     if (r.attrs.status !== undefined) count(k.status, `${r.attrs.status}`);
     // What a failed event waited for is its loss too, and the event that it waited behind can be of any kind.
-    const L = a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
+    const L = joined ? ledger(a.rec, i) : a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
     if (r.failed) { k.failed++; return; }
     k.ended.push({ us: r.t1 - r.t0, totals: L.totals, calls: calls.get(i) ?? {}, own });
   });
@@ -149,7 +151,7 @@ export function side(a: Analysis): Side {
   const load = (l: typeof came): Load | undefined => { if (!l.length) return; const idle = sorted(l.flatMap(x => x.idle ?? [])); return { came: l.length, every: l.length > 1 ? (l.at(-1)!.t - l[0].t) / (l.length - 1) : undefined, idle: idle.length ? [at(idle, 0.5), at(idle, 0.9)] : undefined, together: mean(l.map(x => x.together)), most: l.reduce((m, x) => Math.max(m, x.together), 0) }; };
   for (const [name, k] of kinds) k.load = load(came.filter(x => x.name === name));
   const pace = meta.pace ?? [];
-  return { title: meta.title, command: meta.command, machine: meta.machine, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds,
+  return { title: meta.title, command: meta.command, machine: meta.machine, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds,
     found: a.findings().flatMap(f => { const key = f.minor ? undefined : about(a, f); return key === undefined ? [] : [{ key, id: f.id, title: f.title, us: sum(f.cost.map(c => c.us)) }]; }) };
 }
 
@@ -203,7 +205,7 @@ export const countsOf = (x: Change): Pair[] => { const p = (what: string, v: Two
 /** The same without `ran`, such as "ended well 40 → 0, failed 0 → 40". */
 export const endsNote = (x: Change) => countsOf(x).slice(1).map(sayPair).join(', ');
 
-export const compare = (before: Analysis, after: Analysis): Comparison => compareSides(side(before), side(after));
+export const compare = (before: Analysis, after: Analysis): Comparison => { const joined = !before.rec.meta.apart !== !after.rec.meta.apart; return compareSides(side(before, joined), side(after, joined)); };
 export function compareSides(A: Side, B: Side): Comparison {
   const both = <T>(f: (s: Side) => T): Two<T> => [f(A), f(B)], none: Kind = { ended: [], failed: 0, open: 0, inner: 0, asks: {}, status: {} };
   // The fixed work, at five places of its spread. It always holds 1: the machine can also have been the same.
@@ -240,7 +242,7 @@ export function compareSides(A: Side, B: Side): Comparison {
   const inner = changes.filter(x => !x.load && x.ran[0] && x.ran[1] && far(x.ran[0] / (A.load?.came ?? 1), x.ran[1] / (B.load?.came ?? 1))).map(x => `${x.name} ran ${num(x.ran[1])} times inside other events, before ${num(x.ran[0])}`);
   const more = x ? [...lines(x).slice(1), ...changes.slice(1).flatMap(y => lines(y).filter(s => s !== medians(y))), ...inner] : [], most = 4;
   const old = both(s => !s.noted.length || s.noted.some(p => !p.settings)), noted = old[0] || old[1] ? ` The ${old[0] && old[1] ? 'two recordings are' : old[0] ? 'first recording is' : 'second recording is'} from before perfly noted settings such as NODE_OPTIONS, so a difference there is not shown.` : '', hidden = !old[0] && !old[1] && (A.noted.some(p => Object.keys(p.marks ?? {}).length) || B.noted.some(p => Object.keys(p.marks ?? {}).length)) ? ' "(not stored)" is a value that can be a path or a secret.' : '';
-  const limits = `${NOT_WHY}: it does not compare the code, the data, the order of the events, most environment variables, or what other services did.${noted}${hidden}${A.python || B.python ? ' In Python, only calls that took 0.1 ms or more are counted.' : ''}`;
+  const limits = `${NOT_WHY}: it does not compare the code, the data, the order of the events, most environment variables, or what other services did.${noted}${hidden}${A.joined ? ' One recording does not tell the work of perfly itself, so in both it is in the own code.' : ''}${A.python || B.python ? ' In Python, only calls that took 0.1 ms or more are counted.' : ''}`;
   const machine = !pace ? 'not measured, so nothing here says how much of a change it can make.' : `${work.length > 1 ? 'two fixed pieces of CPU work' : 'a fixed piece of CPU work'} took ${pace.map(r => r.toFixed(2)).join(' to ')} times as long in the second recording (measured ${num(A.pace[0].length)} and ${num(B.pace[0].length)} times). "Machine alone" is the median before, times that. It is an estimate: the disk, the network and a busy machine can change a time more.`;
   return { titles: both(s => s.title), title: x ? lines(x)[0] ?? x.name : 'Nothing ran in either recording', first: x?.name, more: more.length > most ? [...more.slice(0, most - 1), `${more.length - most + 1} more like these, below`] : more, limits, machine, pace, differs, changes, lost };
 }

@@ -2,9 +2,10 @@
 import type { Recording, Id, Us, Hold, Resource } from '../recording.ts';
 
 /** What a root waits for at one instant. `self` is time queued behind the root's own other code; `queued` is behind anything else.
+ *  `recorder` is the work of perfly itself, which `run` does not have.
  *  `lock`, `pool`, `shared`, `request` and `process` (a message from another process) are waits for another root's work. `io` is I/O of kind `other`. */
-export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'unknown';
-export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'unknown'];
+export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'recorder' | 'unknown';
+export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'recorder', 'unknown'];
 
 /** A recorded resource, or one the graph proves: a home-made lock or pool, or the libuv thread pool. */
 export type Res = Resource & { inferred: boolean; /** For a home-made lock or pool: the frame that waits. */ site: Id };
@@ -149,6 +150,14 @@ export function spot(g: Graph, stack: Id, wait = false): { frame: Id; text: stri
 export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n), g.rec.nodes[n].kind === 'timer' || g.rec.nodes[n].kind === 'io')?.text ?? '';
 /** A sample that is not work: the thread was off the CPU. */
 export const offCpu = (rec: Recording, stack: Id): boolean => { const s = rec.stacks[stack]; return !!s?.length && rec.frames[s[s.length - 1]].name === '(off CPU)'; };
+
+/** How long the recorder itself had a thread between a and b. */
+export function recorderIn({ recorder }: Recording, thread: Id, a: Us, b: Us): Us {
+  let lo = 0, hi = recorder.length, us = 0;
+  while (lo < hi) { const m = (lo + hi) >> 1, x = recorder[m]; if (x.thread < thread || (x.thread === thread && x.t <= a)) lo = m + 1; else hi = m; }
+  for (; lo < recorder.length && recorder[lo].thread === thread && recorder[lo].t - recorder[lo].us < b; lo++) us += Math.min(recorder[lo].t, b) - Math.max(recorder[lo].t - recorder[lo].us, a);
+  return us;
+}
 
 /** The last run of node n that starts before t. */
 export function runBefore(g: Graph, n: Id, t: Us): Id {

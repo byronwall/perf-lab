@@ -40,6 +40,8 @@ const now = () => performance.now();
 const START = ATTACH ? now() : 0, ORIGIN = performance.timeOrigin;
 const us = ms => Math.round((ORIGIN + ms) * 1000);
 const gaps = [];
+/** Gives a wrapper the name, the length and the other properties of the call that it stands for. */
+const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescriptors(f));
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
@@ -122,11 +124,12 @@ function release(h) { if (h != null && h >= 0) put(RELEASE, h, 0, 0, now()); }
 /** A file was opened for writing, or that failed. The handle of a promise is not known: nothing is attached to it. */
 function opened(s, fd) { if (s < 0) return; if (fd === undefined) delete spans[s].attrs.write; else writers.set(fd, { s, t: now() }); }
 let within = false; // a call of `fs` that is made by another one, such as the open of writeFile
-/** Wraps a call that returns a promise or takes a callback last, and times it as a named part. With no label, the call is not recorded. */
+/** Wraps a call that returns a promise or takes a callback last, and times it as a named part. With no label, the call is not recorded.
+ *  Each wrapper that passes a call on is written as `perflyCall`: the profiler shows that name, also when the program sees the name of the call. */
 const writers = new Map(); // by number, each file that is open for writing: its span, and since when
 function timed(owner, method, label) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
-  const w = { [method](...a) {
+  const w = { perflyCall(...a) {
     if (writing || within) return f.apply(this, a);
     const l = label(a, this); if (!l) return f.apply(this, a);
     const s = openSpan(l[0], l[1]); if (s >= 0 && l[2]) after.set(s, l[2]); const cb = a.at(-1), end = () => closeSpan(s), fs = l[1].io === 'fs';
@@ -138,8 +141,8 @@ function timed(owner, method, label) {
     if (id === undefined || settled.has(id)) end(); if (id !== undefined) ends.set(id, s);
     if (!made) settled.clear();
     return r;
-  } }[method];
-  Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
+  } }.perflyCall;
+  like(w, f); w.__perf = true; owner[method] = w;
 }
 
 // ---- what a file call or a command is about. It is decided once, at the call, and never again from the name. ----
@@ -205,7 +208,7 @@ let sent = {}, statements = 0;
 const sqlOf = q => { const t = typeof q === 'string' ? q : field(q, 'text'); return typeof t === 'string' && t.trim() ? t : 'a statement'; };
 function query(owner, method, of) {
   const f = owner?.[method]; if (typeof f !== 'function' || f.__perf) return;
-  const w = { [method](...a) {
+  const w = { perflyQuery(...a) {
     if (writing) return f.apply(this, a);
     const [text, db] = of(this, a), more = sent.mark === count && sent.text === text && sent.db === db, t = now();
     if (!more) sent = { text, db, mark: -1, s: openSpan(text, { io: 'db', db: idOf(db), times: 0, us: 0 }, ++statements <= MOST_STATEMENTS) };
@@ -213,8 +216,8 @@ function query(owner, method, of) {
     try { return f.apply(this, a); } finally {
       if (x.s >= 0 && !writing) { const e = now(), k = spans[x.s].attrs; k.times++; k.us += (e - t) * 1000; if (more && x.mark === count) cur[at - 1] = e; else put(SPANEND, x.s, 0, 0, e); x.mark = count; }
     }
-  } }[method];
-  Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); w.__perf = true; owner[method] = w;
+  } }.perflyQuery;
+  like(w, f); w.__perf = true; owner[method] = w;
 }
 
 function hooks() {
@@ -224,7 +227,7 @@ function hooks() {
     const r = openRoot('http', `${q.method} ${url(q.url)}`, { url: q.url }, q.headers['x-perfly-root']);
     inRoot.enterWith(r); inSpan.enterWith(-1);
     // Nobody waits for the end of an event stream. It is usable when it opens.
-    const head = s.writeHead; s.writeHead = function (...a) { const out = head.apply(this, a); if (/^content-type: *text\/event-stream/im.test(s._header)) { roots[r].attrs.stream = 'open'; closeRoot(r, false); } return out; };
+    const head = s.writeHead; s.writeHead = like({ perflyCall(...a) { const out = head.apply(this, a); if (/^content-type: *text\/event-stream/im.test(s._header)) { roots[r].attrs.stream = 'open'; closeRoot(r, false); } return out; } }.perflyCall, head);
     s.once('finish', () => { roots[r].attrs.status = s.statusCode; closeRoot(r, s.statusCode >= 500); });
     s.once('close', () => { if (!s.writableFinished && !roots[r].done) { roots[r].attrs.closed = 'by the client'; closeRoot(r, true); } });
   });
@@ -257,29 +260,29 @@ function hooks() {
     return [text, attrs];
   }); });
   attempt('Closed files', () => { for (const m of ['close', 'closeSync']) {
-    const f = fs[m], w = { [m](...a) { const o = writers.get(a[0]); if (o && !writing) { writers.delete(a[0]); spans[o.s].attrs.open = Math.round((now() - o.t) * 1000); } return f.apply(this, a); } }[m];
+    const f = fs[m], w = { perflyCall(...a) { const o = writers.get(a[0]); if (o && !writing) { writers.delete(a[0]); spans[o.s].attrs.open = Math.round((now() - o.t) * 1000); } return f.apply(this, a); } }.perflyCall;
     Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); fs[m] = w;
   } });
   attempt('Child processes', () => {
-    const P = get('child_process').ChildProcess.prototype, spawn = P.spawn, w = { spawn(...a) {
+    const P = get('child_process').ChildProcess.prototype, spawn = P.spawn, w = { perflyCall(...a) {
       if (writing || typeof field(this, 'once') !== 'function') return spawn.apply(this, a);
       const o = a[0], c = command(o), s = openSpan(c.text, c.attrs), r = ref(), env = field(o, 'envPairs');
       if (r && Array.isArray(env) && !isProxy(env)) env.push(`PERFLY_ROOT=${r}`);
       let input; this.once('exit', code => closeSpan(s, { exit: code ?? 'signal', ...(input?.bytesWritten || input?.writableLength ? {} : keyOf(c, field(o, 'stdio'))) })); this.once(errorMonitor, () => closeSpan(s));
       try { const out = spawn.apply(this, a); input = this.stdin; if (s >= 0 && this.pid) spans[s].attrs.pid = this.pid; return out; } catch (e) { closeSpan(s); throw e; }
-    } }.spawn;
+    } }.perflyCall;
     Object.defineProperties(w, Object.getOwnPropertyDescriptors(spawn)); P.spawn = w;
   });
   attempt('Commands that the program waits for', () => {
     // execSync, execFileSync and spawnSync all end here, where Node has read the options of the program, once.
     const warn = process.emitWarning, held = []; let B; process.emitWarning = (...a) => { held.push(a); }; try { B = process.binding('spawn_sync'); } finally { process.emitWarning = warn; }
-    if (held.length) { const b = process.binding; process.binding = function (...a) { process.binding = b; for (const h of held) process.emitWarning(...h); return b.apply(this, a); }; } // with --pending-deprecation the first use warns: that is the program's
-    const f = B.spawn, w = { spawn(o) {
+    if (held.length) { const b = process.binding; process.binding = like({ perflyCall(...a) { process.binding = b; for (const h of held) process.emitWarning(...h); return b.apply(this, a); } }.perflyCall, b); } // with --pending-deprecation the first use warns: that is the program's
+    const f = B.spawn, w = { perflyWait(o) { // the profiler shows this name: the thread waits for the child here
       if (writing) return f.call(this, o);
       const c = command(o), s = openSpan(c.text, c.attrs), k = keyOf(c, o.stdio); let r;
       try { return r = f.call(this, o); } finally { closeSpan(s, { exit: r?.error ? 'error' : r?.status ?? 'signal', ...k }); }
-    } }.spawn;
-    B.spawn = w; whole = true;
+    } }.perflyWait;
+    B.spawn = like(w, f); whole = true;
   });
   attempt('SQLite statements', () => {
     // Some versions of Node warn when it is loaded. We load it for every program, so the warning waits until the program uses it.
@@ -287,11 +290,11 @@ function hooks() {
     let q; process.emitWarning = (...a) => { held.push(a); }; try { q = get('node:sqlite'); } finally { process.emitWarning = warn; }
     if (!q) return;
     const sql = new WeakMap(), D = q.DatabaseSync.prototype, prep = D.prepare, store = D.createTagStore; let tags = false;
-    D.prepare = function (t, ...a) { late(); const s = prep.call(this, t, ...a); sql.set(s, [t, this]); return s; };
+    D.prepare = like({ perflyQuery(t, ...a) { late(); const s = prep.call(this, t, ...a); sql.set(s, [t, this]); return s; } }.perflyQuery, prep);
     query(D, 'exec', (d, a) => { late(); return [sqlOf(a[0]), d]; });
     for (const m of ['applyChangeset', 'deserialize']) query(D, m, d => [m, d]);
     for (const m of ['all', 'get', 'run', 'iterate']) query(q.StatementSync.prototype, m, s => sql.get(s) ?? ['statement', q]);
-    if (store) D.createTagStore = function (...a) { const s = store.apply(this, a); if (!tags) { tags = true; for (const m of ['all', 'get', 'run', 'iterate']) query(Object.getPrototypeOf(s), m, (x, a) => [a[0]?.join?.('?') ?? 'statement', x]); } return s; };
+    if (store) D.createTagStore = like({ perflyQuery(...a) { const s = store.apply(this, a); if (!tags) { tags = true; for (const m of ['all', 'get', 'run', 'iterate']) query(Object.getPrototypeOf(s), m, (x, a) => [a[0]?.join?.('?') ?? 'statement', x]); } return s; } }.perflyQuery, store);
   });
   syncBuiltinESMExports();
 
@@ -300,15 +303,15 @@ function hooks() {
     pg(pg) { timed(pg.Client.prototype, 'query', (a, c) => [sqlOf(a[0]), { io: 'db', db: idOf(`${c.host}:${c.port}/${c.database}`) }]); },
     'pg-pool'(P) {
       const C = P.prototype.connect, pools = new WeakMap();
-      P.prototype.connect = function (cb) {
+      P.prototype.connect = like({ perflyCall(cb) {
         if (!pools.has(this)) pools.set(this, resource('pg pool', 'pool', this.options.max));
-        const h = ask(pools.get(this)), got = c => { grant(h); const rel = c.release; c.release = function (...a) { release(h); c.release = rel; return rel.apply(this, a); }; return c; };
+        const h = ask(pools.get(this)), got = c => { grant(h); const rel = c.release; c.release = like({ perflyCall(...a) { release(h); c.release = rel; return rel.apply(this, a); } }.perflyCall, rel); return c; };
         if (cb) return C.call(this, (e, c, d) => { if (c) { got(c); d = c.release; } cb(e, c, d); });
         return C.call(this).then(got);
-      };
+      } }.perflyCall, C);
     },
   };
-  attempt('Database libraries', () => { const load = Module._load; Module._load = function (name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; }; });
+  attempt('Database libraries', () => { const load = Module._load; Module._load = like({ perflyCall(name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; } }.perflyCall, load); });
 }
 
 // ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
@@ -427,7 +430,7 @@ function compact(nodes, runs, roots, spans) {
 }
 
 function build(end, last) {
-  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
+  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], recorder = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url, folder = u => new URL(u, home).href.replace('file://', ''), OURS = folder('.'), SDK = folder('../sdk/'), mine = f => frames[f].file.startsWith(OURS);
   const frame = (name, file, line) => {
     file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
@@ -524,20 +527,29 @@ function build(end, last) {
     // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
     const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } const own = l.some(mine); const s = own ? -1 : stackOf(l); memo.set(id, s); return s; };
-    t = p.startTime; p.samples.forEach((id, i) => { const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return; const s = path(id); if (s >= 0) samples.push({ thread: T, t: Math.round(t + shift + next), us: next, stack: s }); });
+    // A sample is the recorder's own work when its innermost frame of the recorder is no wrapper and no code of the program is above it. All other samples
+    // stay, without the recorder's frames. The profiler has no frame for a statement of SQLite: its time is in `perflyQuery` itself.
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); }
+      const i = l.findLastIndex(f => mine(f) || frames[f].file === 'node:internal/async_hooks'), above = l.slice(i + 1), at = i >= 0 && mine(l[i]) ? frames[l[i]].name : '', passes = above.some(f => frames[f].kind !== 'sys') || at === 'perflyQuery' || at === 'perflyCall' && above.length > 0, waits = at === 'perflyWait';
+      const s = i < 0 ? stackOf(l) : passes ? stackOf(l.filter(f => !mine(f))) : waits ? stackOf([...l.filter(f => !mine(f)), frame('(off CPU)', '', 0)]) : -1; memo.set(id, s); return s; };
+    const last = us(end); // the profiler goes on while the recording is made, and that is no time of the program
+    t = p.startTime; p.samples.forEach((id, i) => {
+      const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return;
+      const from = Math.round(t + shift), to = Math.min(last, from + next); if (to <= from) return; const s = path(id), own = recorder.at(-1);
+      if (s >= 0) samples.push({ thread: T, t: to, us: to - from, stack: s }); else if (own && own.t === from) { own.t = to; own.us += to - from; } else recorder.push({ thread: T, t: to, us: to - from });
+    });
   });
   const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
   // V8 counts bytes at each collection but gives no time, and Node gives the time but no bytes. Both have every collection, in order.
   const ours = i => i < 0 ? 0 : Math.round(ownAt[i]); let near = -1;
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
-  if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that `w` passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || frames[l[k]].name === 'w' && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+  if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that a wrapper passes on
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
-    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples };
+    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => ({ ...s, t1: s.t1 < 0 ? us(end) : s.t1 })), frames, stacks, samples, recorder };
 }
 
 if (OUT) {

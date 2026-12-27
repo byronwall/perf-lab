@@ -140,6 +140,7 @@ export function stalls(g: Graph, ledgers: Ledger[]): Stall[] {
   for (const L of ledgers) {
     let w: Wait | undefined, th = -1;
     for (const s of L.segs) {
+      if (s.cause === 'recorder' && w && th === s.thread && w.b === s.t0) { w.b = s.t1; continue; } // a part of the same wait
       if (s.via || (s.cause !== 'queued' && s.cause !== 'self') || s.thread < 0) { w = undefined; continue; }
       if (w && th === s.thread && w.b === s.t0) w.b = s.t1; else waits[th = s.thread].push(w = { root: L.root, a: s.t0, b: s.t1, by: [] });
       const c = s.by.node < 0 ? -2 : s.by.root, e = w.by.find(y => y[0] === c), d = s.t1 - s.t0;

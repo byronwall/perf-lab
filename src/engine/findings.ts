@@ -4,6 +4,7 @@ import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
+import { advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
 
@@ -42,13 +43,15 @@ export type Finding = {
   minor: boolean;
   /** The time of the finding in each affected root, largest first. */
   cost: { root: Id; us: Us }[];
+  /** Own code: the CPU samples that the finding speaks of: all, those of one command, or one stretch of a request. */
+  cpu?: 'whole' | Where;
   /** What the findings are ranked by: the saving, or for "each 10% off" findings half of the time. */
   weight: number;
 };
 
 export const CAUSE_TEXT: Record<Cause, string> = {
   run: 'own code', self: 'queue behind its own code', queued: 'queue behind other work', lock: 'lock wait', pool: 'pool wait', shared: 'shared work', request: 'another request', process: 'another process',
-  timer: 'timer', net: 'network', fs: 'file system', db: 'database', dns: 'DNS', child: 'child process', threadpool: 'thread pool', io: 'other I/O', gc: 'garbage collection', unknown: 'unknown',
+  timer: 'timer', net: 'network', fs: 'file system', db: 'database', dns: 'DNS', child: 'child process', threadpool: 'thread pool', io: 'other I/O', gc: 'garbage collection', recorder: 'perfly itself', unknown: 'unknown',
 };
 export function ms(us: number): string {
   const v = us / 1000, a = Math.abs(v);
@@ -120,11 +123,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>();
     for (const s of L.segs) {
       if (s.cause !== 'run' || s.via || s.thread < 0) continue;
-      let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
+      const end = s.t1 + (s.ours ?? 0); let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
       while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= s.t0) lo = m + 1; else hi = m; }
-      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < s.t1; lo++) {
+      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < end; lo++) {
         if (offCpu(rec, samples[lo].stack)) continue;
-        const us = Math.min(samples[lo].t, s.t1) - Math.max(samples[lo].t - samples[lo].us, s.t0);
+        const us = Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, s.t0);
         let v = 0;
         incl[0] += us;
         const st = rec.stacks[samples[lo].stack] ?? [];
@@ -420,11 +423,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.change = [{ speed: { fn: fr }, k: 10 / 9 }];
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-          f.next = `Profile ${fname}. CPU is the path here.`;
+          f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
           break;
         }
         // One stretch of code, also when GC or a new callback cuts it into pieces.
-        const [a, b] = f.at = stretch(ex, s, y => !y.via && (y.cause === 'run' || y.cause === 'self' || y.cause === 'gc'));
+        const [a, b] = f.at = stretch(ex, s, y => !y.via && (y.cause === 'run' || y.cause === 'self' || y.cause === 'gc' || y.cause === 'recorder'));
         const fn = topFn(s.thread, a, b);
         f.title = `${name} runs its own code for ${ms(top.us)} of ${ms(E)}.`;
         ev(fn ? `The longest stretch with no wait is ${ms(b - a)}. Samples put ${ms(fn.us)} of it in ${fn.text}.` : `The longest stretch with no wait is ${ms(b - a)}${where(s.node) ? `, from ${where(s.node)}` : ''}.`, { root: ex, node: s.node, t0: a, t1: b, frame: fn?.frame });
@@ -433,7 +436,19 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.change = rootIds.map(root => ({ speed: { root }, k: 10 / 9 }));
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-        f.next = fn && fn.us >= 0.5 * (b - a) ? `Profile ${fnName(rec, fn.frame)}. CPU is the path here.` : 'Take a CPU profile of this request. CPU is the path here.';
+        // The recording has the samples of a CPU profile. A command is its whole recording; a request is its longest stretch of code.
+        const whole = roots[ex].kind === 'command', threads = whole ? rec.threads.flatMap((t, i) => t.pid === rec.threads[s.thread].pid ? [i] : []) : [s.thread];
+        const part: Finding['cpu'] = !whole ? { threads, t0: a, t1: b } : threads.length === rec.threads.length ? 'whole' : { threads, t0: 0, t1: rec.meta.end }, h = hot(g, part === 'whole' ? undefined : part), at = start(h), big = at ? [] : parts(h);
+        const of = part === 'whole' ? 'of the recording' : whole ? 'of this command' : 'of that stretch', list = (l: typeof big) => l.map(r => `${r.where} ${Math.round(100 * r.share)}%`).join(', ');
+        if (h.rows.length) f.cpu = part;
+        if (at) ev(`Samples put ${Math.round(100 * at.share)}% of the CPU time ${of} in ${at.where}${at.pack ? `, in ${at.pack}` : ''}.`);
+        else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
+        if (h.recorder && h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? of : 'in that stretch'}. That is not counted as own code.`);
+        const narrow = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : '', first = at ?? big[0];
+        // In Python a thread that waits for work is off the CPU too, so there only the stretch of own code counts.
+        const python = rec.threads[s.thread].runtime === 'python', wait = blocked(g, s.thread, whole && !python ? 0 : a, whole && !python ? rec.meta.end : b);
+        if (wait && wait.us >= 0.05 * top.us) ev(`The thread waited for ${ms(wait.us)} in ${wait.where}. That is in this time, and it is not CPU time.`);
+        f.next = wait && wait.us > (first?.us ?? fn?.us ?? 0) ? `Shorten the wait in ${wait.where}. The thread does no work there for ${ms(wait.us)}.` : !whole && narrow || (first ? advice(first) : narrow || 'Take a CPU profile of this request. CPU is the path here.');
         break;
       }
       case 'serial-awaits': {
@@ -636,7 +651,7 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   const rec = g.rec, { samples, runs, nodes } = rec, T = rec.threads.length;
   const wins: [Us, Us][][] = Array.from({ length: T }, () => []);
   let n = 0;
-  for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1]); }
+  for (const L of ledgers) { if (!L.open) n++; for (const s of L.segs) if (s.thread >= 0 && s.by.node >= 0 && (s.cause === 'run' || s.cause === 'self' || s.cause === 'queued' || s.doing === 'run')) wins[s.thread].push(s.span ? [s.span[0], s.span[1]] : [s.t0, s.t1 + (s.ours ?? 0)]); }
   maybe(g, ledgers).forEach((l, th) => { for (const w of l) wins[th].push(w); });
   for (const w of wins) { w.sort((a, b) => a[0] - b[0]); let k = 0; for (const x of w) { if (k && x[0] <= w[k - 1][1]) w[k - 1][1] = Math.max(w[k - 1][1], x[1]); else w[k++] = x; } w.length = k; }
   const total = new Map<Id, number>(), on = new Map<Id, number>(), at = new Int32Array(T);
