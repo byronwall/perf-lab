@@ -1,7 +1,7 @@
 /** Records a Node program that already runs, through its inspector. The program does not restart and goes on afterwards. */
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { wrote } from './load.ts';
 import { empty, pace } from './run.ts';
 import type { Again } from './recording.ts';
 
@@ -63,5 +63,5 @@ export async function attach(target: string, o: Attach): Promise<void> {
     await run(`globalThis[Symbol.for('perfly')].stop(), 1`);
     if (opened) await run(`setTimeout(() => process.getBuiltinModule('inspector').close(), 100).unref(), 1`);
   } finally { done(); ws.close(); }
-  if (!existsSync(join(o.out, `proc-${pid}.json`))) throw new Error(`the recorder wrote no file. Look for failed-${pid}.txt in ${o.out}`);
+  if (!wrote(o.out, pid)) throw new Error(`the recorder wrote no file. Look for failed-${pid}.txt in ${o.out}`);
 }

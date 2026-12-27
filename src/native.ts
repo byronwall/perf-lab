@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
+import { wrote } from './load.ts';
 import type { Frame, Id, IoKind, Node, ProcessFile, Run, Sample } from './recording.ts';
 
 const NATIVE = resolve(import.meta.dirname, '../record/native'), SAMPLER = /\/native-sampler-\w+\.dylib$/;
@@ -242,7 +243,7 @@ function convert(text: Text, from: From): ProcessFile | string {
 /** After the program ended: writes proc-<pid>.json for each process that the sampler was in and that has no recorder of its own.
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
 export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** From nativeEnv, in the order in which the programs began. */ texts?: Text[]; /** Why there is no sampler. */ failed?: string }) {
-  const byPid = new Map<number, { from: number; text: Text }[]>(), has = (pid: number) => existsSync(join(out, `proc-${pid}.json`));
+  const byPid = new Map<number, { from: number; text: Text }[]>(), has = (pid: number) => wrote(out, pid);
   let why = p.failed ?? 'the sampler left no samples. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop the sampler';
   // A process has one more text for each program that took its place with an exec. The last one is shown.
   for (const text of p.texts ?? []) for (const l of lines(text)) { const [, from, pid] = l.split(' '); byPid.set(+pid, [...byPid.get(+pid) ?? [], { from: +from, text }]); break; }

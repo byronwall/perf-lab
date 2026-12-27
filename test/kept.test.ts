@@ -3,10 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { load } from '../src/load.ts';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { load, packFiles } from '../src/load.ts';
 import { heapsRead, recorderEnv } from '../src/run.ts';
 import { buildPage } from './build.ts';
 
@@ -142,5 +143,20 @@ test('why: the older page stays until there is a new answer, and a page that is 
   try {
     buildPage(); run('1', '--page'); assert.ok(existsSync(page)); run('process.kill(process.pid, "SIGKILL")'); assert.ok(existsSync(page)); run('1'); assert.ok(!existsSync(page));
     writeFileSync(page, 'mine'); assert.match(run('1', '--page'), /No page: .* is not from perfly/); assert.equal(readFileSync(page, 'utf8'), 'mine');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a packed recording reads the same, and packing leaves alone what is still written, what is not ours, and the plain file until the packed one is whole', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly pack-')), at = (f: string) => join(dir, f), files = () => readdirSync(dir).sort();
+  try {
+    execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 20)'], { env: recorderEnv(dir) });
+    const [name] = files(), whole = readFileSync(at(name)), was = load(dir);
+    writeFileSync(at('proc-1.json'), whole.subarray(0, whole.length >> 1)); writeFileSync(at('proc-2.json'), '{"mine":1}'); writeFileSync(at(`${name}.gz`), 'mine');
+    assert.deepEqual([packFiles(dir).left, files()], [2, ['proc-1.json', 'proc-2.json', name, `${name}.gz`].sort()], 'cut off, and a file of the user in the way');
+    for (const f of ['proc-1.json', 'proc-2.json', `${name}.gz`]) rmSync(at(f));
+    copyFileSync(at(name), at('keep')); assert.equal(packFiles(dir).files, 1); assert.deepEqual(files(), ['keep', `${name}.gz`]);
+    assert.deepEqual(gunzipSync(readFileSync(at(`${name}.gz`))), whole); assert.deepEqual(load(dir), was);
+    // Killed between the two steps: both forms are there, and the process counts once.
+    copyFileSync(at('keep'), at(name)); assert.deepEqual(load(dir), was); writeFileSync(at(`${name}.gz.part`), gzipSync(whole).subarray(0, 900)); assert.deepEqual(load(dir), was);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
