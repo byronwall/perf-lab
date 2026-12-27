@@ -574,6 +574,15 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   assert.deepEqual(blocked(analyze(rec).graph, 0, 0, 550), { where: 'main (a.mjs:1)', us: 350 }); // the wait is from 200 to 900
 });
 
+test('CPU time: in Python two top-level loops are two places, and a generator expression on three lines is one', () => {
+  const f = (name: string, line: number, def?: number) => ({ name, file: '/app/a.py', line, kind: 'own' as const, def });
+  const b = builder(); b.rec.threads[0].runtime = 'python'; b.rec.frames.push(f('<module>', 4), f('<module>', 5), f('<genexpr>', 7, 7), f('<genexpr>', 8, 7), f('<genexpr>', 9, 7), f('<module>', 7)); b.rec.stacks.push([0], [1], [5, 2], [5, 3], [5, 4]);
+  b.rec.samples.push(...[15, 55, 10, 10, 10].map((us, i) => ({ thread: 0, t: 100 * (i + 1), us, stack: i })));
+  const h = analyze(b.rec).hot();
+  assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us]), [[0, '<module> (a.py:5)', 55], [0, '<genexpr> (a.py:7)', 30], [0, '<module> (a.py:4)', 15]]);
+  assert.equal(start(h)?.where, '<module> (a.py:5)');
+});
+
 test('CPU time: in Python a generator expression that spans lines is one row, and two of them are two', () => {
   const gen = (line: number, def: number) => ({ name: 'run.<locals>.<genexpr>', file: '/app/a.py', line, kind: 'own' as const, def }), f = (name: string, line: number) => ({ name, file: '/app/a.py', line, kind: 'own' as const });
   const b = builder(); b.rec.threads[0].runtime = 'python'; b.rec.frames.push(f('run', 5), gen(6, 6), gen(8, 6), f('keep', 1), gen(9, 9), f('run', 9)); b.rec.stacks.push([0, 1], [0, 2, 3], [5, 4]);

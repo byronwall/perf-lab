@@ -43,7 +43,7 @@ export function hot(g: Graph, only?: Where): Hot {
   const { rec } = g, first = new Map<string, Id>(), python = rec.threads.map(t => t.runtime === 'python'), isNative = rec.threads.map(t => t.runtime === 'native');
   // One place for a function: Node writes a file as a path, and after an await as an address. Python's samples have the line that ran, so there the line
   // is no part of the place, but a function with no name of its own, such as `main.<locals>.<genexpr>`, has the line where it begins.
-  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${!py ? `\n${f.line}` : /<(?!module)\w+>$/.test(f.name) ? `\n${f.def ?? f.line}` : ''}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
+  const same = (i: Id, py: boolean) => { const f = rec.frames[i], k = `${f.name}\n${f.file.replace(/^(async )?(file:\/\/)?/, '')}${!py ? `\n${f.line}` : /<\w+>$/.test(f.name) ? `\n${f.def ?? f.line}` : ''}`; let x = first.get(k); if (x === undefined) first.set(k, x = i); return x; };
   const sys = (i: Id) => rec.frames[i].kind === 'sys', file = (i: Id) => rec.frames[i].file;
   /** The stack as a person reads it. A frame of the runtime between two functions of the program only passes the call on, so it goes. What the runtime does itself stays, and loading a module is one thing. */
   const seen = new Map<string, number[]>();
