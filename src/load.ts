@@ -11,13 +11,13 @@ export function ours(folder: string, f: string): boolean {
   try { fd = openSync(join(folder, f), 'r'); return (f.startsWith('busy') ? /^\d*$/ : /^\{"(pid|kept|failed)":/).test(b.toString('latin1', 0, readSync(fd, b, 0, 16, 0))); } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
 }
 
-/** Joins the files of every process of one recording. */
-export function load(folder: string): Recording {
+/** Joins the files of every process of one recording. Without `heaps`, it leaves out what the snapshots say. */
+export function load(folder: string, heaps = true): Recording {
   const files = readdirSync(folder).filter(f => f.startsWith('proc-') && ours(folder, f)).sort();
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
   const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
-  for (const [key, p] of processes) {
+  if (heaps) for (const [key, p] of processes) {
     const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
     const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));
     if ('kept' in h) rec.kept.push({ ...h.kept, end: p.end - zero }); else rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);

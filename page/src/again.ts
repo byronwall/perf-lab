@@ -1,8 +1,5 @@
 /** The last lines of the text for an agent: how to record again, and how to compare the two recordings. */
-import type { Recording } from '../../src/recording.ts';
-
-/** One word of a shell command. */
-export const quote = (w: string) => /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(w) ? w : `'${w.replaceAll("'", `'\\''`)}'`;
+import { quote, type Recording } from '../../src/recording.ts';
 
 /** A recording does not keep these values. Until a person puts one in, a shell refuses the whole command. */
 const LOST: Record<string, string> = { '--drive': '"${PUT_THE_DRIVE_COMMAND_HERE:?}"', '--url': '"${PUT_THE_URL_HERE:?}"' };

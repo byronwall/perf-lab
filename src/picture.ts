@@ -9,7 +9,7 @@ import { chromePath } from './browser.ts';
 import { compare } from './compare.ts';
 import { load } from './load.ts';
 import { PRODUCT } from './name.ts';
-import { changed, TEMPLATE, writePage } from './page.ts';
+import { changed, hasPage, TEMPLATE, writePage } from './page.ts';
 import type { Picture } from '../page/src/shape.ts';
 
 const SIZE = [1200, 630];
@@ -31,7 +31,7 @@ export function draw(dir: string, o: { finding?: string; before?: string }): { f
   const chrome = chromePath(); if (!existsSync(TEMPLATE)) throw new Error('the page is not built. Run `pnpm build` once in the perfly folder.');
   const a = analyze(load(dir)), b = o.before === undefined ? undefined : analyze(load(o.before)), page = join(dir, 'page.html');
   const f = b ? undefined : a.findings().find(f => f.id === (o.finding ?? 'F1')); if (!b && !f) throw new Error(o.finding ? `there is no finding ${o.finding}. \`explain ${dir} --all\` lists them.` : 'the recording has no finding');
-  if (b || !existsSync(page)) writePage(dir, a, o.before);
+  if (b || !hasPage(dir)) writePage(dir, a, o.before);
   const hash = b ? '#v=compare' : `#f=${f!.id}`, what = b ? { of: 'change' as const, result: compare(b, a) } : ofFinding(a, f!);
   const more = { product: PRODUCT, link: `page.html${hash}`, machine: a.rec.meta.machine, date: a.rec.meta.date ? new Date(a.rec.meta.date).toLocaleDateString('en-US', { dateStyle: 'medium' }) : '' };
   const tmp = mkdtempSync(join(tmpdir(), 'perfly-picture-')), html = join(tmp, 'picture.html'), template = readFileSync(TEMPLATE, 'utf8'), files: string[] = [];

@@ -35,7 +35,7 @@ export type Meta = {
   title: string;
   command: string;
   date: string;
-  /** The arguments of `perfly` that made the recording, without `--out` and `--open`, and the folder it ran in. */
+  /** The arguments of `perfly` that made the recording, without `--out`, `--page` and `--open`, and the folder it ran in. */
   again?: Again;
   /** Length of the recording. */
   end: Us;
@@ -149,3 +149,6 @@ export type Noted = { by?: string; settings?: Record<string, string>; marks?: Re
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
+
+/** One word of a shell command. */
+export const quote = (w: string) => /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(w) ? w : `'${w.replaceAll("'", `'\\''`)}'`;

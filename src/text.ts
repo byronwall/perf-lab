@@ -1,5 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
+import type { Recording } from './recording.ts';
 import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
@@ -42,14 +43,25 @@ function where(a: Analysis): string[] {
   return [...cpu(a), ...(out.length ? ['Where the time of the whole recording is (these overlap)', ...out, `  ${[code.length ? 'Code: share of the sampled time in which code ran or a call blocked it.' : '', calls.length ? 'Files and commands: share of the recording in which one was open.' : ''].filter(Boolean).join(' ')}`] : [])];
 }
 
-export function overview(a: Analysis, most = 8): string {
+const HEAP = 'What is on the heap of';
+/** What the snapshot at the end says, or how to get one. */
+function onHeap(rec: Recording): string[] {
+  const kept = keeps(rec, memory(rec));
+  if (kept) return [`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : '')];
+  return rec.threads.some(t => t.runtime === 'node') && !rec.meta.gaps.some(g => g.startsWith(HEAP)) ? ['Which variables keep memory at the end is not recorded. Record again with --heap to see it.'] : [];
+}
+/** The lines that a snapshot adds to the text, for when the text came first. */
+export const heapText = (rec: Recording) => [...onHeap(rec), ...rec.meta.gaps.filter(g => g.startsWith(HEAP))].join('\n');
+
+/** `late`: the snapshot is still being read, and `heapText` comes after this. */
+export function overview(a: Analysis, most = 8, late = false): string {
   const { rec } = a, gs = a.groups(), out = [`${rec.meta.title}: ${rec.roots.length.toLocaleString('en')} recorded in ${ms(rec.meta.end)}`, ''];
   out.push(`${pad('', 34)}${num('count', 7)}${num('p50', 11)}${num('p95', 11)}${num('max', 11)}  waited for`);
   for (const g of gs.slice(0, 12)) out.push(`${pad(g.name, 34)}${num(String(g.roots.length), 7)}${num(ms(g.p50), 11)}${num(ms(g.p95), 11)}${num(ms(g.max), 11)}  ${mix(g.totals as Record<string, number>)}${g.failed ? `  ${g.failed} FAILED` : ''}`);
   if (gs.length > 12) out.push(`${gs.length - 12} more kinds`);
   const m = memory(rec), end = rec.meta.end, gc = m.collections(0, end);
   if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
-  const kept = keeps(rec, m); if (kept) out.push(`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : ''));
+  out.push(...late ? ['Which variables keep memory at the end: see the last lines. The heap snapshot is still being read.'] : onHeap(rec));
   const w = where(a); if (w.length) out.push('', ...w);
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
