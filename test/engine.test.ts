@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze, ledger, blocked, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
+import { nameless } from '../src/page.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
 
@@ -467,6 +468,25 @@ test('an answer on a socket that the caller opened, from a root that ends later:
   assert.equal(a.ledger(A).segs.find(s => s.cause === 'net')?.inside, K);
   // K sleeps 3 and not 30: its answer goes out at 15 and not at 42. N reads it at 15.4 and A ends at 17: 16 in all.
   near(a.replay([{ speed: { node: kt }, k: 10 }]).of(A).now, ms(16), 1, 'A with a faster K');
+});
+
+test('code that can be on the path is not called useless when the recording does not know it', () => {
+  // `work` uses 80 ms of 100, and the last step runs after it. `work` saves nothing only if that step is an answer that is known to have come later.
+  const off = (last: 'answer' | 'nobody' | 'behind', run = true) => {
+    const b = builder(), r = b.root('job', 0, 100), n = b.entry(r, 0), m = b.timer(r, 1, 5, n), end = last === 'nobody' ? b.node('immediate', r, 98, -1) : b.io(r, 'net', 4, last === 'answer' ? 98 : -1, n);
+    b.run(n, 0, 5, 0, 0); if (run) b.run(m, 10, 90, 0, 1); b.run(end, 98, 100, 0, 2); b.rec.samples.push({ thread: 0, t: ms(90), us: ms(80), stack: b.frame('work') });
+    Object.assign(b.rec.roots[r], { first: n, last: end }); const a = analyze(b.done()), off = a.findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
+    assert.equal(a.maybe([r])[0].some(w => w[0] <= ms(10) && w[1] >= ms(90)), !off.length); return off; // the page asks this
+  };
+  assert.deepEqual(off('answer'), ['Do not optimize work. It is 100% of CPU and on no critical path.']);
+  assert.deepEqual([off('nobody'), off('behind'), off('answer', false)], [[], [], []]); // no known cause; the answer can have come behind it; in no run
+});
+
+test('a function with no name on a line of a bundle: no name, and no search that takes minutes', () => {
+  const line = `${'x$1'.repeat(20_000)}${'e.a=function(t){return t.b?c:d},'.repeat(20_000)}`, t0 = performance.now(); // 700,000 letters
+  assert.equal(nameless([line], 1), ''); assert.ok(performance.now() - t0 < 1000);
+  assert.equal(nameless(['list.map(x => {', '  use(x);', '});'], 2), 'callback of list.map');
+  assert.equal(nameless([`${'f();'.repeat(1000)}list.map(x => {`, '  use(x);'], 2), 'use(x);'); // the line that opens it is too long: the text of its own line
 });
 
 test('broken links: the engine ends on any recording, and each ledger still tiles its root', () => {

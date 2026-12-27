@@ -38,15 +38,19 @@ function sources(a: Analysis): Record<string, Source[]> {
   return out;
 }
 
+/** A line of a bundle or of data can have millions of letters. It is not searched: that takes minutes, and with many functions on it, it does not say which one ran. */
+const LONG = 1000;
 /** What to call a function with no name: what it is given to, or the name it is kept under. A frame is on a line inside the function or
- *  on the line where it starts, so this looks up from there to the line that opens it. With neither: the text of the line. */
-function nameless(text: string[], line: number): string {
+ *  on the line where it starts, so this looks up from there to the line that opens it. With neither: the text of the line. A line that is too long to search gives no name. */
+export function nameless(text: string[], line: number): string {
   const inset = (t: string) => t.length - t.trimStart().length, opens = /(?:=>|\bfunction\b[^{]*\)|\blambda\b[^:]*:)/;
   let deep = Infinity;
   for (let n = line - 1; n >= Math.max(0, line - 400); n--) {
     const t = text[n] ?? ''; if (!t.trim() || (n < line - 1 && inset(t) >= deep)) continue;
     deep = Math.min(deep, inset(t));
-    if (!opens.test(t) || (n < line - 1 && !/[{(\[,]\s*(?:\/\/.*)?$/.test(t))) continue;
+    const long = t.length > LONG; if (long && n === line - 1) return '';
+    if ((!long && !opens.test(t)) || (n < line - 1 && !/[{(\[,]\s*(?:\/\/.*)?$/.test(t.slice(-LONG)))) continue;
+    if (long) break;
     const head = t.slice(0, t.search(/(?:async\s*)?(?:function\b|lambda\b|\([^()]*\)(?:\s*:\s*[\w<>[\] |]+)?\s*=>|[\w$]+\s*=>)(?!.*(?:=>|\bfunction\b|\blambda\b))/)).trimEnd();
     const given = /([\w$.]+)(?:<[^<>]*>)?\((['"`][^'"`]{1,30}['"`])?[^()]*$/.exec(head), kept = /([\w$.]+)\s*(?::[^=]+)?[=:]\s*$/.exec(head);
     if (kept) return kept[1]; if (given) return `callback of ${given[1]}${given[2] ? `(${given[2]})` : ''}`;
