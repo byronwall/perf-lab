@@ -642,6 +642,7 @@ test('many calls of readFile, one after the other: the calls are one finding, an
   const a = analyze(b.done()), fs = a.findings(), f = fs.find(x => x.kind === 'many-waits')!;
   assert.equal(f.title, 'job awaits readFile 10 times: 30 ms of 41 ms.');
   assert.equal(f.saving.text, 'Between 20 ms and 30 ms on this request, with those calls gone.');
+  near(f.saving.us / 1000, 20, 0.01, 'the low end'); near(f.saving.most!.us / 1000, 30, 0.01, 'the high end, for the page');
   const o = a.replay(f.change!).of(R);
   near((o.was - o.now) / 1000, 20, 0.01, 'only the waits go'); near((o.was - o.low) / 1000, 30, 0.01, 'the calls go');
   assert.equal(fs.find(x => x.kind === 'own-code')!.title, 'job runs its own code for 11 ms of 41 ms.');
