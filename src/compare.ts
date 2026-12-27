@@ -140,7 +140,7 @@ const OWN = /^(?:own|wait|unknown|process|recorder)\|(.*)$/s;
 type Counts = Record<string, number>;
 const count = (c: Counts, k: string, n = 1) => { c[k] = (c[k] ?? 0) + n; };
 /** How events from outside came. `every`: mean time from one to the next. `idle`: how long nothing was at work before one came, as the median and the 90% value; 0 when something was. `together`: how many were at work when one came, with itself. */
-type Load = { came: number; every?: number; idle?: Two; together: number; most: number };
+type Load = { came: number; every?: number; idle?: Two; /** All times of `idle`, sorted, so that some recordings can be one side. */ idles: number[]; together: number; most: number };
 type Ended = { us: number; totals: Partial<Record<Cause, number>>; calls: Counts; /** Its time that only its kind can have, by thing. */ own: Counts };
 type Kind = { ended: Ended[]; failed: number; open: number; inner: number; load?: Load; /** What events from outside asked for. */ asks: Counts; /** Of all that ended and have one, such as "status 200" or "exit code 1". */ status: Counts; /** Commands that ended with an exit code that is not 0. They are in `failed` too. */ exits: Ended[]; };
 /** All that is read from one recording. */
@@ -163,7 +163,7 @@ export function side(a: Analysis, joined = false): Side {
   });
   const outer = roots.filter(r => r.parent < 0).sort((x, y) => x.t0 - y.t0), ends = sorted(outer.flatMap(r => r.t1 < 0 ? [] : [r.t1])); let over = 0;
   const came = outer.map((r, i) => { while (over < ends.length && ends[over] <= r.t0) over++; const others = Math.max(0, i - over); return { name: r.name, t: r.t0, together: others + 1, idle: i ? others ? 0 : Math.max(0, r.t0 - ends[over - 1]) : undefined }; });
-  const load = (l: typeof came): Load | undefined => { if (!l.length) return; const idle = sorted(l.flatMap(x => x.idle ?? [])); return { came: l.length, every: l.length > 1 ? (l.at(-1)!.t - l[0].t) / (l.length - 1) : undefined, idle: idle.length ? [at(idle, 0.5), at(idle, 0.9)] : undefined, together: mean(l.map(x => x.together)), most: l.reduce((m, x) => Math.max(m, x.together), 0) }; };
+  const load = (l: typeof came): Load | undefined => { if (!l.length) return; const idle = sorted(l.flatMap(x => x.idle ?? [])); return { came: l.length, every: l.length > 1 ? (l.at(-1)!.t - l[0].t) / (l.length - 1) : undefined, idle: idle.length ? [at(idle, 0.5), at(idle, 0.9)] : undefined, idles: idle, together: mean(l.map(x => x.together)), most: l.reduce((m, x) => Math.max(m, x.together), 0) }; };
   for (const [name, k] of kinds) k.load = load(came.filter(x => x.name === name));
   const pace = meta.pace ?? [];
   return { title: meta.title, command: meta.command, machine: meta.machine, date: meta.date, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds,
@@ -260,12 +260,12 @@ export function judge(a: number[], b: number[], turn: boolean): Judged {
 const apartBy = (gap: number, less: boolean) => less ? `${Math.floor((1 - 1 / gap) * 100)}%` : gap >= 2 ? `${(Math.floor(gap * 10) / 10).toFixed(1)} times` : `${Math.floor((gap - 1) * 100)}%`;
 const TOLD: Record<Exclude<Told, 'yes'>, string> = { more: 'needs more recordings', close: 'too close to tell' };
 
-/** Commands that ended with the same exit code that is not 0 in every recording that has them count as ended: a linter that finds errors ran to its end. Returns the sides with these, and what to say for each such kind. */
-function sameEnd(all: Side[]): { sides: Side[]; said: Map<string, string> } {
-  const said = new Map<string, string>();
+/** Commands that ended with the same known exit code that is not 0 in every recording that has them, on both sides, count as ended: a linter that finds errors ran to its end. Returns the sides with these, and what to say for each such kind. */
+function sameEnd(A: Side[], B: Side[]): { sides: Side[]; said: Map<string, string> } {
+  const said = new Map<string, string>(), all = [...A, ...B];
   for (const name of new Set(all.flatMap(s => [...s.kinds.keys()]))) {
     const l = all.flatMap(s => s.kinds.get(name) ?? []), codes = new Set(l.flatMap(k => Object.keys(k.status)));
-    if (codes.size === 1 && l.every(k => !k.ended.length && !k.open && k.exits.length && k.exits.length === k.failed)) said.set(name, `ended with ${[...codes][0]} in ${l.length === 2 ? 'both recordings' : l.length === 1 ? 'its recording' : `all ${l.length} recordings`}, and counts as ended`);
+    if (codes.size === 1 && /^exit code -?\d+$/.test([...codes][0]) && [A, B].every(x => x.some(s => s.kinds.has(name))) && l.every(k => !k.ended.length && !k.open && k.exits.length && k.exits.length === k.failed)) said.set(name, `ended with ${[...codes][0]} in ${l.length === 2 ? 'both recordings' : `all ${l.length} recordings`}, and counts as ended`);
   }
   return { said, sides: !said.size ? all : all.map(s => ({ ...s, kinds: new Map([...s.kinds].map(([name, k]) => [name, said.has(name) ? { ...k, ended: k.exits, failed: 0, exits: [] } : k])) })) };
 }
@@ -273,10 +273,12 @@ function sameEnd(all: Side[]): { sides: Side[]; said: Map<string, string> } {
 function merge(l: Side[]): Side {
   if (l.length === 1) return l[0];
   const add = (cs: Counts[]) => { const out: Counts = {}; for (const c of cs) for (const k in c) count(out, k, c[k]); return out; }, kinds: Side['kinds'] = new Map();
-  const loads = (ls: (Load | undefined)[]): Load | undefined => { const d = ls.filter(x => x !== undefined), came = sum(d.map(x => x.came)), some = <T>(f: (x: Load) => T | undefined) => d.flatMap(x => f(x) ?? []); if (!d.length) return;
-    const every = some(x => x.every), idle = some(x => x.idle); return { came, every: every.length ? mean(every) : undefined, idle: idle.length ? [mean(idle.map(x => x[0])), Math.max(...idle.map(x => x[1]))] : undefined, together: came ? sum(d.map(x => x.together * x.came)) / came : 0, most: Math.max(...d.map(x => x.most)) }; };
+  const loads = (ls: (Load | undefined)[]): Load | undefined => { const d = ls.filter(x => x !== undefined), came = sum(d.map(x => x.came)), gaps = came - d.length; if (!d.length) return;
+    // A recording counts by its gaps: the time between two recordings is none.
+    const idles = sorted(d.flatMap(x => x.idles)); return { came, every: gaps ? sum(d.map(x => (x.every ?? 0) * (x.came - 1))) / gaps : undefined, idle: idles.length ? [at(idles, 0.5), at(idles, 0.9)] : undefined, idles, together: came ? sum(d.map(x => x.together * x.came)) / came : 0, most: Math.max(...d.map(x => x.most)) }; };
   for (const name of new Set(l.flatMap(s => [...s.kinds.keys()]))) { const ks = l.flatMap(s => s.kinds.get(name) ?? []); kinds.set(name, { ended: ks.flatMap(k => k.ended), exits: ks.flatMap(k => k.exits), failed: sum(ks.map(k => k.failed)), open: sum(ks.map(k => k.open)), inner: sum(ks.map(k => k.inner)), load: loads(ks.map(k => k.load)), asks: add(ks.map(k => k.asks)), status: add(ks.map(k => k.status)) }); }
-  return { ...l[0], noted: l.flatMap(s => s.noted), python: l.some(s => s.python), pace: [0, 1].map(k => sorted(l.flatMap(s => s.pace[k]))), load: loads(l.map(s => s.load)), ended: sum(l.map(s => s.ended)), shared: add(l.map(s => s.shared)), kinds, found: l.flatMap(s => s.found) };
+  const same = (f: (s: Side) => string) => [...new Set(l.map(f))].sort().join('; ');
+  return { ...l[0], command: same(s => s.command), machine: same(s => s.machine), noted: l.flatMap(s => s.noted), python: l.some(s => s.python), pace: [0, 1].map(k => sorted(l.flatMap(s => s.pace[k]))), load: loads(l.map(s => s.load)), ended: sum(l.map(s => s.ended)), shared: add(l.map(s => s.shared)), kinds, found: l.flatMap(s => s.found) };
 }
 
 const list = <T>(x: T | T[]) => Array.isArray(x) ? x : [x];
@@ -286,12 +288,14 @@ export const compare = (before: Analysis | Analysis[], after: Analysis | Analysi
   return compareSides(of(before), of(after));
 };
 export function compareSides(before: Side | Side[], after: Side | Side[]): Comparison {
-  const { sides, said } = sameEnd([...list(before), ...list(after)]), As = sides.slice(0, list(before).length), Bs = sides.slice(As.length), A = merge(As), B = merge(Bs), turn = inTurn(As, Bs);
+  const { sides, said } = sameEnd(list(before), list(after)), As = sides.slice(0, list(before).length), Bs = sides.slice(As.length), A = merge(As), B = merge(Bs);
   const both = <T>(f: (s: Side) => T): Two<T> => [f(A), f(B)], none: Kind = { ended: [], failed: 0, open: 0, inner: 0, asks: {}, status: {}, exits: [] };
   // What the fixed work moved, at the widest of all pairs of one recording before and one after. Absent when a recording is too short to know.
   const bands = As.flatMap(a => Bs.map(b => band(a, b))), pace: Two | undefined = bands.every(x => x) ? [Math.min(...bands.map(x => x![0])), Math.max(...bands.map(x => x![1]))] : undefined;
   /** One value for each recording that has one. */
   const each = (f: (s: Side) => number | undefined): Two<number[]> => [As.flatMap(s => f(s) ?? []), Bs.flatMap(s => f(s) ?? [])];
+  /** The rule for one measure. Only the recordings that have it count, also for the order in time. */
+  const judged = (f: (s: Side) => number | undefined) => { const has = (l: Side[]) => l.filter(s => f(s) !== undefined); return judge(...each(f), inTurn(has(As), has(Bs))); };
   const say = (j: Judged | undefined, v: Two) => j && (j.told === 'yes' ? by(v) : TOLD[j.told]);
 
   const changes = [...new Set([...A.kinds.keys(), ...B.kinds.keys()])].map((name): Change => {
@@ -302,7 +306,7 @@ export function compareSides(before: Side | Side[], after: Side | Side[]): Compa
     // The calls of all events added up, so that one more call in a thousand events is seen. `apart`: no recording of one side has the count of a recording of the other.
     const calls = Object.keys(CALLS).flatMap(c => { const [x, y] = two(k => sum(k.ended.map(r => r.calls[c] ?? 0))), [m, n] = two(k => k.ended.length), [p, q] = each(s => { const e = s.kinds.get(name)?.ended; return e?.length ? sum(e.map(r => r.calls[c] ?? 0)) / e.length : undefined; });
       return x || y ? [{ ...pairOf(CALLS[c], m ? x / m : undefined, n ? y / n : undefined, few, timed && x * n !== y * m), apart: timed && (Math.max(...p) < Math.min(...q) || Math.max(...q) < Math.min(...p)) }] : []; }).sort((x, y) => +y.other - +x.other);
-    const meds = each(s => { const e = s.kinds.get(name)?.ended; return e?.length ? at(sorted(e.map(r => r.us)), 0.5) : undefined; }), j = timed ? judge(...meds, turn) : undefined;
+    const med = (s: Side) => { const e = s.kinds.get(name)?.ended; return e?.length ? at(sorted(e.map(r => r.us)), 0.5) : undefined; }, meds = each(med), j = timed ? judged(med) : undefined;
     const x: Change = { name, ran: two(k => k.ended.length + k.failed + k.open), ok: two(k => k.ended.length), failed: two(k => k.failed), open: two(k => k.open), inner: two(k => k.inner), p50: of(i => mid[i]), p95: of(i => at(d[i], 0.95)), mean: of(i => mean(d[i])), told: j?.told, by: say(j, mid), note: j?.note, each: timed && As.length + Bs.length > 2 ? meds : undefined, exit: said.get(name), machine: timed && pace ? [mid[0] * pace[0], mid[0] * pace[1]] : undefined,
       bins: [bins(d[0]), bins(d[1])], causes, calls, load, differs: [] };
     const load1 = (load ?? []).filter(p => p.other), counts = countsOf(x).filter(p => p.was !== p.now && p.what !== 'ended well' && !(p.what === 'ran' && load1.some(q => q.what === 'came' && q.was === p.was && q.now === p.now)));
@@ -316,12 +320,15 @@ export function compareSides(before: Side | Side[], after: Side | Side[]): Compa
   const lost = [...new Set([...A.found, ...B.found].map(f => f.key))].map((key): Lost & { all: number } => {
     const who = OWN.exec(key)?.[1], kind = key.split('|')[0], sums = (s: Side) => { const of = who === undefined ? undefined : s.kinds.get(who)?.ended ?? [], n = of?.length ?? s.ended; return { n, us: of ? sum(of.map(r => r.own[key] ?? 0)) : s.shared[key] ?? 0 }; };
     const t = both(sums), count = t.map(x => x.n) as Two, cost = t.map(x => x.n ? x.us / x.n : null) as Lost['cost'], timed = cost[0] !== null && cost[1] !== null;
-    const j = timed ? judge(...each(s => { const x = sums(s); return x.n ? x.us / x.n : undefined; }), turn) : undefined;
+    const j = timed ? judged(s => { const x = sums(s); return x.n ? x.us / x.n : undefined; }) : undefined;
     return { key, name: nameOf(key), cause: CAUSE[kind], cost, count, told: j?.told, by: say(j, cost as Two), found: [largest(A, key), largest(B, key)], all: Math.max(...t.map(x => x.us)) };
   }).sort((x, y) => y.all - x.all).map(({ all, ...x }) => x);
 
   const text = (s: string) => s.replace(/\s*\n\s*/g, ' '), differs: Comparison['differs'] = [], put = (what: string, x: string, y: string) => { if (x !== y) differs.push({ what, text: `${text(x)}  →  ${text(y)}` }); };
   if (As.length !== Bs.length) differs.push({ what: 'Recordings', text: `${As.length}  →  ${Bs.length}, and each count here is of all recordings of a side` });
+  const several = (f: (s: Side) => string) => [As, Bs].some(l => new Set(l.map(f)).size > 1);
+  // With other commands inside one side, the two sides can have the same set, and the times are still of a mix.
+  if (A.command === B.command && several(s => s.command)) differs.push({ what: 'Command', text: `not the same in all recordings of a side: ${text(A.command)}` });
   put('Command', A.command, B.command); const set = settings(A, B); if (set) differs.push({ what: 'Settings', text: set }); put('Machine', A.machine, B.machine);
   const outside = changes.filter(x => x.load), load = outside.length > 1 ? loads(A.load, B.load).filter(p => p.other) : []; if (load.length) differs.push({ what: 'Load', text: load.map(sayPair).join(', ') });
   for (const x of changes) if (x.differs.length) differs.push({ what: x.name, text: x.differs.join(', ') });

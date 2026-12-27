@@ -58,6 +58,15 @@ test('compare: three recordings of each side made in turn tell a time, and recor
   assert.deepEqual(told([[40, 0], [41, 2]], [[20, 1], [21, 3]]).slice(0, 2), ['more', 'needs more recordings']);
 });
 
+test('compare: some recordings of a side are one side: each gap counts once, and a kind that a recording does not have says nothing of the order', () => {
+  // Gaps of 100 and 20 x 10: 300 ms in 21 gaps. The idle times are 95, and 20 times 5: the middle one is 5.
+  const few = program(every(100, { code: 5 }, 2)), many = program(every(10, { code: 5 }, 21)), load = compare([few, many], [few, many]).changes[0].load!;
+  assert.deepEqual(load.filter(p => /every|idle/.test(p.what)).map(p => [p.what, p.was, p.now]), [['one every', '14.3 ms', '14.3 ms'], ['idle before', '5 ms', '5 ms'], ['idle before, 90%', '5 ms', '5 ms']]);
+  // `job` ran three times before and then three times after. One more recording without it lies between, and changes nothing.
+  const rec = (name: string, db: number, minute: number) => program(every(100, { name, code: 5, db }), 1000, 'Node', minute), B = [0, 1, 2].map(m => rec('job', 40, m)), A = [4, 6, 7].map(m => rec('job', 10, m));
+  for (const more of [[], [rec('other', 40, 5)]]) assert.equal(compare([...B, ...more], A).changes.find(x => x.name === 'job')!.told, 'more');
+});
+
 test('compare: a command that ends with the same exit code on both sides has its times', () => {
   const lint = (code: number, exit: number) => program([{ name: 'lint.js', t: 0, code, exit }]), c = compare(lint(10, 1), lint(30, 1)), [x] = c.changes;
   assert.deepEqual([c.title, x.ok, x.failed, x.p50], ['lint.js: it took 10 ms, then 30 ms (needs more recordings)', [1, 1], [0, 0], [10_000, 30_000]]);

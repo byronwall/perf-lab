@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
-import { rmSync } from 'node:fs';
+import { realpathSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { load, packFiles } from './load.ts';
@@ -125,7 +125,10 @@ try {
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'slow' && pos[1]) { const a = analyze(load(pos[0])), name = pos.slice(1).join(' '), text = slow(a, name); say(o.json ? JSON.stringify({ ...a.cohort(name), left: a.left(name) }, null, 1) : text); }
-  else if (verb === 'compare' && (dash < 0 ? pos.length === 2 : pos.length && rest.length > dash + 1)) { const all = (l: string[]) => l.map(d => analyze(load(d))), c = dash < 0 ? compare(all([pos[0]]), all([pos[1]])) : compare(all(pos), all(rest.slice(dash + 1))); say(o.json ? JSON.stringify(c, null, 1) : compareText(c)); }
+  else if (verb === 'compare' && (dash < 0 ? pos.length === 2 : pos.length && rest.length > dash + 1)) {
+    const all = (l: string[]) => l.map(d => analyze(load(d))), dirs = dash < 0 ? [] : [...pos, ...rest.slice(dash + 1)].map(d => realpathSync(d)), twice = dirs.find((d, i) => dirs.indexOf(d) !== i);
+    if (twice) throw new Error(`${twice} is there twice. The same recording again says nothing new: record again.`);
+    const c = dash < 0 ? compare(all([pos[0]]), all([pos[1]])) : compare(all(pos), all(rest.slice(dash + 1))); say(o.json ? JSON.stringify(c, null, 1) : compareText(c)); }
   else if (verb === 'picture' && pos[0]) { const p = draw(pos[0], { finding: pos[1], before: o.before }); say([p.says, '', ...p.files.map(f => `Picture: ${f}`), `Page:    ${p.link}`].join('\n')); }
   else if (verb === 'pack' && pos[0]) {
     const sum = { files: 0, left: 0, was: 0, is: 0 };
