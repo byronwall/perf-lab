@@ -27,7 +27,7 @@ export default function Compare() {
   const means = () => w() >= 900, name = () => Math.round(Math.min(230, Math.max(150, w() * 0.16))), plot = () => Math.min(820, w() - 40 - name() - 164 - 28 - (means() ? 230 : 0));
   const s = createMemo(() => logScale(C().changes, Math.max(200, plot()))), cols = () => `${name()}px 164px ${s().W}px${means() ? ' 216px' : ''}`;
   return <div class="cmp" ref={box} onKeyDown={keys}>
-    <div class="cmplead"><h1 class="wrap">{C().title}</h1><Show when={C().more.length}><p>{C().more.map(m => `${m}.`).join(' ')}</p></Show><p class="sub">{C().limits}</p></div>
+    <div class="cmplead"><h1 class="wrap">{C().title}</h1><Show when={C().more.length}><p>{C().more.map(m => `${m}.`).join(' ')}</p></Show><Show when={C().ask}>{t => <p>{t()}</p>}</Show><p class="sub">{C().limits}</p></div>
     <p class="flagged">Machine: {C().machine}</p>
     <section class="cmpother"><Head t="Not the same in the two recordings, beside the times" n={C().differs.length} /><Some of={C().differs} most={4}>{d => <div><span class="sub wrap">{d.what}</span><span class="wrap num">{d.text}</span></div>}</Some>
       <Show when={!C().differs.length}><p class="sub">{NOTHING[0].toUpperCase() + NOTHING.slice(1)}.</p></Show></section>
