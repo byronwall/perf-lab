@@ -14,16 +14,16 @@ import { recorderEnv } from '../src/run.ts';
 import { builder, buildPage, ms, oracle } from './build.ts';
 import { checkIt } from '../page/src/again.ts';
 
-type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number };
-/** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. */
-function program(events: Event[], unit = 1000, by = 'Node') {
+type Event = { name?: string; t: number; code: number; /** Time in one query after the code. */ db?: number; calls?: number; failed?: boolean; open?: boolean; status?: number; url?: string; parent?: number; /** A whole command that ended with this exit code. */ exit?: number };
+/** Events that come at `t` and want the one thread. `unit`: how long the fixed work took. `minute`: when it was recorded. */
+function program(events: Event[], unit = 1000, by = 'Node', minute = 0) {
   const b = builder(); let free = 0;
-  for (const { name = 'job', t, code, db = 0, calls = 0, failed = false, open, status, url, parent = -1 } of events) {
+  for (const { name = 'job', t, code, db = 0, calls = 0, failed = false, open, status, url, parent = -1, exit } of events) {
     const at = Math.max(t, free), end = at + code + db, r = b.root(name, t, open ? -1 : end), k = b.entry(r, t); free = at + code; b.run(k, at, free);
     let last = k; for (let i = 0; i < calls; i++) { last = b.io(r, 'fs', free, end, k); b.run(last, end, end); }
-    Object.assign(b.rec.roots[r], { first: k, last: open ? -1 : last, failed, parent, attrs: { ...(status && { status }), ...(url && { url }) } });
+    Object.assign(b.rec.roots[r], { first: k, last: open ? -1 : last, failed: failed || !!exit, parent, attrs: { ...(status && { status }), ...(url && { url }), ...(exit && { exit }) }, ...(exit !== undefined && { kind: 'command' }) });
   }
-  b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 5 ? 1000 : unit, 300]); b.rec.meta.noted = [{ of: 'app.js', by }];
+  b.rec.meta.pace = Array.from({ length: 10 }, (_, i) => [i, i < 5 ? 1000 : unit, 300]); b.rec.meta.noted = [{ of: 'app.js', by }]; b.rec.meta.date = new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString();
   return analyze(b.done());
 }
 const every = (gap: number, e: Omit<Event, 't'>, n = 20) => Array.from({ length: n }, (_, i): Event => ({ ...e, t: i * gap }));
@@ -36,12 +36,34 @@ test('compare: a recording that does not tell the time of perfly itself is compa
   assert.equal(compare(told, told).changes[0].causes.find(x => x.cause === 'recorder')?.now, ms(10));
 });
 
-test('compare: the median, the calls and what the machine alone can move, and never a cause', () => {
+test('compare: the calls come first, a time that waits for the disk is not told by one recording of each, and never a cause', () => {
   const c = compare(program(every(100, { code: 5, db: 40, calls: 4 })), program(every(100, { code: 5, db: 20, calls: 2 }), 1300)), [x] = c.changes;
-  assert.equal(c.title, 'job: the median went from 45 ms to 25 ms, 44% less');
-  assert.deepEqual([x.calls, x.causes[0], x.machine], [[{ what: 'file operations', was: '4', now: '2', other: true }], { cause: 'fs', was: 40_000, now: 20_000 }, [45_000, 58_500]]);
-  assert.doesNotMatch(compareText(c), /faster|slower|because|caused|verdict|explain/i);
-  assert.match(compare(program(every(100, { code: 5 }, 1)), program(every(100, { code: 9 }, 1))).title, /it took 5 ms, then 9 ms, 80% more/);
+  assert.deepEqual([c.title, c.more[0]], ['job: 4 file operations for each, then 2', 'job: the median went from 45 ms to 25 ms (needs more recordings)']);
+  // The fixed work took 1 to 1.3 times as long, and a quarter more each way: 45 ms times 0.8 to 1.625.
+  assert.deepEqual([x.told, x.calls, x.causes[0], x.machine], ['more', [{ what: 'file operations', was: '4', now: '2', other: true, apart: true }], { cause: 'fs', was: 40_000, now: 20_000 }, [36_000, 73_125]]);
+  assert.match(c.ask!, /record each side 3 times or more, in turn/);
+  assert.doesNotMatch(compareText(c), /faster|slower|because|caused|verdict|explain|% less|% more/i);
+  // Code that waits for nothing is not told by one recording of each either: the recorder does not see each call that blocks.
+  const code = (ms: number) => program(every(100, { code: ms }, 1));
+  assert.equal(compare(code(5), code(9)).title, 'job: it took 5 ms, then 9 ms (needs more recordings)');
+});
+
+test('compare: three recordings of each side made in turn tell a time, and recordings that overlap or were made one side after the other do not', () => {
+  const rec = (db: number, minute: number) => program(every(100, { code: 5, db, calls: 4 }), 1000, 'Node', minute), told = (a: number[][], b: number[][]) => { const c = compare(a.map(x => rec(x[0], x[1])), b.map(x => rec(x[0], x[1]))); return [c.changes[0].told, c.changes[0].by, c.recordings]; };
+  assert.deepEqual(told([[40, 0], [41, 2], [39, 4]], [[20, 1], [21, 3], [19, 5]]), ['yes', '44% less', [3, 3]]);
+  assert.deepEqual(told([[40, 0], [41, 1], [39, 2]], [[20, 3], [21, 4], [19, 5]]), ['more', 'needs more recordings', [3, 3]]);
+  assert.deepEqual(told([[40, 0], [41, 2], [20, 4]], [[20, 1], [21, 3], [40, 5]]), ['close', 'too close to tell', [3, 3]]);
+  // The nearest two of the two sides are 45 ms and 35 ms, and one side alone has 65 ms and 45 ms.
+  assert.deepEqual(told([[60, 0], [45, 2], [40, 4]], [[30, 1], [25, 3], [20, 5]]).slice(0, 2), ['close', 'too close to tell']);
+  assert.deepEqual(told([[40, 0], [41, 2]], [[20, 1], [21, 3]]).slice(0, 2), ['more', 'needs more recordings']);
+});
+
+test('compare: a command that ends with the same exit code on both sides has its times', () => {
+  const lint = (code: number, exit: number) => program([{ name: 'lint.js', t: 0, code, exit }]), c = compare(lint(10, 1), lint(30, 1)), [x] = c.changes;
+  assert.deepEqual([c.title, x.ok, x.failed, x.p50], ['lint.js: it took 10 ms, then 30 ms (needs more recordings)', [1, 1], [0, 0], [10_000, 30_000]]);
+  assert.match(compareText(c), /lint\.js ended with exit code 1 in both recordings, and counts as ended/);
+  const other = compare(lint(10, 1), lint(30, 2));
+  assert.deepEqual([other.title, other.changes[0].p50, list(other)], ['lint.js: 1 of 1 failed, before 1 of 1', [null, null], ['lint.js: exit code 1 1 → 0, exit code 2 0 → 1']]);
 });
 
 test('compare: another load is named for the kind that has it', () => {

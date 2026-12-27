@@ -521,7 +521,7 @@ function build(end, last) {
   if (!roots.length) { // a command: everything it does is one root
     for (const n of nodes) n.root = 0;
     for (const s of S) s.root = 0; for (const h of H) h.root = 0;
-    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: {}, parent: -1 });
+    R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: process.exitCode ? { exit: process.exitCode } : {}, parent: -1 });
   }
 
   if (nodes.length > SMALL) compact(nodes, runs, R, S);
