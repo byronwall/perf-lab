@@ -34,7 +34,7 @@ export const between = (x: number, y: number) => { const [a, b] = [ms(x), ms(y)]
 export const saved = (f: Finding) => { const { us, most } = f.saving; return us > 0 && most ? between(us, most.us) : us > 0 || most ? `${isExact(f) ? '' : 'up to '}${ms(most?.us ?? us)}` : ''; };
 export const savesAll = (f: Finding) => { const t = saved(f); return t && t + (tenth(f) ? ' per 10% off' : ''); };
 /** The time of the example with the fix, when `then` is the time at the low end of the saving. */
-export const thenOf = (f: Finding, now: number, then: number) => { const least = Math.max(0, now - (f.saving.most?.worst ?? 0)); return f.saving.most && least < 0.99 * then ? between(least, then) : `${isExact(f) ? '' : '≥ '}${ms(then)}`; };
+export const thenOf = (f: Finding, now: number, then: number) => { const least = Math.max(0, now - (f.saving.most?.worst ?? 0)); return f.saving.most ? between(least, then) : `${isExact(f) ? '' : '≥ '}${ms(then)}`; };
 export const whereIs = (f: Finding) => { const p = placeIn(f); return p >= 0 ? { name: fnName(p), at: beside(p), frame: p } : undefined; };
 export const agentText = (f: Finding) => { const w = whereIs(f), x = w && data.rec.frames[w.frame]; return [`A performance recording of \`${data.rec.meta.command}\` has this finding. Fix it, or say why it is not worth a fix.`, '', asText(a, f), '', ...(x ? [`Code: ${x.file}:${x.line}`, ''] : []), ...checkIt(data.rec, data.dir)].join('\n'); };
 export type Before = { root: Id; now: number; totals: Totals; then?: number; after?: Totals; away?: number; /** Why there is no prediction, or that it is still running. */ wait: string };

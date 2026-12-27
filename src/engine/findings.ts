@@ -102,18 +102,22 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     return [segs[a].t0, segs[b].t1];
   };
   const fkey = (n: Id) => spot(g, stackOf(g, n))?.key ?? '';
-  /** The timed call that a segment is inside (see `graph.timed`), and how much of the segment is. A run is inside the call that
-   *  made its node. The run that made the call is inside from the call on. */
-  const inCall = (s: Seg): [Id, Us] => {
-    if (s.node < 0 || s.via || !g.timed.size) return [-1, 0];
-    const c = g.callOf[s.node];
-    if (c >= 0 && rec.spans[c].t1 > s.t0) return [c, Math.min(s.t1, rec.spans[c].t1) - s.t0];
-    const l = s.cause === 'run' ? g.callsBy.get(s.node) : undefined;
-    if (!l) return [-1, 0];
-    let lo = 0, hi = l.length, first = -1, us = 0;
+  /** The timed calls that a segment is inside (see `graph.timed`), and how much of the segment is in each. A run is inside the call
+   *  that made its node. The run that made a call is inside from the call on, until the call gave control back. Time behind
+   *  another callback of the same request belongs to what that callback is. */
+  const inCall = (s: Seg): [Id, Us][] => {
+    const n = s.cause === 'self' ? s.by.node : s.node;
+    if (n < 0 || s.via || !g.timed.size) return [];
+    const c = g.callOf[n];
+    if (c >= 0 && rec.spans[c].t1 > s.t0) return [[c, Math.min(s.t1, rec.spans[c].t1) - s.t0]];
+    const l = s.cause === 'run' || s.cause === 'self' ? g.callsBy.get(n) : undefined, out: [Id, Us][] = [];
+    if (!l) return out;
+    // Behind a callback, the segment can stand for another part of the time: then only its length is known to be of that callback.
+    if (s.cause === 'self' && s.span && (s.span[0] !== s.t0 || s.span[1] !== s.t1)) return out;
+    let lo = 0, hi = l.length;
     while (lo < hi) { const m = (lo + hi) >> 1; if (rec.spans[l[m]].t0 + g.timed.get(l[m])!.own <= s.t0) lo = m + 1; else hi = m; }
-    for (; lo < l.length && rec.spans[l[lo]].t0 < s.t1; lo++) { const a = rec.spans[l[lo]].t0, d = Math.min(s.t1, a + g.timed.get(l[lo])!.own) - Math.max(s.t0, a); if (d > 0) { us += d; if (first < 0) first = l[lo]; } }
-    return [first, us];
+    for (; lo < l.length && rec.spans[l[lo]].t0 < s.t1; lo++) { const a = rec.spans[l[lo]].t0, d = Math.min(s.t1, a + g.timed.get(l[lo])!.own) - Math.max(s.t0, a); if (d > 0) out.push([l[lo], d]); }
+    return out;
   };
   /** What a timed call is, such as `readFile`. */
   const api = (c: Id) => rec.spans[c].name.split(' ')[0].split('/').pop()!;
@@ -121,8 +125,21 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   let same: Map<string, Id[]> | undefined;
   /** The timed calls of each root from each place. */
   const sameCalls = () => { if (!same) { same = new Map(); for (const c of g.timed.keys()) { const k = `${rec.spans[c].root}|${callKey(c)}`, l = same.get(k); if (l) l.push(c); else same.set(k, [c]); } } return same; };
-  /** Calls of one kind from one place in the user's code are one group. */
-  const callKey = (c: Id) => { const sp = rec.spans[c], k = `${sp.attrs.io}|${sp.attrs.io === 'fs' ? api(c) : ''}|${sp.stack ?? -1}`; let v = callKeys.get(k); if (v === undefined) callKeys.set(k, v = `${sp.attrs.io}|call ${sp.attrs.io === 'fs' ? api(c) : ''}|${sp.stack !== undefined ? spot(g, sp.stack, true)?.key ?? '' : ''}`); return v; };
+  /** The frame of the user's code that made a call, at the line of the call. */
+  const lineOf = (c: Id) => { const st = rec.stacks[rec.spans[c].stack ?? -1] ?? []; for (let j = st.length - 1; j >= 0; j--) if (rec.frames[st[j]].kind === 'own') return st[j]; return -1; };
+  /** Calls of one kind from one line of the user's code are one group. The key has no line number, so that it stays the same when
+   *  the code moves: a second line of the same function is `#2`. */
+  const callKey = (c: Id) => {
+    if (!callKeys.size) {
+      const lines = new Map<string, Set<number>>(), of = (c: Id) => { const sp = rec.spans[c], fs = sp.attrs.io === 'fs' ? api(c) : ''; return `${sp.attrs.io}|call ${fs}|${sp.stack !== undefined ? spot(g, sp.stack, true)?.key ?? '' : ''}`; }, line = (c: Id) => rec.frames[lineOf(c)]?.line ?? 0, at = new Map<string, [string, number]>();
+      for (const c of g.timed.keys()) { const id = idOf(c); if (at.has(id)) continue; const k = of(c), n = line(c); at.set(id, [k, n]); (lines.get(k) ?? lines.set(k, new Set()).get(k)!).add(n); }
+      for (const [id, [k, n]] of at) { const j = [...lines.get(k)!].sort((a, b) => a - b).indexOf(n); callKeys.set(id, j ? `${k}#${j + 1}` : k); }
+    }
+    return callKeys.get(idOf(c))!;
+  };
+  const idOf = (c: Id) => { const sp = rec.spans[c]; return `${sp.attrs.io}|${sp.attrs.io === 'fs' ? api(c) : ''}|${sp.stack ?? -1}`; };
+  /** For each root, the timed calls that have a finding: their steps are not own code. */
+  const found = new Map<Id, Id[]>();
   const rkey = (r: Id) => `${g.resources[r].kind} ${g.resources[r].name}`;
   const topFn = (th: Id, t0: Us, t1: Us): { frame: Id; text: string; us: number } | undefined => {
     if (th < 0) return undefined;
@@ -141,16 +158,18 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
    *  From the top of the stacks, go down while one function has most of the time. Where the time splits, each part is an entry.
    *  A helper that several functions call gives way to its caller. */
   const paths = new Map<string, string>();
-  const byFunction = (L: Ledger): { frame: Id; deep: Id; us: number; path: string }[] => {
+  const byFunction = (L: Ledger, inCalls: (s: Seg) => Us): { frame: Id; deep: Id; us: number; path: string }[] => {
     if (!samples.length) return [];
     const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>();
     for (const s of L.segs) {
       if (s.cause !== 'run' || s.via || s.thread < 0) continue;
+      const mine = 1 - Math.min(1, inCalls(s) / Math.max(1, s.t1 - s.t0));
+      if (!mine) continue;
       const end = s.t1 + (s.ours ?? 0); let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
       while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= s.t0) lo = m + 1; else hi = m; }
       for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < end; lo++) {
         if (offCpu(rec, samples[lo].stack)) continue;
-        const us = Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, s.t0);
+        const us = mine * (Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, s.t0));
         let v = 0;
         incl[0] += us;
         const st = rec.stacks[samples[lo].stack] ?? [];
@@ -200,14 +219,14 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (L.open || E <= 0 || server(i)) continue;
     let longest: Seg | undefined;
     // Time of the path inside timed calls, by the place that calls. `code`: the part that is runs. `each`: the time inside each call.
-    const inside = new Map<string, { us: Us; waited: Us; code: Us; each: Map<Id, Us>; nodes: Set<Id>; seg: Seg; kn: Kn }>(), segIn = new Map<Seg, [string, Us]>();
+    const inside = new Map<string, { us: Us; waited: Us; code: Us; each: Map<Id, Us>; nodes: Set<Id>; seg: Seg; kn: Kn }>(), segIn = new Map<Seg, [string, Us][]>();
     const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us] }>();
     for (const s of L.segs) {
       if (s.cause === 'process') continue; // a message from another process: see `workers`
-      const wait = WAITS.has(s.cause) && s.by.resource < 0, [call, in1] = s.root === i && s.cause !== 'queued' && s.by.resource < 0 ? inCall(s) : [-1, 0];
-      if (call >= 0 && in1 > 0) {
+      const wait = WAITS.has(s.cause) && s.by.resource < 0, parts = s.root === i && s.cause !== 'queued' && s.by.resource < 0 ? inCall(s) : [];
+      for (const [call, in1] of parts) if (in1 > 0) {
         const k = callKey(call), m = inside.get(k) ?? inside.set(k, { us: 0, waited: 0, code: 0, each: new Map(), nodes: new Set(), seg: s, kn: [0, 0, 0] }).get(k)!;
-        m.us += in1; m.kn[KN[s.known]] += in1; m.each.set(call, (m.each.get(call) ?? 0) + in1); segIn.set(s, [k, in1]);
+        m.us += in1; m.kn[KN[s.known]] += in1; m.each.set(call, (m.each.get(call) ?? 0) + in1); segIn.set(s, [...segIn.get(s) ?? [], [k, in1]]);
         if (wait) { m.waited += in1; m.nodes.add(s.node); if (s.t1 - s.t0 > m.seg.t1 - m.seg.t0 || !WAITS.has(m.seg.cause)) m.seg = s; } else if (s.cause === 'run' || s.cause === 'self') m.code += in1;
       }
       if (s.via) {
@@ -249,7 +268,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     for (const [k, m] of inside) if (m.each.size >= 8 && m.nodes.size > 0 && m.us >= Math.max(5000, 0.05 * E)) {
       const x = hit('many-waits', `${name}|${k}`, i, m.seg, m.kn);
       // The fix is for every such call of the request, also those that the path did not wait for: side by side, another one is last.
-      x.calls.set(i, sameCalls().get(`${i}|${k}`)!); x.nodes.set(i, [...m.nodes]); x.num.set(i, [Math.max(...m.each.values()), m.waited, m.each.size]);
+      const cs = sameCalls().get(`${i}|${k}`)!; x.calls.set(i, cs); found.set(i, [...found.get(i) ?? [], ...cs]); x.nodes.set(i, [...m.nodes]); x.num.set(i, [m.waited, m.each.size]);
       called.add(k); callCode += m.code; for (const n of m.nodes) taken.add(n);
     }
     // The same wait from one place, many times: a yield in a loop, or one call for each item.
@@ -261,14 +280,14 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       x.nodes.set(i, [...m.nodes.keys()]); x.num.set(i, [m.most]); for (const n of m.nodes.keys()) taken.add(n);
     }
     /** How much of a segment is inside a call of a finding above. */
-    const inCalls = (y: Seg) => { const v = segIn.get(y); return v && called.has(v[0]) ? v[1] : 0; };
+    const inCalls = (y: Seg) => { let us = 0; for (const [k, d] of segIn.get(y) ?? []) if (called.has(k)) us += d; return us; };
     for (const y of L.segs) if (y.cause === 'run' && !y.via && y.root === i && inCalls(y) < 0.5 * (y.t1 - y.t0) && (!longest || y.t1 - y.t0 > longest.t1 - longest.t0)) longest = y;
     const ownUs = L.cpuOnPath + (L.totals.self ?? 0) - callCode, ownKn: Kn = [0, 0, 0];
     // Its own code is its runs on the path and the time behind its own callbacks: each as the ledger knows it. Samples only divide it.
     for (const y of L.segs) if ((y.cause === 'run' && !y.via) || y.cause === 'self') ownKn[KN[y.known]] += y.t1 - y.t0 - inCalls(y);
     const ownAll = Math.max(1, ownKn[0] + ownKn[1] + ownKn[2]);
     if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) {
-      const fns = byFunction(L).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
+      const fns = byFunction(L, inCalls).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
       for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, [0, f.us * (ownKn[0] + ownKn[1]) / ownAll, f.us * ownKn[2] / ownAll]); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f.path); }
       if (!fns.length) hit('own-code', name, i, longest, [ownUs * ownKn[0] / ownAll, ownUs * ownKn[1] / ownAll, ownUs * ownKn[2] / ownAll]);
     }
@@ -446,10 +465,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       case 'many-waits': {
         const cs = x.calls.get(ex);
         if (cs) {
-          const sp = rec.spans[cs[0]], thing = sp.attrs.io === 'fs' ? api(cs[0]) : `one ${CAUSE_TEXT[s.cause]} call`, [most, waited, onPath] = x.num.get(ex)!;
+          const sp = rec.spans[cs[0]], thing = sp.attrs.io === 'fs' ? api(cs[0]) : `one ${CAUSE_TEXT[s.cause]} call`, [waited, onPath] = x.num.get(ex)!, took = cs.map(c => rec.spans[c].t1 - rec.spans[c].t0), line = lineOf(cs[0]), many = cs.some(c => rec.frames[lineOf(c)]?.line !== rec.frames[line]?.line);
           f.title = `${name} awaits ${thing} ${cs.length.toLocaleString('en-US')} times: ${ms(top.us)} of ${ms(E)}.`;
-          ev(`The calls come from ${(sp.stack !== undefined && spot(g, sp.stack, true)?.text) || where(s.node) || what(s.node)}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1 });
-          ev(`Each takes ${ms(top.us / onPath)} on average. The longest takes ${ms(most)}.`);
+          const text = (sp.stack !== undefined && spot(g, sp.stack, true)?.text) || where(s.node) || what(s.node);
+          ev(`The calls come from ${line >= 0 && !many ? text.replace(/\([^()]*\)$/, frameText(rec, line).match(/\([^()]*\)$/)?.[0] ?? '$&') : text}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1, frame: line >= 0 ? line : undefined });
+          ev(`Each takes ${ms(took.reduce((a, b) => a + b, 0) / took.length)} on average. The longest takes ${ms(took.reduce((a, b) => Math.max(a, b), 0))}.`);
           ev(onPath < cs.length ? `The path of the request goes through ${onPath.toLocaleString('en-US')} of the calls. The others ran beside them.` : '');
           ev(`The waits inside the calls are ${ms(waited)}. The rest is the steps of the runtime for each call.`);
           ev(n > 1 ? `${plural(n, 'request')} spent ${ms(x.total)} in such calls in all.` : '');
@@ -483,7 +503,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           ev(path.includes('→') ? `The calls go ${path}.` : '');
           ev(n > 1 ? `${plural(n, 'request')} spend ${ms(x.total)} there in all.` : '');
           f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
-          f.change = [{ speed: { fn: fr }, k: 10 / 9 }];
+          f.change = [{ speed: { fn: fr, but: rootIds.flatMap(r => found.get(r) ?? []) }, k: 10 / 9 }];
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
           f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
@@ -496,7 +516,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         ev(fn ? `The longest stretch with no wait is ${ms(b - a)}. Samples put ${ms(fn.us)} of it in ${fn.text}.` : `The longest stretch with no wait is ${ms(b - a)}${where(s.node) ? `, from ${where(s.node)}` : ''}.`, { root: ex, node: s.node, t0: a, t1: b, frame: fn?.frame });
         ev(n > 1 ? `${plural(n, 'request')} ran ${ms(x.total)} of own code in all.` : '');
         f.known = 'measured'; f.how = 'The recorder timed each run on the path.';
-        f.change = rootIds.map(root => ({ speed: { root }, k: 10 / 9 }));
+        f.change = rootIds.map(root => ({ speed: { root, but: found.get(root) }, k: 10 / 9 }));
         f.saving.text = `${ms(top.us / 10)} on this request for each 10% off its code.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
         // The recording has the samples of a CPU profile. A command is its whole recording; a request is its longest stretch of code.

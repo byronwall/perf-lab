@@ -13,7 +13,8 @@ export type Change =
   /** Make it k times faster (k below 1: slower; Infinity: remove it). `node`: the wait of a timer or I/O node, the code of any other
    *  node. `code`: the code of a node, also of a timer or I/O node. `root`: all code of a root. `fn` (a frame id): the share of each
    *  run that samples put in the function. `resource`: how long each hold lasts. */
-  | { speed: { node?: Id; code?: Id; fn?: Id; root?: Id; resource?: Id }; k: number }
+  /** `but`: with `root` or `fn`, the steps of these timed calls (see `gone`) keep their speed: they are not code of the program. */
+  | { speed: { node?: Id; code?: Id; fn?: Id; root?: Id; resource?: Id; but?: Id[] }; k: number }
   /** Move it off its thread: the code takes the time it took, for all that waits for it, but its thread is free for other runs.
    *  This is "do it in a worker" or "use the asynchronous call". `root`: all code of a root. `code`: the code of a node. `fn`: the
    *  share of each run that samples put in the function. */
@@ -561,6 +562,13 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
     // The recorder's own work in a run is not the program's code, so it does not get faster.
     const quick = (r: Id, inv: number) => { const { thread, t0, t1 } = runs[r], own = rec.recorder.length && t1 > t0 ? 1 - recorderIn(rec, thread, t0, t1) / (t1 - t0) : 1; f()[r] *= 1 - own + own * inv; };
     const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
+    /** How much of each run is inside these timed calls: the call's part of the run that made it, and the steps that the call made, each with the end of its call. */
+    const inCalls = (calls: Set<Id>) => {
+      const us = new Float64Array(M), steps: [Id, Us][] = [];
+      for (const s of calls) { const c = g.timed.get(s); if (c && c.run >= 0) us[c.run] += c.own; }
+      for (let n = 0; n < nodes.length; n++) { const s = g.callOf[n]; if (s >= 0 && calls.has(s)) { const e = rec.spans[s].t1; runsOf(n, r => { if (runs[r].t0 < e) { us[r] += Math.min(runs[r].t1, e) - runs[r].t0; steps.push([r, e]); } }); } }
+      return { us, steps };
+    };
     // No change takes time away from a request: each makes something faster, or gives room.
     const faster = changes.every(c => 'capacity' in c ? c.n >= (g.resources[c.capacity]?.capacity ?? Infinity) : 'speed' in c ? c.k >= 1 : true);
     for (const c of changes) {
@@ -590,7 +598,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         inferred = true;
         continue;
       }
-      const { node, code, fn, root, resource } = c.speed, inv = 1 / c.k;
+      const { node, code, fn, root, resource, but } = c.speed, inv = 1 / c.k, kept = but?.length ? inCalls(new Set(but)) : undefined;
+      /** The part of a run that is not a step of a call in `but`. */
+      const own = (r: Id) => kept ? Math.max(0, 1 - kept.us[r] / Math.max(1, runs[r].t1 - runs[r].t0)) : 1;
       if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
       else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') {
         runsOf(node, r => wf()[r] *= inv);
@@ -598,22 +608,16 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         for (const k of new Set(P.answered.get(node) ?? [])) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { quick(r, inv); wf()[r] *= inv; });
       } else runsOf(node, r => quick(r, inv)); }
       else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => quick(r, inv)); }
-      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => quick(r, inv)); }
-      else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }
+      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => { const o = own(r); if (o > 0) quick(r, 1 - o + o * inv); }); }
+      else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) { const x = sh[r] * own(r); a[r] *= 1 - x + x * inv; } inferred = true; } }
       else if (resource != null) { if (!g.resources[resource]) invalid = 'There is no such resource.'; else m.hf[resource] *= inv; }
     }
     // Calls that are gone. In `m`: the waits inside them take no time. In `all`: so do the runs that they caused, and their part of
     // the run that made each.
     let all: Mods | undefined;
     if (gone.size && !invalid) {
-      const less = new Float64Array(M), nt = new Uint8Array(M), w = wf();
-      for (const s of gone) { const c = g.timed.get(s)!; if (c.run >= 0) less[c.run] += c.own; }
-      for (let n = 0; n < nodes.length; n++) {
-        const s = g.callOf[n];
-        if (s < 0 || !gone.has(s)) continue;
-        const e = rec.spans[s].t1;
-        runsOf(n, r => { if (runs[r].t0 >= e) return; w[r] = 0; less[r] += Math.min(runs[r].t1, e) - runs[r].t0; if (runs[r].t1 <= e) nt[r] = 1; });
-      }
+      const { us: less, steps } = inCalls(gone), nt = new Uint8Array(M), w = wf();
+      for (const [r, e] of steps) { w[r] = 0; if (runs[r].t1 <= e) nt[r] = 1; }
       const f2 = m.f ? m.f.slice() : new Float64Array(M).fill(1);
       for (let r = 0; r < M; r++) if (less[r] > 0) f2[r] *= Math.max(0, 1 - less[r] / (runs[r].t1 - runs[r].t0));
       all = { ...m, f: f2, nt };
