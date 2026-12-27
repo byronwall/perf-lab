@@ -147,10 +147,11 @@ test('compare: the commands of the text for an agent record the same program aga
     buildPage();
     execFileSync(process.execPath, [cli, 'why', '--out', out, '--title', 'two words', '--', process.execPath, '-e', 'if (process.argv[1] !== "a b; $x") throw 1', 'a b; $x'], { cwd: home, stdio: 'pipe' });
     const rec = load(out), meta = rec.meta, lines = checkIt(rec, out).filter(l => l.startsWith('  '));
-    assert.equal(lines.length, 2);
-    sh(lines[0].trim());
-    assert.equal(load(`${out}-after`).meta.command, meta.command);
-    assert.match(sh(lines[1].trim()), /two words/);
+    assert.equal(lines.length, 6);
+    for (const l of lines.slice(0, 5)) sh(l.trim());
+    assert.equal(load(`${out}-after-1`).meta.command, meta.command);
+    // The commands that an agent copies end in an answer, and not in a wish for more recordings.
+    const said = sh(lines[5].trim()); assert.match(said, /two words/); assert.doesNotMatch(said, /needs more recordings/);
 
     // The value of --drive can hold a secret: no file of the recording or its page gets it, and the command does not run without it.
     const port = await new Promise<number>(ok => { const s = createServer().listen(0, () => { const { port } = s.address() as { port: number }; s.close(() => ok(port)); }); });
@@ -169,9 +170,9 @@ test('compare: the commands of the text for an agent record the same program aga
       assert.match(record, /--drive "\$\{PUT_THE_DRIVE_COMMAND_HERE:\?\}"/);
       assert.doesNotMatch(record, /--page/);
       assert.throws(() => sh(record.trim()), /PUT_THE_DRIVE_COMMAND_HERE/);
-      assert.ok(!existsSync(`${dir}-after`));
+      assert.ok(!existsSync(`${dir}-after-1`));
       sh(record.trim().replace('"${PUT_THE_DRIVE_COMMAND_HERE:?}"', 'true'));
-      assert.ok(existsSync(join(`${dir}-after`, 'run.json')) && !existsSync(join(`${dir}-after`, 'page.html')));
+      assert.ok(existsSync(join(`${dir}-after-1`, 'run.json')) && !existsSync(join(`${dir}-after-1`, 'page.html')));
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
