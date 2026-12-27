@@ -51,6 +51,8 @@ test('compare: the calls come first, a time that waits for the disk is not told 
 test('compare: three recordings of each side made in turn tell a time, and recordings that overlap or were made one side after the other do not', () => {
   const rec = (db: number, minute: number) => program(every(100, { code: 5, db, calls: 4 }), 1000, 'Node', minute), told = (a: number[][], b: number[][]) => { const c = compare(a.map(x => rec(x[0], x[1])), b.map(x => rec(x[0], x[1]))); return [c.changes[0].told, c.changes[0].by, c.recordings]; };
   assert.deepEqual(told([[40, 0], [41, 2], [39, 4]], [[20, 1], [21, 3], [19, 5]]), ['yes', '44% less', [3, 3]]);
+  // A cost that is gone: 40 ms of waits in each before, and none after.
+  assert.deepEqual(compare([0, 2, 4].map(m => rec(40, m)), [1, 3, 5].map(m => rec(0, m))).lost.filter(x => /^Waits/.test(x.name)).map(x => [x.cost, x.told]), [[[40_000, 0], 'yes']]);
   assert.deepEqual(told([[40, 0], [41, 1], [39, 2]], [[20, 3], [21, 4], [19, 5]]), ['more', 'needs more recordings', [3, 3]]);
   assert.deepEqual(told([[40, 0], [41, 2], [20, 4]], [[20, 1], [21, 3], [40, 5]]), ['close', 'too close to tell', [3, 3]]);
   // The nearest two of the two sides are 45 ms and 35 ms, and one side alone has 65 ms and 45 ms.

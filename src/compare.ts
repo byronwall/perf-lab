@@ -252,7 +252,8 @@ export function judge(a: number[], b: number[], turn: boolean): Judged {
   if (k < ENOUGH) return { told: 'more', note: `${a.length === b.length ? `${n(k)} of each side` : `${n(a.length)} before and ${n(b.length)} after`} cannot tell a change from a repeat of the same code${(less || more) || a.length + b.length === 2 ? '' : ', and the two sides overlap'}` };
   if (!less && !more) return { told: 'close', note: `the ${n(a.length)} before and the ${n(b.length)} after overlap` };
   // The nearest two recordings of the two sides, and the farthest two of one side.
-  const gap = less ? a0 / b1 : b0 / a1, spread = Math.max(a1 / a0, b1 / b0);
+  // A cost that is gone is 0 in each recording of its side, and then that side has no spread.
+  const gap = less ? a0 / b1 : b0 / a1, spread = Math.max(a1 && a1 / a0, b1 && b1 / b0);
   if (!(gap > spread)) return { told: 'close', note: 'the two sides are no farther apart than the recordings of one side are' };
   if (!turn) return { told: 'more', note: 'the recordings of one side lie in one block of time, so a machine that changed for a while looks the same. Record the sides in turn' };
   return { told: 'yes', note: `all ${a.length * b.length} pairs of a recording before and one after agree, by ${apartBy(gap, less)} or more, and the sides were recorded in turn` };
