@@ -25,42 +25,43 @@ export async function visit(v: Visit): Promise<void> {
   mkdirSync(v.out, { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'perfly-chrome-')), size = (v.size ?? '1480x900').split('x').map(Number), env = { ...process.env }; delete env.NODE_OPTIONS;
   const chrome = spawn(chromePath(v.show), [...(v.show ? [] : ['--headless']), '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  const stop = () => { chrome.kill(); }; if (!v.show) for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, stop); // else Chrome goes on after perfly. Each call to it then fails.
   try {
     const ws = await new Promise<string>((ok, no) => { let t = ''; chrome.stderr!.on('data', d => { const m = /ws:\/\/\S+/.exec(t += d); if (m) ok(m[0]); }); chrome.once('exit', () => no(new Error('Chrome did not start: ' + t.slice(-300)))); chrome.once('error', no); });
-    const sock = new WebSocket(ws), wait = new Map<number, [(v: any) => void, (e: Error) => void]>(), on = new Map<string, (p: any, session?: string) => void>(); let n = 0;
+    const sock = new WebSocket(ws), wait = new Map<number, [(v: any) => void, (e: Error) => void, string | undefined]>(), on = new Map<string, (p: any, session?: string) => void>(); let n = 0;
     await new Promise(r => sock.onopen = r);
     let gone = false; sock.onclose = () => { gone = true; for (const [, no] of wait.values()) no(new Error('Chrome was closed')); };
     sock.onmessage = e => { const m = JSON.parse(String(e.data)); if (!m.id) return on.get(m.method)?.(m.params, m.sessionId); const w = wait.get(m.id); wait.delete(m.id); if (m.error) w?.[1](new Error(m.error.message)); else w?.[0](m.result); };
-    const send = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((ok, no) => { wait.set(++n, [ok, no]); sock.send(JSON.stringify({ id: n, method, params, sessionId })); });
+    const send = (method: string, params: object = {}, sessionId?: string) => new Promise<any>((ok, no) => { if (gone) return no(new Error('Chrome was closed')); wait.set(++n, [ok, no, sessionId]); sock.send(JSON.stringify({ id: n, method, params, sessionId })); });
     const { targetInfos } = await send('Target.getTargets'), { sessionId } = await send('Target.attachToTarget', { targetId: targetInfos.find((t: any) => t.type === 'page').targetId, flatten: true });
     const by = `${(await send('Browser.getVersion')).product} ${size.join('x')}${v.show ? ' --show' : ''}${v.slow ? ` --slow ${v.slow}` : ''}`;
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
-    const until = async (selector: string, hidden = false) => { for (const end = Date.now() + 30_000; !await js(hidden ? `!!document.querySelector(${JSON.stringify(selector)})` : `!!${seen(selector)}`).catch(() => false);) { if (Date.now() > end) throw new Error(`no ${hidden ? '' : 'visible '}element matched ${selector} in 30 s`); await sleep(30); } };
+    const until = async (selector: string, hidden = false) => { for (const end = Date.now() + 30_000; !await js(hidden ? `!!document.querySelector(${JSON.stringify(selector)})` : `!!${seen(selector)}`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (Date.now() > end) throw new Error(`no ${hidden ? '' : 'visible '}element matched ${selector} in 30 s`); await sleep(30); } };
 
     // No code of perfly runs in a worker. It is held before its first line only until Chrome follows its promises.
     const recorder = readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8'), workers = new Set<string>();
     // Without this, Chrome does not say which `await` goes on where. It costs about 4 us for each.
-    const follow = (s: string) => [send('Runtime.enable', {}, s), send('Runtime.setAsyncCallStackDepth', { maxDepth: 1 }, s), send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'worker' }] }, s)];
+    const follow = (s: string) => [send('Runtime.enable', {}, s), send('Network.enable', {}, s), send('Runtime.setAsyncCallStackDepth', { maxDepth: 1 }, s), send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: true, flatten: true, filter: [{ type: 'worker' }] }, s)];
     on.set('Target.attachedToTarget', p => {
       const s = p.sessionId; if (p.targetInfo.type !== 'worker') return void send('Runtime.runIfWaitingForDebugger', {}, s).catch(() => {});
       // These run in the order they are sent. A worker can end at any of them.
       void Promise.all([...follow(s), send('Runtime.runIfWaitingForDebugger', {}, s)]).then(() => { if (!done.has(s)) workers.add(s); }, () => {});
     });
-    const done = new Set<string>(); on.set('Target.detachedFromTarget', p => { done.add(p.sessionId); workers.delete(p.sessionId); });
-    const net = new Map<string, Net>(), order: Net[] = []; let busy = 0, quiet = Date.now();
-    on.set('Network.requestWillBeSent', p => { if (p.request.url.startsWith('blob:') && p.type === 'Script') return; /* the text of a worker: Chrome never says that it was read */ const x: Net = { id: p.requestId, url: p.request.url, method: p.request.method, at: p.timestamp * 1e6 }; net.set(p.requestId, x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
-    on.set('Network.responseReceived', p => { const x = net.get(p.requestId); if (x) x.response = p.timestamp * 1e6; });
-    const over = (p: any) => { const x = net.get(p.requestId); if (x && !x.done) { x.done = p.timestamp * 1e6; if (!x.stream) busy--; quiet = Date.now(); } };
+    const done = new Set<string>(); on.set('Target.detachedFromTarget', p => { done.add(p.sessionId); workers.delete(p.sessionId); for (const [k, x] of net) if (k.startsWith(`${p.sessionId} `) && !x.done && !x.stream) { x.done = x.at; busy--; } for (const [k, [, no, s]] of wait) if (s === p.sessionId) { wait.delete(k); no(new Error('the worker ended')); } }); // Chrome does not answer for a worker that was stopped
+    const net = new Map<string, Net>(), order: Net[] = [], ask = (p: any, s?: string) => `${s} ${p.requestId}`; let busy = 0, quiet = Date.now();
+    on.set('Network.requestWillBeSent', (p, s) => { if (p.request.url.startsWith('blob:') && p.type === 'Script') return; /* the text of a worker: Chrome never says that it was read */ const x: Net = { id: p.requestId, url: p.request.url, method: p.request.method, at: p.timestamp * 1e6 }; const was = net.get(ask(p, s)); if (was && !was.done && !was.stream) busy--; /* the server sent it on to another address */ net.set(ask(p, s), x); order.push(x); if (p.type !== 'EventSource') busy++; else x.stream = true; quiet = Date.now(); });
+    on.set('Network.responseReceived', (p, s) => { const x = net.get(ask(p, s)); if (x) x.response = p.timestamp * 1e6; });
+    const over = (p: any, s?: string) => { const x = net.get(ask(p, s)); if (x && !x.done) { x.done = p.timestamp * 1e6; if (!x.stream) busy--; quiet = Date.now(); } };
     on.set('Network.loadingFinished', over); on.set('Network.loadingFailed', over);
     /** Waits until the page has done all that the last action asked for: for 300 ms the page and every worker answer at once, no message came, no request is open and no short timer is to come.
      *  A thread at work cannot answer. A page that is never quiet, such as one that asks a server again and again, gets 15 s. While threads work, it gets 60 s. */
     const settle = async (): Promise<void> => {
       let still = Date.now(); const from = still, ask = (s: string) => send('Runtime.evaluate', { expression: `globalThis.__perfly?.ping()??(console.timeStamp('perfly - ?'),[0,0])`, returnByValue: true }, s).then(r => r.result.value as [number, number], () => [0, 0]);
-      for (let worked = still, heard = -1; Date.now() - still < 300;) {
+      for (let worked = still, heard = -1, calm = true; Date.now() - still < 300;) {
         const t = Date.now(), all = await Promise.all([sessionId, ...workers].map(ask)), now = Date.now(), n = all.reduce((s, a) => s + a[0], 0), slow = now - t > 40;
         if (slow) worked = now;
-        if (slow || n !== heard || all.some(a => a[1]) || busy > 0 || now - quiet < 200) still = now;
+        if (slow || n !== heard || all.some(a => a[1]) || busy > 0 || now - quiet < 200) { still = now; calm = false; } else if (!calm) { still = now; calm = true; } // what it waited for ended after the last question
         heard = n; if (now - from > (now - worked < 1000 ? 60_000 : 15_000)) { restless++; break; }
         await sleep(20);
       }
@@ -69,7 +70,9 @@ export async function visit(v: Visit): Promise<void> {
     let restless = 0; const quiets: number[] = [];
 
     const left = new Map<string, Taken>(); on.set('Runtime.bindingCalled', p => { if (p.name === '__perflyLeft') { const t = JSON.parse(p.payload) as Taken; left.set(t.doc, t); } });
-    await cdp('Page.enable'); await cdp('Network.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perflyLeft' });
+    // The page stops while a dialog is open. With no person to answer, perfly says yes.
+    if (!v.show) on.set('Page.javascriptDialogOpening', () => void cdp('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}));
+    await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perflyLeft' });
     if (!v.show) await cdp('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: recorder }); await Promise.all(follow(sessionId));
@@ -77,7 +80,7 @@ export async function visit(v: Visit): Promise<void> {
     await cdp('Profiler.enable'); await cdp('Profiler.setSamplingInterval', { interval: 250 }); await cdp('Profiler.start'); await cdp('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     await send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.inspector', 'disabled-by-default-devtools.timeline.stack', '__metadata'], excludedCategories: ['*'] } });
     const nav = await cdp('Page.navigate', { url: v.url }); if (nav.errorText) throw new Error(`${v.url}: ${nav.errorText}`);
-    for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
+    for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
     if (v.ready) await until(v.ready);
     await settle();
 
@@ -103,7 +106,7 @@ export async function visit(v: Visit): Promise<void> {
     })()]));
     for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made, { quiets: v.show ? [] : quiets, restless, names }), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
-  } finally { chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  } finally { for (const s of ['SIGINT', 'SIGTERM']) process.off(s, stop); chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {

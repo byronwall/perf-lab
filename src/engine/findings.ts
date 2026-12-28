@@ -594,27 +594,28 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
   }
 
-  // An action of a page whose jobs ran in its web workers. Shared well, it takes the time of all jobs divided by the workers, or that of the longest job.
+  // An action of a page whose jobs ran in its web workers. `best` is the time with the longest jobs first, each to the worker that is free first: an order that can be had.
   const page = rec.threads.map(t => t.runtime === 'browser' && t.name !== 'page');
   if (page.some(Boolean)) {
     const jobs = new Map<Id, Map<string, { th: Id; t0: Us; t1: Us; us: Us }>>(); // the work of one turn of a worker is one job
     for (const r of runs) if (page[r.thread]) { const i = nodes[r.node].root; if (i < 0) continue; const m = jobs.get(i) ?? jobs.set(i, new Map()).get(i)!, k = `${r.thread} ${r.turn}`, j = m.get(k); if (j) { j.t1 = r.t1; j.us += r.t1 - r.t0; } else m.set(k, { th: r.thread, t0: r.t0, t1: r.t1, us: r.t1 - r.t0 }); }
     for (const [i, m] of jobs) {
       const R = roots[i], list = [...m.values()].filter(j => j.t0 < R.t1), n = new Set(list.filter(j => j.us >= 1000).map(j => j.th)).size; if (R.t1 < 0 || n < 2 || !byRoot.has(i)) continue;
-      const work = list.reduce((s, j) => s + j.us, 0), long = list.reduce((x, j) => j.us > x.us ? j : x), a = Math.min(...list.map(j => j.t0)), b = Math.max(...list.map(j => j.t1)), floor = Math.max(long.us, work / n), over = b - a - floor;
+      const work = list.reduce((s, j) => s + j.us, 0), long = list.reduce((x, j) => j.us > x.us ? j : x), a = Math.min(...list.map(j => j.t0)), b = Math.max(...list.map(j => j.t1)), free = new Array<number>(n).fill(0); for (const j of [...list].sort((x, y) => y.us - x.us)) free[free.indexOf(Math.min(...free))] += j.us;
+      const best = Math.max(...free), over = b - a - best;
       if (over < 20_000 || over < 0.1 * (R.t1 - R.t0)) continue;
       const mine = new Map<Id, Us>(); for (const s of rec.samples) if (s.thread === long.th && s.t > long.t0 && s.t <= long.t1) { const f = [...rec.stacks[s.stack]].reverse().find(f => rec.frames[f].kind === 'own'); if (f !== undefined) mine.set(f, (mine.get(f) ?? 0) + s.us); }
       const top = [...mine].sort((x, y) => y[1] - x[1])[0], fr = top && rec.frames[top[0]], late = long.t0 - a, last = long.t1 > b - 0.1 * (b - a);
       out.push({
-        id: '', key: `workers|${R.name}|threads`, kind: 'workers', certain: { measured: 0, inferred: 0, bound: over }, roots: [i], exemplar: i, at: [long.t0, long.t1], minor: false, cost: [{ root: i, us: over }], weight: over / 2, // a better order rarely gives all of it
+        id: '', key: `workers|${R.name}|threads`, kind: 'workers', certain: { measured: 0, inferred: 0, bound: over }, roots: [i], exemplar: i, at: [long.t0, long.t1], minor: false, cost: [{ root: i, us: over }], weight: over / 2, // the jobs may not all be there at the start
         title: `${R.name} shares its jobs badly between ${n} workers: ${ms(b - a)} for ${ms(work)} of work.`,
         evidence: [
-          { text: `${ms(work)} of work divided by ${n} workers is ${ms(work / n)}.`, root: i, t0: a, t1: b },
+          { text: `${ms(work)} of work divided by ${n} workers is ${ms(work / n)}. With the longest jobs first, all are done after ${ms(best)}.`, root: i, t0: a, t1: b },
           { text: `The longest job takes ${ms(long.us)}. It began ${ms(late)} after the first one${last ? ', and it is among the last to end' : ''}.${fr ? ` Most of its own time is in ${fr.name === '(anonymous)' ? 'the function' : fr.name} at ${fr.file}:${fr.line}.` : ''}`, root: i, t0: long.t0, t1: long.t1 },
         ],
         known: 'bound', how: 'The jobs are measured. How well another order works is not.',
         saving: { us: over, worst: over, verdict: 'bound', replayed: false, text: `Up to ${ms(over)} on this request, with the same work in the same workers.` },
-        limits: long.us > work / n ? `The longest job alone: ${ms(long.us)}. More workers do not help until it is split.` : `The work divided by the workers: ${ms(work / n)}.`,
+        limits: long.us > work / n ? `The longest job alone: ${ms(long.us)}. More workers do not help until it is split.` : `The best order: ${ms(best)}.`,
         next: last && late > 0.1 * (b - a) ? 'Start the longest jobs first.' : long.us > work / n ? 'Split the longest job.' : 'Give each worker its next job as soon as it is free.',
       });
     }

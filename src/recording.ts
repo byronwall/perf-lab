@@ -65,6 +65,8 @@ export type Root = {
   last: Id;
   failed: boolean;
   attrs: Record<string, string | number>;
+  /** In a page: how many requests it sent. Its waits do not say that, for two can wait for one request, and nobody waits for some. */
+  sent?: number;
   /** The root that caused this one from another process. */
   parent: Id;
 };

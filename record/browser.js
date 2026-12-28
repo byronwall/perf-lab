@@ -38,7 +38,7 @@
   // An image that a script makes and waits for. Its listener comes before those of the program, so their code belongs to this step.
   const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src'), asked = new WeakMap(), look = i => { asked.set(i, 0); for (const t of ['load', 'error']) i.addEventListener(t, () => { const n = asked.get(i); if (n) into(n); }); return i; };
   Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(v) { if (asked.has(this)) asked.set(this, made({ kind: 'io', type: 'image', io: 'net', detail: `image ${/^(data|blob):/.test(v) ? 'made in the page' : String(v).split('?')[0].split('/').at(-1)}` })); src.set.call(this, v); } });
-  const I = window.Image; window.Image = class Image extends I { constructor(...a) { super(...a); look(this); } };
+  const I = window.Image; window.Image = function Image(...a) { return look(new I(...a)); }; window.Image.prototype = I.prototype; // so that every image is still an `instanceof Image`
   patch(Document.prototype, 'createElement', f => function createElement(t, ...a) { const e = f.call(this, t, ...a); return e instanceof HTMLImageElement ? look(e) : e; });
 
   // A worker can come from text that the page holds. Its address says nothing, so keep how the text starts and which source map it names.
@@ -47,7 +47,8 @@
   if (window.Worker) { const W = window.Worker; window.Worker = class Worker extends W { constructor(u, o) { super(u, o); this.addEventListener('message', () => { heard++; }); } }; }
 
   // What a person does. One press of the button or of a key is one action, with all the events that follow it at once.
-  const name = e => { const t = e.target?.closest?.('button,a,[role=button],[role=tab],[role=option],[role=row],input,select,textarea,label,tr,li') ?? e.target, s = t?.getAttribute?.('aria-label') || t?.id && '#' + t.id || t?.name || (t?.innerText ?? '').trim().split('\n')[0].slice(0, 40) || t?.tagName?.toLowerCase() || 'page'; return `${e.type === 'keydown' ? 'key ' + (e.key.length === 1 ? 'press' : e.key) + ' in' : e.type === 'pointerdown' ? 'press' : e.type} ${s}`; };
+  // The text of an editor is what a person typed, and that is not saved.
+  const name = e => { const t = e.target?.closest?.('button,a,[role=button],[role=tab],[role=option],[role=row],input,select,textarea,label,tr,li') ?? e.target, s = t?.getAttribute?.('aria-label') || t?.id && '#' + t.id || t?.name || (t?.isContentEditable ? '' : t?.innerText ?? '').trim().split('\n')[0].slice(0, 40) || t?.tagName?.toLowerCase() || 'page'; return `${e.type === 'keydown' ? 'key ' + (e.key.length === 1 ? 'press' : e.key) + ' in' : e.type === 'pointerdown' ? 'press' : e.type} ${s}`; };
   let last = -Infinity;
   for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick', 'keydown', 'keyup', 'input', 'change', 'drop']) window.addEventListener(type, e => {
     if (!e.isTrusted) return;

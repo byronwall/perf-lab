@@ -14,9 +14,9 @@ const here = import.meta.dirname, out = mkdtempSync(join(tmpdir(), 'perfly-page-
 const chrome = (() => { try { return !!chromePath(); } catch { return false; } })();
 before(async () => {
   if (!chrome) return;
-  server = createServer((q, r) => { if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
+  server = createServer((q, r) => { if (q.url === '/slow') setTimeout(() => r.end('[]'), 600); else if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
   await new Promise(r => server.once('listening', r));
-  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag'].map(step) });
+  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #away', 'type .note => secret', 'click #later'].map(step) });
   a = analyze(load(out));
 });
 after(() => { server?.close(); rmSync(out, { recursive: true, force: true }); });
@@ -32,6 +32,9 @@ const planted: [string, number, string][] = [
   ['click #check', 120, 'applyFilter'], // two events, 50 and 70 ms, and one action
   ['click #several', 240, 'parseAnswer'], // 100 ms in the server, 10 + 60 ms after two answers, 70 ms after an image
   ['click #several', 240, 'showImage'],
+  ['click #flag', 140, 'drawScene'], // in a loop of frames that began with the load
+  ['click #away', 720, 'showAnswer'], // 600 ms in the server for a worker, 80 ms in the worker, 40 ms in the page
+  ['click #later', 258, 'setText'], // 250 ms in a timer
 ];
 for (const [name, least, fn] of planted) test(`page: ${name} takes its planted time and names ${fn}`, { skip: !chrome && 'no Chrome' }, () => {
   const i = a.rec.roots.findLastIndex(r => r.name === name); assert.equal(a.rec.roots.filter(r => r.name === name).length, name.startsWith('key') ? 2 : 1, 'one action for each step'); assert.ok(i >= 0, a.rec.roots.map(r => r.name).join());
@@ -42,7 +45,12 @@ for (const [name, least, fn] of planted) test(`page: ${name} takes its planted t
   assert.ok(names.has(fn), `the path has ${[...names].join(', ')}`);
 });
 
-test('page: a loop of frames from the load is not a part of the load, and its work for a click is said', { skip: !chrome && 'no Chrome' }, () => {
+test('page: a loop of frames from the load is not a part of the load, and perfly says that it guessed whose work it did', { skip: !chrome && 'no Chrome' }, () => {
   const R = a.rec.roots.find(r => r.name === 'load /')!; assert.ok(R.t1 - R.t0 < 150_000, `the load took ${(R.t1 - R.t0) / 1000} ms`);
   assert.match(a.rec.meta.gaps.join(), /click #flag/);
+});
+
+test('page: jobs in the best order are no finding, and what a person types is not kept', { skip: !chrome && 'no Chrome' }, () => {
+  assert.deepEqual(a.findings().filter(f => f.kind === 'workers').map(f => f.title), []);
+  const names = a.rec.roots.map(r => r.name).filter(n => /in div|in s/.test(n)); assert.deepEqual([...new Set(names)], ['key press in div']);
 });
