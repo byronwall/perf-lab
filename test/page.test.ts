@@ -16,7 +16,7 @@ before(async () => {
   if (!chrome) return;
   server = createServer((q, r) => { if (q.url === '/slow') setTimeout(() => r.end('[]'), 600); else if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
   await new Promise(r => server.once('listening', r));
-  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #away', 'type .note => secret', 'click #later'].map(step) });
+  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #away', 'type .note => secret', 'click #later', 'click #stream'].map(step) });
   a = analyze(load(out));
 });
 after(() => { server?.close(); rmSync(out, { recursive: true, force: true }); });
@@ -35,6 +35,7 @@ const planted: [string, number, string][] = [
   ['click #flag', 140, 'drawScene'], // in a loop of frames that began with the load
   ['click #away', 720, 'showAnswer'], // 600 ms in the server for a worker, 80 ms in the worker, 40 ms in the page
   ['click #later', 258, 'setText'], // 250 ms in a timer
+  ['click #stream', 300, 'setStream'], // 260 ms in a stream
 ];
 for (const [name, least, fn] of planted) test(`page: ${name} takes its planted time and names ${fn}`, { skip: !chrome && 'no Chrome' }, () => {
   const i = a.rec.roots.findLastIndex(r => r.name === name); assert.equal(a.rec.roots.filter(r => r.name === name).length, name.startsWith('key') ? 2 : 1, 'one action for each step'); assert.ok(i >= 0, a.rec.roots.map(r => r.name).join());
@@ -53,4 +54,9 @@ test('page: a loop of frames from the load is not a part of the load, and perfly
 test('page: jobs in the best order are no finding, and what a person types is not kept', { skip: !chrome && 'no Chrome' }, () => {
   assert.deepEqual(a.findings().filter(f => f.kind === 'workers').map(f => f.title), []);
   const names = a.rec.roots.map(r => r.name).filter(n => /in div|in s/.test(n)); assert.deepEqual([...new Set(names)], ['key press in div']);
+});
+
+test('page: an image is not the cause of code that did not wait for it, and a key does not wait for the frame of the next key', { skip: !chrome && 'no Chrome' }, () => {
+  const i = a.rec.roots.findIndex(r => r.name === 'click #stream'); assert.ok((a.ledger(i).totals.net ?? 0) < 20_000, JSON.stringify(a.ledger(i).totals));
+  const k = a.rec.roots.find(r => r.name === 'key press in div')!; assert.ok(k.t1 - k.t0 < 35_000, `${(k.t1 - k.t0) / 1000} ms`); // a key comes every 40 ms
 });
