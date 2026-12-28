@@ -88,6 +88,7 @@ const RULES: Rule[] = [
   [calls('psynch_cvwait'), undefined, io('other', 'waits on a condition: a signal from another thread, or its time limit')],
   [/^semaphore_(timed)?wait(_signal)?_trap$/, undefined, io('other', 'waits on a semaphore: a signal from another thread, or its time limit')],
   [calls('sem_wait|semop|semsys'), undefined, io('other', 'waits on a semaphore: a signal from another thread or process')],
+  [calls('workq_kernreturn'), undefined, io('other', 'waits for work: this thread of the pool has none', false)],
   [calls('wait4|waitid'), undefined, io('child', 'waits for a child process')],
   [calls('posix_spawn'), undefined, io('child', 'starts a child process')],
   [calls('fsync|fdatasync'), undefined, io('fs', 'fsync: waits until the disk has the data')],
