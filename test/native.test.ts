@@ -92,12 +92,15 @@ test('who ended a wait: the first wake-up of a lone waiter, one sender or enough
   const works = (tid: number, from = 1, to = 40) => Array.from({ length: to - from + 1 }, (_, i) => s(from + i, from + i, tid, 1000, 0, WORK));
   const waits = (tid: number, to = 20, pcs = COND, key = CV) => [...works(tid, 1, 9), s(10, to - 1, tid, 0, key, pcs), ...works(tid, to)];
   const wake = (ms: number, tid: number, kind = 'a', key = CV) => `K ${at(ms)} ${tid} ${key.toString(16)} ${kind}`;
+  const read = (l: string[]) => {
+    const out = mkdtempSync(join(dir, 'text-')), f = join(out, 'text'); writeFileSync(f, [`P ${at(0)} 77 1 prog`, `I 1000 /nowhere/prog`, 'I 9000 /usr/lib/system/x.dylib', `T 1 100000`, ...[2, 3, 4, 5].map(t => `B ${at(0)} ${t} ${(t * 0x100000).toString(16)}`),
+      'N 9000 __psynch_cvwait', 'N 9004 burn', 'N 9008 __workq_kernreturn', 'N 900c mach_msg2_trap', 'N 9010 __CFRunLoopRun', 'N 9014 __semwait_signal', 'N 9018 usleep', ...l, `E ${at(41)} 5000000`, ''].join('\n'));
+    const fd = openSync(f, 'r'); try { nativeDone(out, { pid: 77, cmd: ['prog'], start: 4_959_000, end: 5_000_000, bad: false, texts: [{ fd, at: 0 }] }); } finally { closeSync(fd); }
+    return JSON.parse(readFileSync(join(out, 'proc-77.json'), 'utf8'));
+  };
   /** The thread that ended the wait of a thread: its id, 'guess', or 'nobody'. */
   const ended = (name: string, l: string[], who = 1) => {
-    const out = mkdtempSync(join(dir, 'text-')), f = join(out, 'text'); writeFileSync(f, [`P ${at(0)} 77 1 prog`, `I 1000 /nowhere/prog`, 'I 9000 /usr/lib/system/x.dylib', `T 1 100000`, ...[2, 3, 4, 5].map(t => `B ${at(0)} ${t} ${(t * 0x100000).toString(16)}`),
-      'N 9000 __psynch_cvwait', 'N 9004 burn', 'N 9008 __workq_kernreturn', 'N 900c mach_msg2_trap', 'N 9010 __CFRunLoopRun', ...l, `E ${at(41)} 5000000`, ''].join('\n'));
-    const fd = openSync(f, 'r'); try { nativeDone(out, { pid: 77, cmd: ['prog'], start: 4_959_000, end: 5_000_000, bad: false, texts: [{ fd, at: 0 }] }); } finally { closeSync(fd); }
-    const p = JSON.parse(readFileSync(join(out, 'proc-77.json'), 'utf8')), ids = [1, ...new Set(l.filter(x => x[0] === 'S').map(x => +x.split(' ')[3]).filter(t => t !== 1))];
+    const p = read(l), ids = [1, ...new Set(l.filter(x => x[0] === 'S').map(x => +x.split(' ')[3]).filter(t => t !== 1))];
     const r = p.runs.filter((r: any) => ids[r.thread] === who).map((r: any) => p.nodes[r.node]).find((n: any) => n.trigger >= 0 || n.io); assert.ok(r, name);
     return r.trigger >= 0 ? ids[p.runs.find((x: any) => x.node === p.nodes[r.trigger].settler).thread] : /is a guess/.test(r.io.detail) ? 'guess' : 'nobody';
   };
@@ -127,4 +130,7 @@ test('who ended a wait: the first wake-up of a lone waiter, one sender or enough
     ['the main queue: the first message', [...waits(1, 20, LOOP, 0), ...three, wake(19.4, 2, 'm', 0), wake(19.6, 3, 'm', 0)], 2],
   ];
   assert.deepEqual(rows.map(([name, l, , who]) => [name, ended(name, l, who)]), rows.map(([name, , e]) => [name, e]));
+  // One sleep, or a loop that sleeps and looks. A sample can find the thread as it wakes up, still in the call and with some CPU.
+  const SLEEP = '9014,9018,1400', nap = (from: number, to: number, cpu = 0) => s(from, to, 1, cpu, 0, SLEEP), again = (l: string[]) => read([...works(1, 1, 4), ...l, ...works(1, 31)]).nodes.some((n: any) => /again and again/.test(n.type));
+  assert.equal(again([nap(5, 29), nap(30, 30, 3)]), false); assert.equal(again([nap(5, 15), nap(16, 29, 8), nap(30, 30, 3)]), true);
 });

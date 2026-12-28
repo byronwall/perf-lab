@@ -271,7 +271,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
     let cur = nodes.push({ kind: th ? 'immediate' : 'entry', type: th ? 'thread start' : 'program start', init: us(born), creator: maker, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }) - 1, runFrom = born, prev = born;
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
-    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean; /** The thread used CPU in between, so it is more than one sleep. */ again?: boolean } | undefined; const slept = new Map<Id, Id[]>();
+    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean; /** The last sample has CPU: the thread wakes up, or looks and sleeps again. */ up?: boolean; /** It slept on after it used CPU, so it is more than one sleep. */ again?: boolean } | undefined; const slept = new Map<Id, Id[]>();
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
       // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
@@ -297,7 +297,7 @@ function convert(text: Text, from: From): ProcessFile | string {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (s.cpu > 0) open.again = true; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
+      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (open.up) open.again = true; open.up = s.cpu > 0; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
       else close(s.t);
       prev = s.t;
     }
