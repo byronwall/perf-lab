@@ -1,5 +1,5 @@
 /** Records what a page does, in Chrome: `perfly why --url URL`. The steps, tasks, rendering and GC come from Chrome's trace
- *  (src/steps.ts), what a person did from record/browser.js, the functions from the sampling profiler, and the network times from the network service. */
+ *  (src/steps.ts), what a person did from record/browser.js, the functions from its sampling profiler, and the network times from the network service. */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -77,7 +77,7 @@ export async function visit(v: Visit): Promise<void> {
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
     await cdp('Page.addScriptToEvaluateOnNewDocument', { source: recorder }); await Promise.all(follow(sessionId));
     const events: Ev[] = []; on.set('Tracing.dataCollected', p => { for (const e of p.value) events.push(e); });
-    await cdp('Profiler.enable'); await cdp('Profiler.setSamplingInterval', { interval: 250 }); await cdp('Profiler.start'); await cdp('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+    await cdp('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     await send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.inspector', 'disabled-by-default-devtools.timeline.stack', '__metadata'], excludedCategories: ['*'] } });
     const nav = await cdp('Page.navigate', { url: v.url }); if (nav.errorText) throw new Error(`${v.url}: ${nav.errorText}`);
     for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
@@ -93,9 +93,9 @@ export async function visit(v: Visit): Promise<void> {
     }
     if (gone) throw new Error('the browser closed before its trace could be read. End the recording with Ctrl-C.');
     taken = await js('__perfly.take()') as Taken; left.set(taken.doc, taken);
-    const { profile } = await cdp('Profiler.stop'), made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
+    const made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
-    const texts = Object.assign({}, ...[...left.values()].map(t => t.texts)) as Record<string, Text>, used = new Set<string>(); for (const n of [...profile.nodes, ...events.flatMap(e => e.name === 'ProfileChunk' ? e.args?.data?.cpuProfile?.nodes ?? [] : [])]) if (n.callFrame.url) used.add(n.callFrame.url);
+    const texts = Object.assign({}, ...[...left.values()].map(t => t.texts)) as Record<string, Text>, used = new Set<string>(); for (const n of events.flatMap(e => e.name === 'ProfileChunk' ? e.args?.data?.cpuProfile?.nodes ?? [] : [])) if (n.callFrame.url) used.add(n.callFrame.url);
     const { frameTree } = await cdp('Page.getFrameTree');
     // Chrome knows which map each script names. To ask the server for the script again would put a request in its recording.
     const maps = new Map<string, string>(); on.set('Debugger.scriptParsed', (p, s) => { if (s === sessionId) maps.set(p.url, p.sourceMapURL); }); await cdp('Debugger.enable'); await cdp('Debugger.setSkipAllPauses', { skip: true }); for (const t of left.values()) if (!maps.has(t.url)) maps.set(t.url, '');
@@ -104,12 +104,12 @@ export async function visit(v: Visit): Promise<void> {
       const { resource: r } = await cdp('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: u, options: { disableCache: false, includeCredentials: true } }); if (!r.success || !r.stream || r.httpStatusCode >= 400) return undefined;
       const parts: Buffer[] = []; for (;;) { const x = await cdp('IO.read', { handle: r.stream, size: 1 << 20 }); parts.push(Buffer.from(x.data, x.base64Encoded ? 'base64' : 'utf8')); if (x.eof) break; } void cdp('IO.close', { handle: r.stream }).catch(() => {}); return Buffer.concat(parts).toString();
     })()]));
-    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made, { quiets: v.show ? [] : quiets, restless, names }), by, settings: {} }));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, order, v.url, made, { quiets: v.show ? [] : quiets, restless, names }), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { for (const s of ['SIGINT', 'SIGTERM']) process.off(s, stop); chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {
+export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
   const mark = events.filter(e => e.name === `perfly-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
@@ -130,20 +130,11 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   const { nodes, runs, roots, spans, refs, loose, others } = steps(lanes, net, { doc: p.doc, page: p.url, start, end: us(p.end), ut, us, still: more.quiets.map(ms => Math.round(ms * 1000)).filter(t => t >= start), loaded: us(p.loaded),
     stackOf: l => stackOf(l.filter(f => f.url).map(f => frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)).reverse()) });
 
-  const samples: ProcessFile['samples'] = [], byId = new Map<number, any>(profile.nodes.map((n: any) => [n.id, n])), up = new Map<number, number>(), memo = new Map<number, Id>();
-  for (const n of profile.nodes) for (const c of n.children ?? []) up.set(c, n.id);
-  const path = (id: number) => { let s = memo.get(id); if (s !== undefined) return s; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = up.get(q)) { const f = byId.get(q).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)); } memo.set(id, s = stackOf(l)); return s; };
-  const drawn = kinds.filter(e => RENDER[e.name]); let ts = profile.startTime, d = 0;
-  profile.samples.forEach((id: number, i: number) => {
-    ts += profile.timeDeltas[i]; const len = profile.timeDeltas[i + 1] ?? 250, t = ut(ts + len), f = byId.get(id).callFrame.functionName;
-    while (d < drawn.length && drawn[d].t1 < t - len) d++;
-    if (len <= 0 || !during(t) || (f === '(idle)' && !(drawn[d] && drawn[d].t0 < t))) return;
-    samples.push({ thread: 0, t, us: len, stack: /^\((program|idle)\)$/.test(f) && drawn[d] && drawn[d].t0 < t ? stackOf([frame(RENDER[drawn[d].name], '', 0, 0)]) : path(id) });
-  });
-  // The functions of the workers, from the trace: it has them also for a worker that was stopped.
+  const samples: ProcessFile['samples'] = [], drawn = kinds.filter(e => RENDER[e.name]);
+  // The functions, from the trace: it has them also for a worker that was stopped, and for a page that a link replaced.
   const tree = new Map<number, Map<number, { f: { functionName: string; url?: string; lineNumber?: number; columnNumber?: number }; up?: number; stack?: Id }>>(), marks = new Map<number, { t: number; id: number }[]>(), begun = new Map<number, number>(), of = new Map<string | number, number>(); // a sampler has a thread of its own, so the id says whose samples they are
   for (const e of events.filter(e => e.pid === mark.pid && (e.name === 'Profile' || e.name === 'ProfileChunk')).sort((a, b) => +(b.name === 'Profile') - +(a.name === 'Profile') || a.ts - b.ts)) {
-    const d = e.args?.data; if (e.name === 'Profile') of.set(e.id!, e.tid); const lane = of.get(e.id!)!; if (!laneOf.get(lane)) continue; // the page has its own
+    const d = e.args?.data; if (e.name === 'Profile') of.set(e.id!, e.tid); const lane = of.get(e.id!)!; if (!laneOf.has(lane)) continue;
     if (e.name === 'Profile') { begun.set(lane, d.startTime); tree.set(lane, new Map()); marks.set(lane, []); continue; }
     const T = tree.get(lane), M = marks.get(lane); if (!T || !M) continue;
     for (const n of d.cpuProfile?.nodes ?? []) T.set(n.id, { f: n.callFrame, up: n.parent });
@@ -152,7 +143,11 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   for (const [tid, M] of marks) {
     const T = tree.get(tid)!, thread = laneOf.get(tid)!; M.sort((a, b) => a.t - b.t);
     const way = (id: number): Id => { const n = T.get(id); if (!n) return -1; if (n.stack !== undefined) return n.stack; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = T.get(q)?.up) { const f = T.get(q)?.f; if (f && f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url ?? '', (f.lineNumber ?? -1) + 1, (f.columnNumber ?? -1) + 1)); } return n.stack = stackOf(l); };
-    M.forEach(({ t, id }, i) => { const next = M[i + 1]?.t ?? t + 250, end = ut(next); if (next > t && during(end) && T.get(id)?.f.functionName !== '(idle)') { const stack = way(id); if (stack >= 0) samples.push({ thread, t: end, us: next - t, stack }); } });
+    let d = 0; M.forEach(({ t, id }, i) => {
+      const next = M[i + 1]?.t ?? t + 250, end = ut(next), f = T.get(id)?.f.functionName; if (next <= t || !during(end)) return;
+      while (!thread && d < drawn.length && drawn[d].t1 < ut(t)) d++; const draws = !thread && drawn[d]?.t0 < end && /^\((program|idle)\)$/.test(f ?? ''); // the profiler does not know what the browser draws
+      const stack = draws ? stackOf([frame(RENDER[drawn[d].name], '', 0, 0)]) : f === '(idle)' ? -1 : way(id); if (stack >= 0) samples.push({ thread, t: end, us: next - t, stack });
+    });
   }
   const memory = events.filter(e => e.name === 'UpdateCounters' && e.tid === mark.tid && e.pid === mark.pid && during(ut(e.ts)) && e.args?.data?.jsHeapSizeUsed).map(e => ({ thread: 0, t: ut(e.ts), rss: -1, heap: e.args.data.jsHeapSizeUsed as number, buffers: -1 }));
   const allocs: ProcessFile['allocs'] = [], walk = (n: any, over: Id[]) => { const f = n.callFrame, l = f.functionName === '(root)' ? over : [...over, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)]; if (n.selfSize && l.length) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const c of n.children) walk(c, l); }; walk(made, []);
