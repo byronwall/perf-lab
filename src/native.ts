@@ -271,7 +271,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
     let cur = nodes.push({ kind: th ? 'immediate' : 'entry', type: th ? 'thread start' : 'program start', init: us(born), creator: maker, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }) - 1, runFrom = born, prev = born;
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
-    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean } | undefined;
+    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean; /** The thread used CPU in between, so it is more than one sleep. */ again?: boolean } | undefined; const slept = new Map<Id, Id[]>();
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
       // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
@@ -284,22 +284,26 @@ function convert(text: Text, from: From): ProcessFile | string {
       runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(o.from)), turn: 0 });
       cur = nodes.push({ kind: o.w.kind, type: o.w.kind === 'timer' && !o.w.sure ? detail : o.w.type, init: us(o.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(o.to) - us(o.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(o.to) } } : {}) }) - 1;
       runFrom = o.to; if (th === 0) mainNodes.push({ t: o.from, node: cur });
+      if (o.w.kind === 'timer') { const l = slept.get(o.stack) ?? slept.set(o.stack, []).get(o.stack)!; l.push(cur); if (o.again) l.push(cur); }
       if (by !== undefined) joins.push({ node: cur, thread: th, by }); else if (wake) woken.push({ node: cur, wake });
       // No thread asked for this thread in that time, so the kernel gave it the work: a message from another process, a timer or a descriptor. Nothing says who had asked for that.
       // Such a thread mostly serves one source, and what it does with one event asks for the next. So the work it did before stays the cause, as a guess: GUESS says so to the engine.
-      else if (o.w.outside && o.w.io) { nodes[cur].io!.detail = `gets work that no thread of the program gave, such as a message from another process or a timer: ${GUESS}`; outside++; }
+      else if (o.w.outside && o.w.io && next < Infinity) { // a thread that still waits at its end got no work
+        nodes[cur].io!.detail = `gets work that no thread of the program gave, such as a message from another process or a timer: ${GUESS}`; outside++; }
       // One of several threads that asked gave it this work, and nothing says which.
-      else if (/^_*workq_kernreturn$/.test(o.w.type)) { if (o.w.io) { nodes[cur].io!.detail = `gets work from one of several threads that asked: ${GUESS}`; several++; } else nodes[cur].creator = -1; }
+      else if (/^_*workq_kernreturn$/.test(o.w.type) && next < Infinity) { if (o.w.io) { nodes[cur].io!.detail = `gets work from one of several threads that asked: ${GUESS}`; several++; } else nodes[cur].creator = -1; }
     };
     for (const s of list) {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) open.to = s.t; else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
+      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (s.cpu > 0) open.again = true; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
       else close(s.t);
       prev = s.t;
     }
     close();
+    // A thread that sleeps again and again at one place can look if another thread is done (`while (!ready) usleep(5000)`). Then the work of that thread is needed, and no record says so.
+    for (const l of slept.values()) if (l.length > 1) for (const k of new Set(l)) if (!nodes[k].type.endsWith('[inferred]')) nodes[k].type = `${nodes[k].type}, again and again: it can look if another thread is done [inferred]`;
     runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(lastT)), turn: 0 });
     if (th === 0) { last = cur; lastNs = Math.max(lastT, runFrom); } else ends.set(th, { first, node: cur });
   });

@@ -70,7 +70,7 @@ test('work that main waits for is never called useless, and work that nobody wai
   const bin = build('helpers'), denied = (name: string, cmd: string[]) => analyze(load(why(name, cmd).out)).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title).join();
   assert.equal(denied('needed', [bin]), '');
   assert.match(denied('spare', [bin, 'alone']), /Do not optimize spare_part/);
-  const orders = build('orders'); for (const c of ['queue', 'early', 'jobs']) assert.doesNotMatch(denied(c, [orders, c]), /needed_part|second_part/, c);
+  const orders = build('orders'); for (const c of ['queue', 'early', 'jobs', 'first', 'poll']) assert.doesNotMatch(denied(c, [orders, c]), /needed_part|second_part/, c);
   // Two workers, one after the other: each has its own part of the path. A finding names the function that all of that time is in, here the first one of the thread.
   const jobs = analyze(load(why('jobs2', [orders, 'jobs']).out)).findings().filter(f => f.kind === 'own-code').map(f => f.title).join();
   assert.match(jobs, /in one\./); assert.match(jobs, /in two\./);

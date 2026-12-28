@@ -321,7 +321,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 
   /** The pieces with none twice: two waits of one request can be behind the same run. */
   const uniq = (l: [Id, Us, Us, Id][]) => { const o = [...l].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); let k = 0; for (const w of o) { const e = o[k - 1]; if (k && e[0] === w[0] && w[1] < e[2]) { if (w[2] > e[2]) o[k++] = [w[0], e[2], w[2], w[3]]; } else o[k++] = w; } o.length = k; return o; };
-  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(); // judge: the requests that a replay is read on, when they are not those of the finding
+  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, { sure: Us; share: number }>(); // doubt: the part of the time that is on the path only by a guess
+  // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
     if (x.total < 500 || (x.kind === 'unknown' && !list.some(([r, p]) => p.us >= 0.1 * elapsed(r)))) continue;
@@ -438,8 +439,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
           // The walk came to this code through a thread of a native pool whose work no record ties to one thread. Then it is the likely cause, and not a known one.
           const L = byRoot.get(ex)!, at = L.segs.findLast(g => g.guess)?.t1 ?? -1;
-          if (at >= 0 && timeIn(L, fr, L.t0, L.t1, true) >= 0.5 * top.us) {
-            f.title = `${name} may spend ${ms(top.us)} of ${ms(E)} in ${fname}: the path to it is a guess.`;
+          const by = at < 0 ? 0 : Math.min(top.us, timeIn(L, fr, L.t0, L.t1, true)), sure = top.us - by;
+          if (by >= 1000) {
+            doubt.set(f, { sure, share: by / top.us });
+            f.title = sure < 0.5 * top.us ? `${name} may spend ${ms(top.us)} of ${ms(E)} in ${fname}: the path to it is a guess.` : `${name} spends ${ms(sure)} of ${ms(E)} in ${fname}, and may spend ${ms(by)} more: the path to that part is a guess.`;
             ev(`After ${ms(at - L.t0)} a thread of the pool got work, and no record says which thread gave it. The path before that goes on through what that thread did before, which is a guess. Other code that ran before then can be the cause in place of this.`, { root: ex, t0: L.t0, t1: at });
             f.how = 'Samples divide the time between functions. Which code is on the path before the guess is not known.';
             f.next = `Find what gives the pool its work at that time. If it is this code, make ${fname} do less.`;
@@ -673,9 +676,19 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     // More than the time in the ledgers: a request that waited behind another late request also runs sooner.
     if (more) f.limits = `${f.limits} Over all requests the fix can save more than the time lost here: a request that waited behind another late request also runs sooner.`.trim();
   }
+  // What is on the path only by a guess can save nothing. It ranks as if half of it is right.
+  for (const [f, { sure, share }] of doubt) {
+    f.saving.verdict = 'bound'; f.saving.text = `${f.saving.text.replace(/^(?:Between [\d,.]+ ms and |Up to |About )?([\d,.]+ ms)/, 'Up to $1')} ${sure >= 1000 ? `${ms(sure / 10)} of that does not depend on the guess.` : 'It is nothing if the guess is wrong.'}`;
+    f.weight *= 1 - share / 2;
+  }
   // With no replay, a time is the time in the ledgers: the most that a fix can save. Say so.
   for (const f of out) if (!f.saving.replayed && f.saving.us > 0 && /^[\d,.]+ ms/.test(f.saving.text)) { f.saving.text = `Up to ${f.saving.text}`; f.saving.verdict = 'bound'; }
   out.sort(rank);
+  // Code that is known to be on the path goes before code that is there by a guess, unless it is less than half as much.
+  for (const [f, { share }] of doubt) if (share > 0.5 && !f.minor) {
+    const at = out.indexOf(f), us = (x: Finding) => x.cost.reduce((a, c) => a + c.us, 0), to = out.findLastIndex(x => x.kind === 'own-code' && !x.minor && !doubt.has(x) && us(x) >= 0.5 * us(f));
+    if (to > at) { out.splice(at, 1); out.splice(to, 0, f); }
+  }
   out.forEach((f, i) => f.id = `F${i + 1}`);
   return out;
 }
