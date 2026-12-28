@@ -16,7 +16,7 @@ No install and no change to your program. perfly needs macOS and Node 24.2 or la
 perfly why -- node build.js                                    # a command
 perfly why --port 3000 --drive 'node load.mjs' -- node server.js   # a server, and what to do with it
 perfly why --url http://localhost:3000 --click '#save' -- node server.js   # real clicks in Chrome, linked to the server
-perfly why --url http://localhost:3000 --do 'type #search => red shoes' --do 'wait .result' --click text=Buy   # a whole flow
+perfly why --url http://localhost:3000 --do 'type #search => red shoes' --do 'wait .result' --click text=Buy   # a whole flow. Before a click that asks "Are you sure?": --do 'answer yes'
 perfly why -- python app.py                                    # Python 3.11 or later
 perfly attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
 ```

@@ -16,7 +16,7 @@ before(async () => {
   if (!chrome) return;
   server = createServer((q, r) => { if (q.url === '/slow') setTimeout(() => r.end('[]'), 600); else if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
   await new Promise(r => server.once('listening', r));
-  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #away', 'type .note => secret', 'click #later', 'click #stream'].map(step) });
+  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #ask', 'answer yes', 'click #away', 'type .note => secret', 'click #later', 'click #stream'].map(step) });
   a = analyze(load(out));
 });
 after(() => { server?.close(); rmSync(out, { recursive: true, force: true }); });
@@ -54,6 +54,11 @@ test('page: a loop of frames from the load is not a part of the load, and perfly
 test('page: jobs in the best order are no finding, and what a person types is not kept', { skip: !chrome && 'no Chrome' }, () => {
   assert.deepEqual(a.findings().filter(f => f.kind === 'workers').map(f => f.title), []);
   const names = a.rec.roots.map(r => r.name).filter(n => /in div|in s/.test(n)); assert.deepEqual([...new Set(names)], ['key press in div']);
+});
+
+test('page: a question of the page gets a no until a step says yes, and a picture that the page made is no request', { skip: !chrome && 'no Chrome' }, () => {
+  const R = a.rec.roots.find(r => r.name === 'click #ask')!; assert.ok(R.t1 - R.t0 < 150_000, `${(R.t1 - R.t0) / 1000} ms`); assert.equal(R.sent, 0);
+  assert.match(a.rec.meta.gaps.join(), /asked a question in a dialog, and perfly answered no/);
 });
 
 test('page: an image is not the cause of code that did not wait for it, and a key does not wait for the frame of the next key', { skip: !chrome && 'no Chrome' }, () => {

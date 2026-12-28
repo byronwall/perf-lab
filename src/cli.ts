@@ -26,8 +26,9 @@ const HELP = `perfly: says what every request, click or command waited for, and 
       --url URL [--click CSS]... [--show] Records a page in Chrome and its workers, with or without a server command. Each click becomes a
                                           request of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
       --do 'STEP'                         More than clicks, in the order that you give them: 'type CSS => TEXT', 'press Enter',
-                                          'upload CSS => FILE', 'wait CSS', 'click CSS'. 'text=Save' in place of CSS finds an element by its words.
-                                          After each step perfly waits until the page and its workers are quiet.
+                                          'upload CSS => FILE', 'wait CSS', 'click CSS', 'answer yes'. 'text=Save' in place of CSS finds an element by its words.
+                                          After each step perfly waits until the page and its workers are quiet. A question of the page in
+                                          a dialog gets a no, until a step 'answer yes'.
       --heap                              Says which variables keep the memory of a Node program when it ends, from a heap snapshot. The program
                                           waits for it. A program that you or perfly stops, such as a server, has it without this.
       --no-heap                           Takes no heap snapshot of a program that is stopped.

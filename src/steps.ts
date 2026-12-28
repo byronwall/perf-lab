@@ -28,6 +28,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
   const key = (e: Ev) => `${e.tid} ${e.ts}`, flows = (ph: string) => { const m = new Map<string, Ev[]>(); for (const l of lanes) for (const e of l.all) if (e.ph === ph && e.name.startsWith(ASYNC)) { const k = key(e), q = m.get(k); if (q) q.push(e); else m.set(k, [e]); } return m; };
   const outs = flows('s'), ins = flows('f'), flow = (e: Ev) => `${e.tid} ${e.id}` /* two threads can use one id */, byFlow = new Map<string, Id>(), posts = new Map<string, Id>(), own = new Map<number, Id>(), installs = new Map<number, Ev>();
   const inputs: { node: Id; t: Us; at: Us; name: string; type: string; join: boolean }[] = [], notes: { what: string; t: Us; n: number; o: any }[] = [], jobs = new Map<number, { name: string; attrs?: Root['attrs'] }>();
+  const ended = new Set<Id>(); // turns of an interval that the page stopped
   const heard: { lane: number; e: Ev }[] = [];
   type Cut = { t0: Us; t1: Us; /** -1: back to the step before. */ node: Id };
   const cuts: Cut[][] = lanes.map(() => []);
@@ -64,7 +65,8 @@ export function steps(lanes: Lane[], net: Net[], o: {
       }
     }
     // Chrome gives the delay of a timer, and the whole stack, with the number of the timer.
-    let q = 0; for (const e of l.X) if (e.name === 'TimerFire') { while (q < cuts[lane].length && cuts[lane][q].t0 < ut(e.ts)) q++; const i = installs.get(e.args?.data?.timerId)?.args.data, c = cuts[lane][q]; if (i && c && c.t0 <= ut(e.ts + (e.dur ?? 0)) && c.node >= 0 && nodes[c.node].kind === 'timer') { nodes[c.node].delay = Math.round(i.timeout * 1000); if (i.stackTrace) nodes[c.node].stack = o.stackOf(i.stackTrace); } }
+    const removed = new Set(l.all.filter(e => e.name === 'TimerRemove').map(e => e.args?.data?.timerId));
+    let q = 0; for (const e of l.X) if (e.name === 'TimerFire') { while (q < cuts[lane].length && cuts[lane][q].t0 < ut(e.ts)) q++; const i = installs.get(e.args?.data?.timerId)?.args.data, c = cuts[lane][q]; if (i && c && c.t0 <= ut(e.ts + (e.dur ?? 0)) && c.node >= 0 && nodes[c.node].kind === 'timer') { if (nodes[c.node].type === 'setInterval' && removed.has(e.args.data.timerId)) ended.add(c.node); nodes[c.node].delay = Math.round(i.timeout * 1000); if (i.stackTrace) nodes[c.node].stack = o.stackOf(i.stackTrace); } }
   });
 
   for (const { lane, e } of heard) { const node = posts.get(e.args?.data?.traceId); if (node !== undefined) cuts[lane].push({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)), node }); }
@@ -139,7 +141,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
   for (const i of order) { const s = site(runs[i].node), c = nodes[runs[i].node].creator; if (s && c >= 0 && site(c) === s) (turns.get(s) ?? turns.set(s, []).get(s)!).push(i); }
   if (o.still.length) for (const l of turns.values()) {
     const long = l.map(i => runs[i].t1 - runs[i].t0).sort((a, b) => a - b), usual = long[long.length >> 1];
-    if (l.length > 4) for (const i of l) { const r = runs[i], act = acts.findLast(a => roots[a].t0 <= r.t0); if (act === undefined || r.t0 > until[act] || r.t1 - r.t0 < Math.max(20_000, 10 * usual) || runs[l[0]].t0 >= roots[act].t0) continue; forced.set(r.node, act); const n = next.get(r.node); if (n !== undefined) nodes[n].creator = nodes[r.node].creator; nodes[r.node].creator = -1; }
+    if (l.length > 4) for (const i of l) { const r = runs[i], act = acts.findLast(a => roots[a].t0 <= r.t0); if (act === undefined || r.t0 > until[act] || r.t1 - r.t0 < Math.max(20_000, 3 * usual) || runs[l[0]].t0 >= roots[act].t0) continue; forced.set(r.node, act); const n = next.get(r.node); if (n !== undefined) nodes[n].creator = nodes[r.node].creator; nodes[r.node].creator = -1; }
   }
   for (const i of order) {
     const r = runs[i], n = nodes[r.node], act = forced.get(r.node); let root = act ?? rootOf(r.node); if (act !== undefined) loose.set(act, (loose.get(act) ?? 0) + r.t1 - r.t0);
@@ -164,7 +166,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
   const asks: { q: Net; t: Us; root: Id }[] = []; // a request belongs to the code that sent it
   const byId = new Map(net.map(q => [q.id, q])); lanes.forEach((l, lane) => { for (const e of l.all) if (e.name === 'ResourceSendRequest') { const q = byId.get(e.args?.data?.requestId), t = ut(e.ts), r = at(t, lane); if (q) asks.push({ q, t, root: r >= 0 ? nodes[runs[r].node].root : -1 }); } });
   for (const R of roots) if (R.kind === 'interaction') R.sent = 0;
-  for (const q of net) { const t = ut(q.at), by = asks.find(x => x.q === q)?.root ?? -1, R = roots[by >= 0 ? by : acts.findLast(a => roots[a].t0 <= t) ?? 0]; R.sent = (R.sent ?? 0) + 1; }
+  for (const q of net) if (/^https?:/.test(q.url)) /* not a picture that the page holds itself */ { const t = ut(q.at), by = asks.find(x => x.q === q)?.root ?? -1, R = roots[by >= 0 ? by : acts.findLast(a => roots[a].t0 <= t) ?? 0]; R.sent = (R.sent ?? 0) + 1; }
   const firstRun = new Map<Id, Run>(); for (const r of runs) if (!firstRun.has(r.node)) firstRun.set(r.node, r);
   nodes.slice().forEach((n, i) => {
     const r = firstRun.get(i); if (!r) return; const s = before.get(i);
@@ -188,10 +190,15 @@ export function steps(lanes: Lane[], net: Net[], o: {
   // 8. When each root was done: with its last work before all was quiet, and the frame that shows it.
   // A loop of frames or timers that goes on after that is no part of the wait.
   const loop = new Set<Id>();
-  const goesOn = (n: Id) => { while (n >= 0 && !loop.has(n)) { loop.add(n); const c = nodes[n].creator, s = site(n); if (c < 0 || !s || site(c) !== s) break; n = c; } };
+  /** The turn before this one: the step from the same line that led here, also through an `await`. */
+  const turnBefore = (n: Id) => { const s = site(n); let c = s ? nodes[n].creator : -1; for (let k = 0; c >= 0 && k < 50; k++) { if (site(c) === s) return c; c = nodes[c].creator; } return -1; };
+  const goesOn = (n: Id) => { while (n >= 0 && !loop.has(n)) { const p = turnBefore(n); loop.add(n); if (p >= 0) for (let c = nodes[n].creator; c !== p; c = nodes[c].creator) loop.add(c); n = p; } };
   for (const r of runs) { const R = nodes[r.node].root; if (R >= 0 && r.t0 > until[R]) goesOn(r.node); }
   // With a person at the page, nobody knows when it was quiet. A loop is then one whose next turn was due at the end.
-  if (!o.still.length) for (const r of runs) { const n = nodes[r.node]; if (n.creator >= 0 && site(r.node) && site(n.creator) === site(r.node) && r.t1 + 1.5 * (r.t0 - n.init) + 50_000 >= o.end) goesOn(r.node); }
+  if (!o.still.length) {
+    for (const r of runs) { const p = ended.has(r.node) ? undefined : firstRun.get(turnBefore(r.node)); if (p && r.t1 + 1.5 * (r.t0 - p.t0) + 50_000 >= o.end) goesOn(r.node); }
+    for (const i of order) if (loop.has(nodes[runs[i].node].creator)) loop.add(runs[i].node); // with all that its turns did
+  }
   for (const i of order) { const n = nodes[runs[i].node]; if (n.io?.detail === 'the browser' && n.creator >= 0 && loop.has(n.creator) && !known.has(i)) loop.add(runs[i].node); } // and what the browser does after each turn of it
   const last = new Map<Id, number>(), paints = lanes[0].X.filter(e => e.name === 'Commit' || e.name === 'Paint').map(e => ({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) }));
   runs.forEach((r, i) => { const R = nodes[r.node].root; if (R >= 0 && r.t0 <= until[R] && !loop.has(r.node) && nodes[r.node].type !== 'browser task' && !(runs[last.get(R)!]?.t1 > r.t1)) last.set(R, i); });

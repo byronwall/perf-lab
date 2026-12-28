@@ -48,7 +48,7 @@
 
   // What a person does. One press of the button or of a key is one action, with all the events that follow it at once.
   // The text of an editor is what a person typed, and that is not saved.
-  const name = e => { const t = e.target?.closest?.('button,a,[role=button],[role=tab],[role=option],[role=row],input,select,textarea,label,tr,li') ?? e.target, s = t?.getAttribute?.('aria-label') || t?.id && '#' + t.id || t?.name || (t?.isContentEditable ? '' : t?.innerText ?? '').trim().split('\n')[0].slice(0, 40) || t?.tagName?.toLowerCase() || 'page'; return `${e.type === 'keydown' ? 'key ' + (e.key.length === 1 ? 'press' : e.key) + ' in' : e.type === 'pointerdown' ? 'press' : e.type} ${s}`; };
+  const name = e => { const t = e.target?.isContentEditable ? e.target : e.target?.closest?.('button,a,[role=button],[role=tab],[role=option],[role=row],input,select,textarea,label,tr,li') ?? e.target, s = t?.getAttribute?.('aria-label') || t?.id && '#' + t.id || t?.name || (t?.isContentEditable ? '' : t?.innerText ?? '').trim().split('\n')[0].slice(0, 40) || t?.tagName?.toLowerCase() || 'page'; return `${e.type === 'keydown' ? 'key ' + (e.key.length === 1 ? 'press' : e.key) + ' in' : e.type === 'pointerdown' ? 'press' : e.type} ${s}`; };
   let last = -Infinity;
   for (const type of ['pointerdown', 'pointerup', 'click', 'dblclick', 'keydown', 'keyup', 'input', 'change', 'drop']) window.addEventListener(type, e => {
     if (!e.isTrusted) return;

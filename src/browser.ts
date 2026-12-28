@@ -70,8 +70,8 @@ export async function visit(v: Visit): Promise<void> {
     let restless = 0; const quiets: number[] = [];
 
     const left = new Map<string, Taken>(); on.set('Runtime.bindingCalled', p => { if (p.name === '__perflyLeft') { const t = JSON.parse(p.payload) as Taken; left.set(t.doc, t); } });
-    // The page stops while a dialog is open. With no person to answer, perfly says yes.
-    if (!v.show) on.set('Page.javascriptDialogOpening', () => void cdp('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}));
+    // The page stops while a dialog is open. It can ask to delete something, so the answer is no until a step says yes.
+    let yes = false, refused = 0; if (!v.show) on.set('Page.javascriptDialogOpening', p => { const accept = yes || p.type === 'alert'; if (!accept) refused++; void cdp('Page.handleJavaScriptDialog', { accept }).catch(() => {}); });
     await cdp('Page.enable'); await cdp('Runtime.enable'); await cdp('Runtime.addBinding', { name: '__perflyLeft' });
     if (!v.show) await cdp('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
     if (v.slow) await cdp('Emulation.setCPUThrottlingRate', { rate: v.slow });
@@ -87,6 +87,7 @@ export async function visit(v: Visit): Promise<void> {
     let taken: Taken | undefined;
     if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfly.take()'); } catch { if (gone) break; } } }
     for (const x of v.steps) {
+      if (x.do === 'answer') { yes = x.at === 'yes'; continue; }
       try { if (x.do === 'upload') await until(x.at, true); else if (x.do !== 'press') await until(x.at); } catch (e) { console.error(`perfly: ${(e as Error).message}. The recording ends here.`); break; }
       if (x.do !== 'wait') await act(x, cdp, js);
       await settle();
@@ -104,12 +105,12 @@ export async function visit(v: Visit): Promise<void> {
       const { resource: r } = await cdp('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: u, options: { disableCache: false, includeCredentials: true } }); if (!r.success || !r.stream || r.httpStatusCode >= 400) return undefined;
       const parts: Buffer[] = []; for (;;) { const x = await cdp('IO.read', { handle: r.stream, size: 1 << 20 }); parts.push(Buffer.from(x.data, x.base64Encoded ? 'base64' : 'utf8')); if (x.eof) break; } void cdp('IO.close', { handle: r.stream }).catch(() => {}); return Buffer.concat(parts).toString();
     })()]));
-    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, order, v.url, made, { quiets: v.show ? [] : quiets, restless, names }), by, settings: {} }));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, order, v.url, made, { quiets: v.show ? [] : quiets, restless, refused, names }), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { for (const s of ['SIGINT', 'SIGTERM']) process.off(s, stop); chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
-export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {
+export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; /** How many questions of the page got a no. */ refused?: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
   const mark = events.filter(e => e.name === `perfly-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
@@ -154,6 +155,7 @@ export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any
   const gaps = lanes.length > 1 ? ['What a worker allocates is not recorded.'] : [], say = (t: number) => `${Math.round(t / 1000)} ms`;
   for (const [i, t] of loose) if (t > 20_000 && t > (roots[i].t1 - roots[i].t0) / 10) gaps.push(`Chrome does not say what caused ${say(t)} of the code that ran after \`${roots[i].name}\`. perfly put it with that action, since it ran before the page was quiet.`);
   for (const [i, x] of others) { const R = roots[i], own = R.t1 - R.t0; if (x.us > 20_000 && x.us > own && x.end > R.t1) gaps.push(`After \`${R.name}\`, code that \`${roots[x.by].name}\` began ran for ${say(x.us)}, until ${say(x.end - R.t0)} after the start. If the action asked for that work, it took up to ${say(x.end - R.t0)}, and not ${say(own)}.`); }
+  if (more.refused) gaps.push(`The page asked ${more.refused === 1 ? 'a question' : `${more.refused} questions`} in a dialog, and perfly answered no. To say yes, put \`--do 'answer yes'\` before the step.`);
   if (more.restless) gaps.push(`The page was not quiet after ${more.restless} of ${more.quiets.length} actions, and perfly went on. Work that came later is not in the time of the action.`);
   return { pid: mark.pid, argv: ['chrome', p.title || url], start, end: us(p.end), parents: {}, refs, gaps,
     threads: lanes.map((_, i) => ({ name: i ? `worker ${i}` : 'page', pid: mark.pid, runtime: 'browser', loop: true })), roots, nodes, runs, resources: [], holds: [], pauses: drew.flatMap((l, thread) => l.filter(e => /GC$/.test(e.name)).map(e => ({ thread, kind: 'gc' as const, t0: e.t0, t1: e.t1, detail: e.name === 'MajorGC' ? 'major' : 'minor', before: e.before, after: e.after }))),

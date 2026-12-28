@@ -2,13 +2,14 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-const DO = ['click', 'type', 'press', 'upload', 'wait'] as const;
-export type Step = { do: typeof DO[number]; /** The element. `text=Save` finds it by its words. Of `press`: the key. */ at: string; /** The text to type, or the files. */ with?: string };
+const DO = ['click', 'type', 'press', 'upload', 'wait', 'answer'] as const;
+export type Step = { do: typeof DO[number]; /** The element. `text=Save` finds it by its words. Of `press`: the key. Of `answer`: yes or no. */ at: string; /** The text to type, or the files. */ with?: string };
 
 export function step(s: string): Step {
-  const m = /^\s*(\S+)\s+(.*?)(?:\s+=>\s?(.*))?$/s.exec(s), what = m?.[1] as Step['do'], help = `--do '${s}' is not a step. Give: click CSS, type CSS => TEXT, press KEY, upload CSS => FILE, or wait CSS`;
+  const m = /^\s*(\S+)\s+(.*?)(?:\s+=>\s?(.*))?$/s.exec(s), what = m?.[1] as Step['do'], help = `--do '${s}' is not a step. Give: click CSS, type CSS => TEXT, press KEY, upload CSS => FILE, wait CSS, or answer yes`;
   if (!m || !DO.includes(what) || !m[2] || (what === 'type' || what === 'upload') !== (m[3] !== undefined)) throw new Error(help);
   if (what === 'upload') for (const f of m[3].split(',')) if (!existsSync(f.trim())) throw new Error(`--do '${s}': there is no file ${f.trim()}`);
+  if (what === 'answer' && !/^(yes|no)$/.test(m[2])) throw new Error(help);
   if (what === 'press') key(m[2]);
   return { do: what, at: m[2], ...(m[3] === undefined ? {} : { with: m[3] }) };
 }

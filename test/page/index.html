@@ -1,5 +1,5 @@
 <!doctype html><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,">
-<button id="draw">Draw</button> <button id="once">Once</button> <input id="find" aria-label="Find"> <input id="file" type="file" hidden> <button id="store">Store</button> <button id="press">Press</button> <input id="check" type="checkbox"> <button id="flag">Flag</button> <button id="several">Several</button> <button id="away">Away</button> <div class="note" contenteditable style="width:9em;height:2em"></div> <button id="later">Later</button> <button id="stream">Stream</button> <p id="out"></p>
+<button id="draw">Draw</button> <button id="once">Once</button> <input id="find" aria-label="Find"> <input id="file" type="file" hidden> <button id="store">Store</button> <button id="press">Press</button> <input id="check" type="checkbox"> <button id="flag">Flag</button> <button id="several">Several</button> <button id="away">Away</button> <div class="note" contenteditable style="width:9em;height:2em"></div> <button id="later">Later</button> <button id="stream">Stream</button> <button id="ask">Ask</button> <p id="out"></p>
 <script>
 // Each burn has a known length, so the test knows how long each action takes and why.
 const out = document.querySelector('#out'), done = k => { out.textContent = k; setTimeout(() => out.textContent = '', 1300); }; // the word goes away later, and nobody waits for that
@@ -35,6 +35,9 @@ document.querySelector('#later').onclick = () => setTimeout(() => { setText(); d
 // Waits for a stream in the page. An image that has nothing to do with it comes after 100 ms.
 document.querySelector('#stream').onclick = async () => { document.body.append(Object.assign(document.createElement('img'), { src: '/find.svg' })); const s = new CompressionStream('gzip'), w = s.writable.getWriter(); setTimeout(() => { w.write(new Uint8Array(9)); w.close(); }, 260); await new Response(s.readable).arrayBuffer(); setStream(); done('stream'); };
 function setStream() { burn(40); }
+// Asks before it deletes, and shows a picture that the page made itself.
+document.querySelector('#ask').onclick = () => { document.body.append(Object.assign(document.createElement('img'), { src: URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], { type: 'image/svg+xml' })) })); if (confirm('Delete it?')) deleteAll(); done('ask'); };
+function deleteAll() { burn(200); }
 function showAnswer() { burn(40); }
 function setText() { burn(8); }
 function sortStore() { burn(110); }
