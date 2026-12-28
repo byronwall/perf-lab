@@ -703,9 +703,13 @@ function unended(g: Graph, s: Seg): boolean {
 
 /** For each thread, the times in which its code can be on a path and the recording does not know it: a time that nothing explains, a wait
  *  for an answer that may have been there while the thread was busy, a native wait that nobody is seen to end, and a time in no run, such as a module that the runtime starts with
- *  no step around it. Nobody can say that such code saves nothing. The findings and the page both ask here. */
+ *  no step around it. Before a job of a pool thread on the path, all other code can be what gave it that job. Nobody can say that such code saves nothing. The findings and the page both ask here. */
 export function maybe(g: Graph, ledgers: Ledger[]): [Us, Us][][] {
   const { runs, threads } = g.rec, out: [Us, Us][][] = threads.map(() => []);
+  for (const L of ledgers) {
+    const job = L.segs.filter(s => s.thread >= 0 && threads[s.thread].pool).reduce((t, s) => Math.max(t, s.t1), -1);
+    if (job >= 0) for (const w of out) w.push([L.segs.reduce((t, s) => Math.min(t, s.t0), Infinity), job]);
+  }
   for (const L of ledgers) for (const s of L.segs) {
     const [a, b] = s.span ?? [s.t0, s.t1];
     if (s.cause === 'unknown' || s.guess || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);

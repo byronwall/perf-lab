@@ -73,6 +73,8 @@ const JOIN = 'waits for another thread to end (pthread_join)';
 const io = (io: IoKind, detail: string, sure = true): Omit<Wait, 'type'> => ({ kind: 'io', io, detail, sure });
 /** The names of system calls, whole: a function of the program can be called send_report. */
 const calls = (names: string) => new RegExp(`^_{0,2}(${names})(_nocancel)?$`);
+/** A thread of the pool that has no work is in this call. On a busy Mac the kernel says for tens of milliseconds that it runs, and it uses no CPU. */
+const POOL_IDLE = calls('workq_kernreturn');
 const ULOCK = calls('ulock_wait2?'), SEMWAIT = calls('semwait_signal');
 /** `call` is the innermost function. `by` is a system function that called it, for a call that serves more than one kind of wait. */
 const RULES: Rule[] = [
@@ -179,7 +181,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     if (/^__psynch_mutexwait$/.test(inner[0]) && s.pcs.slice(0, 6).some(a => SAMPLER.test(images.get(imageOf(a)) ?? ''))) return { ...io('other', 'the sampler: a fork waits until it is between two samples'), type: inner[0] };
     for (const [call, by, w] of RULES) if (call.test(inner[0]) && (!by || inner.some(n => by.test(n)))) return { ...w, type: inner[0] };
     // The kernel says that the thread waits, and no rule has the name. A new thread that has not run yet is no wait.
-    const name = inner[0] || 'a system function with no name'; return s.waits && !/^_*(thread_start|start_wqthread|bsdthread)/.test(name) ? { ...io('other', `waits in ${name}`, false), type: name } : undefined;
+    const name = inner[0] || 'a system function with no name'; return (s.waits || POOL_IDLE.test(name)) && !/^_*(thread_start|start_wqthread|bsdthread)/.test(name) ? { ...io('other', `waits in ${name}`, false), type: name } : undefined;
   };
 
   // ---- who ended each wait ----
@@ -264,8 +266,8 @@ function convert(text: Text, from: From): ProcessFile | string {
   const joins: { node: Id; thread: number; by: number }[] = [], woken: { node: Id; wake: Wake }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
   /** The thread that a pthread_join waits for: x1 points into its pthread. A later thread can get the same address, so it is the last one made before the wait. */
   const joined = (s: Raw) => { const at = all.findLast(l => l.at <= s.x1 && s.x1 < l.at + 4096 && l.made <= s.since); return at && at.thread >= 0 ? at.thread : undefined; };
-  order.forEach(([, list], th) => {
-    threads.push({ name: th ? `thread ${th + 1}` : basename(prog) || 'main', pid, runtime: 'native', loop: th === 0 });
+  order.forEach(([tid, list], th) => {
+    threads.push({ name: th ? `thread ${th + 1}` : basename(prog) || 'main', pid, runtime: 'native', loop: th === 0, ...(th && (!lives.get(tid)?.maker || lives.get(tid)?.maker === tid) ? { pool: true as const } : {}) });
     const born = life[th].born, lastT = Math.max(list.at(-1)?.t ?? born, life[th].end ?? 0);
     // The step of the main thread that ran when this thread began made it.
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
