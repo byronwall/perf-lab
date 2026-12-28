@@ -59,7 +59,7 @@ export async function nativeEnv(out: string): Promise<Sampler | { failed: string
     end: () => { k.stdin!.end(); return ended; } };
 }
 
-type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The registers x0 and x1, and when they were first seen so. */ x0: number; x1: number; since: number;
+type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The registers x0 and x1, and when they were first seen so. */ x0: number; x1: number; since: number; /** The first sample of a wait that a thread can end. */ part?: boolean;
   /** What it waits for. Set before the threads are read as chains. */ w?: Wait;
   /** No sample: the thread ran at this time, because it did something that another thread went on after. */ ran?: true };
 /** Thread `tid` woke another one at `t`, or asked for one. For the kinds, see `Wake-ups` in the sampler. */
@@ -185,11 +185,20 @@ function convert(text: Text, from: From): ProcessFile | string {
   // ---- who ended each wait ----
   wakes.sort((a, b) => a.t - b.t);
   const byKey = new Map<string, Wake[]>(), ran = new Map<string, Set<number>>(), put = (k: string, w: Wake) => { const l = byKey.get(k); if (l) l.push(w); else byKey.set(k, [w]); };
-  for (const w of wakes) { if (w.kind === 'a' || w.kind === 'e') put(`${w.key}`, w); if (w.kind === 'q' || w.kind === 'e') put('thread', w); if (w.kind === 'm') put('main queue', w); }
-  /** The last wake-up with this key by another thread, after `from` and not after `to`. */
-  const wakeOf = (key: string, tid: string, from: number, to: number) => {
-    const l = byKey.get(key) ?? []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= to) lo = m + 1; else hi = m; }
-    for (let i = lo - 1; i >= 0 && l[i].t > from; i--) if (l[i].tid !== tid && byThread.get(l[i].tid)?.length) return l[i];
+  for (const w of wakes) { if (w.kind === 'a' || w.kind === 'b' || w.kind === 'e') put(`${w.key}`, w); if (w.kind === 'q' || w.kind === 'e') put('thread', w); if (w.kind === 'm') put('main queue', w); }
+  type Part = { tid: string; from: number; seen: number; to: number; samples: Raw[] };
+  const parts = new Map<string, Part[]>();
+  /** The wake-up that ended a wait: the last one with this key by another thread, from a little before the wait was last seen up to the time at which it was over.
+   *  Only when it can be no other: one thread sent all of them in that time, and there are as many as waits that ended then, or it woke all. Else nobody knows, and the wait stays a wait. */
+  const wakeOf = (key: string, tid: string, from: number, seen: number, to: number) => {
+    const l = byKey.get(key) ?? [], after = Math.max(from, seen - SOON); let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= to) lo = m + 1; else hi = m; }
+    let w: Wake | undefined, n = 0, all = false;
+    for (let i = lo - 1; i >= 0 && l[i].t > after; i--) { if (l[i].tid === tid) continue; if (w && l[i].tid !== w.tid) return undefined; w ??= l[i]; n++; if (l[i].kind === 'b') all = true; }
+    if (!w || !byThread.get(w.tid)?.length) return undefined;
+    if (all || key === 'thread' || key === 'main queue') return w;
+    const ps = parts.get(key)!; let ended = 0; lo = 0; hi = ps.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ps[m].to <= after) lo = m + 1; else hi = m; }
+    for (; lo < ps.length && ps[lo].to < to + 1e8; lo++) if (ps[lo].tid !== tid && ps[lo].seen < to) ended++;
+    return n > ended ? w : undefined;
   };
   /** That thread ran at that time, also when no sample shows it. */
   const didRun = (tid: string, t: number) => { (ran.get(tid) ?? ran.set(tid, new Set()).get(tid)!).add(t); };
@@ -198,18 +207,23 @@ function convert(text: Text, from: From): ProcessFile | string {
   for (const [tid, list] of byThread) {
     let prev = lives.get(tid)?.born ?? (list[0]?.t ?? 0) - 1e6;
     list.forEach(s => { const dt = Math.max(s.t - prev, 1); if (s.cpu * 1000 < dt * 0.5) s.w = waitOf(s); prev = s.t; });
+    // A wait that another thread can end is over when the thread ran, if only for microseconds: a thread that waits uses no CPU.
     for (let i = 0; i < list.length; i++) {
-      if (!list[i].w) continue;
-      const key = keyOf(list[i]), from = i ? list[i - 1].t : lives.get(tid)?.born ?? -Infinity; let e = i; while (list[e + 1]?.w && keyOf(list[e + 1]) === key && list[e + 1].w!.type === list[i].w!.type) e++;
-      const to = list[e + 1]?.t ?? lives.get(tid)?.end ?? list[e].t + 1e6, wake = key && (key !== 'main queue' || tid === first) ? wakeOf(key, tid, from, to) : undefined;
-      if (wake && wake.t >= list[e].t - SOON) { for (let k = i; k <= e; k++) list[k].w = { ...list[k].w!, wake }; didRun(wake.tid, wake.t); }
+      const key = list[i].w ? keyOf(list[i]) : ''; if (!key || (key === 'main queue' && tid !== first)) continue;
+      const from = i ? list[i - 1].t : lives.get(tid)?.born ?? -Infinity; let e = i; while (list[e + 1]?.w && !list[e + 1].cpu && keyOf(list[e + 1]) === key && list[e + 1].w!.type === list[i].w!.type) e++;
+      const p = { tid, from, seen: list[e].t, to: list[e + 1]?.t ?? lives.get(tid)?.end ?? Infinity, samples: list.slice(i, e + 1) }, l = parts.get(key); if (l) l.push(p); else parts.set(key, [p]);
       i = e;
     }
+  }
+  for (const l of parts.values()) l.sort((a, b) => a.to - b.to);
+  for (const [key, l] of parts) for (const p of l) {
+    const wake = p.to === Infinity ? undefined : wakeOf(key, p.tid, p.from, p.seen, p.to);
+    p.samples.forEach((s, k) => { s.w = { ...s.w!, wake }; s.part = k === 0; }); if (wake) didRun(wake.tid, wake.t);
   }
   // A thread of a pool is made by the kernel, soon after a thread asked for one.
   const makers = new Map<string, Wake | undefined>([...byThread.keys()].filter(tid => tid !== first).map(tid => {
     const l = lives.get(tid); if (!l) return [tid, undefined];
-    const w = l.maker ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf('thread', tid, l.born - SOON, l.born); if (w) didRun(w.tid, w.t); return [tid, w];
+    const w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf('thread', tid, l.born - SOON, l.born, l.born); if (w) didRun(w.tid, w.t); return [tid, w];
   }));
   if (over && !byThread.get(over.tid)?.length) over = undefined; if (over) didRun(over.tid, over.t);
   for (const [tid, at] of ran) { const list = byThread.get(tid); if (list?.length) byThread.set(tid, [...list, ...[...at].map((t): Raw => ({ t, cpu: 0, waits: false, pcs: [], x0: 0, x1: 0, since: t, ran: true }))].sort((a, b) => a.t - b.t)); }
@@ -232,7 +246,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
       // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
-      if (o.w.wake) o.to = Math.max(o.to, o.w.wake.t);
+      const wake = o.w.wake && o.w.wake.t <= next ? o.w.wake : undefined; if (wake) o.to = Math.max(o.to, wake.t);
       const by = e !== undefined && e >= o.from && e <= Math.min(next + 1e6, life[th].end ?? Infinity) ? o.w.by : undefined; if (by !== undefined) o.to = Math.max(o.to, e!);
       o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // the wait before it went on to the end of a thread
       if (!o.w.sure) guessed++;
@@ -240,13 +254,13 @@ function convert(text: Text, from: From): ProcessFile | string {
       runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(o.from)), turn: 0 });
       cur = nodes.push({ kind: o.w.kind, type: o.w.kind === 'timer' && !o.w.sure ? detail : o.w.type, init: us(o.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(o.to) - us(o.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(o.to) } } : {}) }) - 1;
       runFrom = o.to; if (th === 0) mainNodes.push({ t: o.from, node: cur });
-      if (by !== undefined) joins.push({ node: cur, thread: th, by }); else if (o.w.wake) woken.push({ node: cur, wake: o.w.wake });
+      if (by !== undefined) joins.push({ node: cur, thread: th, by }); else if (wake) woken.push({ node: cur, wake });
     };
     for (const s of list) {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key) open.to = s.t; else { close(s.t); open = { from: prev, to: s.t, w, key, stack }; } }
+      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) open.to = s.t; else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack }; } }
       else close(s.t);
       prev = s.t;
     }
@@ -275,7 +289,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     const wait = nodes.push({ kind: 'reaction', type: 'wake-up', init: n.init, creator: n.creator, trigger: -1, root: 0, stack: n.stack, settled: at, settler: by, delay: -1 }) - 1;
     nodes[node] = { ...n, kind: 'reaction', type: n.io?.detail ?? n.type, trigger: wait, io: undefined, delay: -1 };
   }
-  for (const [tid, w] of makers) { const th = threadOf.get(tid)!, by = w ? stepAt(w.tid, w.t) : -1; if (by >= 0) nodes[ends.get(th)!.first].creator = by; }
+  for (const [tid, w] of makers) { const th = threadOf.get(tid)!, by = w ? stepAt(w.tid, w.t) : -1; if (by >= 0 || !lives.get(tid)?.maker || lives.get(tid)?.maker === tid) nodes[ends.get(th)!.first].creator = by; } // when several threads asked for one, who made it is not known
   // The program ends with the code that called exit, which can be on any thread.
   if (over && over.tid !== first) { const by = stepAt(over.tid, over.t); if (by >= 0) { last = by; lastNs = over.t; } }
   // Main can end first, with pthread_exit. Then the program ends with its last thread.

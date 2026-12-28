@@ -416,16 +416,16 @@ static void woke(uint64_t key, char kind) {
     extern ret name params; \
     static ret my_##name params { note; __attribute__((musttail)) return name args; } \
     __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } at_##name = {(const void *)my_##name, (const void *)name};
-WAKES(int, __ulock_wake, (uint32_t op, void *at, uint64_t v), (op, at, v), woke((uint64_t)at, 'a'))
+WAKES(int, __ulock_wake, (uint32_t op, void *at, uint64_t v), (op, at, v), woke((uint64_t)at, op & 0x100 ? 'b' : 'a')) /* 0x100: wakes all */
 WAKES(uint32_t, __psynch_cvsignal, (void *cv, uint64_t a, uint32_t b, int c, void *mu, uint64_t d, uint64_t e, uint32_t f), (cv, a, b, c, mu, d, e, f), woke((uint64_t)cv, 'a'))
-WAKES(uint32_t, __psynch_cvbroad, (void *cv, uint64_t a, uint64_t b, uint64_t c, void *mu, uint64_t d, uint64_t e), (cv, a, b, c, mu, d, e), woke((uint64_t)cv, 'a'))
+WAKES(uint32_t, __psynch_cvbroad, (void *cv, uint64_t a, uint64_t b, uint64_t c, void *mu, uint64_t d, uint64_t e), (cv, a, b, c, mu, d, e), woke((uint64_t)cv, 'b'))
 WAKES(uint32_t, __psynch_mutexdrop, (void *mu, uint32_t a, uint32_t b, uint64_t c, uint32_t d), (mu, a, b, c, d), woke((uint64_t)mu, 'a'))
 WAKES(uint32_t, __psynch_rw_unlock, (void *rw, uint32_t a, uint32_t b, uint32_t c, uint64_t d), (rw, a, b, c, d), woke((uint64_t)rw, 'a'))
 WAKES(kern_return_t, semaphore_signal, (semaphore_t s), (s), woke(s, 'a'))
-WAKES(kern_return_t, semaphore_signal_all, (semaphore_t s), (s), woke(s, 'a'))
+WAKES(kern_return_t, semaphore_signal_all, (semaphore_t s), (s), woke(s, 'b'))
 WAKES(int, kevent_id, (uint64_t id, const void *c, int n, void *e, int m, void *d, size_t *s, unsigned f), (id, c, n, e, m, d, s, f), woke(id, 'e'))
 /* 0x20: asks for threads. 0x100: the thread has done the work of a queue that has an id, which is before the list. */
-WAKES(int, __workq_kernreturn, (int op, void *list, int a, int b), (op, list, a, b), if (op == 0x20) woke(0, 'q'); else if (op == 0x100 && list) woke(((uint64_t *)list)[-1], 'a'))
+WAKES(int, __workq_kernreturn, (int op, void *list, int a, int b), (op, list, a, b), if (op == 0x20 || op == 0x30) woke(0, 'q'); else if (op == 0x100 && list) woke(((uint64_t *)list)[-1], 'a'))
 static mach_port_t main_queue;
 WAKES(mach_msg_return_t, mach_msg, (mach_msg_header_t *m, mach_msg_option_t o, mach_msg_size_t s, mach_msg_size_t r, mach_port_name_t p, mach_msg_timeout_t t, mach_port_name_t n), (m, o, s, r, p, t, n),
     if ((o & MACH_SEND_MSG) && main_queue && m->msgh_remote_port == main_queue) woke(main_queue, 'm'))
