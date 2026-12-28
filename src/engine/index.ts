@@ -13,7 +13,7 @@ import { again, type Asked } from './again.ts';
 
 export { graph, site, frameText, fnName, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger, without, steps, deep, arrival } from './ledger.ts';
+export { ledger, without, steps, deep, arrival, handed } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';

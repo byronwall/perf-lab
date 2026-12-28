@@ -2,7 +2,7 @@
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
-import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
+import { waitCause, arrival, handed, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
 import { advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
@@ -418,6 +418,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
           const path = paths.get(`${ex}|${fr}`) ?? '';
           ev(path.includes('→') ? `The calls go ${path}.` : '');
+          const h = handed(rec, byRoot.get(ex)!).find(w => Math.min(w.t1, s.t1) - Math.max(w.t0, s.t0) >= 0.5 * (s.t1 - s.t0));
+          ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
           ev(n > 1 ? `${plural(n, 'request')} spend ${ms(x.total)} there in all.` : '');
           f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
           f.change = [{ speed: { fn: fr }, k: 10 / 9 }];

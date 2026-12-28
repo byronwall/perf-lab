@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import type { Recording, Id, Us, Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
+import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, spot, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -289,6 +289,12 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     off.push({ node: m, cause: waitCause(g, m), t0: nd.init, t1: done, slack: lo < joins.length ? joins[lo].t - done : e <= t1 ? t1 - done : -1 });
   }
   return { root: rootId, t0: R.t0, t1, open, segs, totals, path, joins, cpu, cpuOnPath, off };
+}
+
+/** Waits on the path of a native program that another thread ended, longest first. The path goes on through that thread, so the wait itself is in no segment. */
+export function handed(rec: Recording, L: Ledger): { node: Id; t0: Us; t1: Us; /** Such as `main (a.c:7) waited 733 ms for it`. */ who: string; what: string }[] {
+  const g = graph(rec);
+  return L.joins.flatMap(j => { const { node, thread } = rec.runs[j.run], n = rec.nodes[node]; return rec.threads[thread].runtime === 'native' && n.type.startsWith('waits') ? [{ node, t0: Math.max(n.init, L.t0), t1: j.t, who: spot(g, n.stack, true)?.text || rec.threads[thread].name, what: n.type }] : []; }).sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0));
 }
 
 /** One line of a ledger for display: segments next to each other with the same cause and culprit, with dust folded in. */
