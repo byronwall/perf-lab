@@ -111,7 +111,6 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   const mark = events.filter(e => e.name === `perfly-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
   const start = us(0), during = (t: number) => t >= start && t <= us(p.end); net = net.filter(q => during(ut(q.at)));
-  if (process.env.DUMP) writeFileSync(process.env.DUMP, JSON.stringify({ p, events, profile, net, url, made, more: { quiets: more.quiets, restless: more.restless } }));
   // The threads: the page, then each worker that did something while this document was there.
   const byTid = new Map<number, Ev[]>(); for (const e of events) if (e.pid === mark.pid && during(ut(e.ts))) (byTid.get(e.tid) ?? byTid.set(e.tid, []).get(e.tid)!).push(e);
   const dedicated = new Set(events.filter(e => e.name === 'thread_name' && e.pid === mark.pid && /^DedicatedWorker/.test(e.args?.name)).map(e => e.tid));
