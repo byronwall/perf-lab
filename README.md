@@ -16,11 +16,12 @@ No install and no change to your program. perfly needs macOS and Node 24.2 or la
 perfly why -- node build.js                                    # a command
 perfly why --port 3000 --drive 'node load.mjs' -- node server.js   # a server, and what to do with it
 perfly why --url http://localhost:3000 --click '#save' -- node server.js   # real clicks in Chrome, linked to the server
+perfly why --url http://localhost:3000 --do 'type #search => red shoes' --do 'wait .result' --click text=Buy   # a whole flow
 perfly why -- python app.py                                    # Python 3.11 or later
 perfly attach :3000 --seconds 10                               # a Node server that already runs. It does not restart.
 ```
 
-Below, `perfly` stands for `npx perfly`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. `why` ends with the exit code of the command, so it can stand in a script.
+Below, `perfly` stands for `npx perfly`. Child processes, workers and services on this machine are recorded too, and linked: click → request → service. A link that loads a new document keeps the clicks of the old one. In a page, each web worker is a thread of its own, and its work belongs to the click that asked for it. An action ends when the page and its workers are quiet. Names and lines come from the source maps, if the build has them. `why` ends with the exit code of the command, so it can stand in a script.
 
 ## Read
 
