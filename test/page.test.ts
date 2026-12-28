@@ -63,5 +63,5 @@ test('page: a question of the page gets a no until a step says yes, and a pictur
 
 test('page: an image is not the cause of code that did not wait for it, and a key does not wait for the frame of the next key', { skip: !chrome && 'no Chrome' }, () => {
   const i = a.rec.roots.findIndex(r => r.name === 'click #stream'); assert.ok((a.ledger(i).totals.net ?? 0) < 20_000, JSON.stringify(a.ledger(i).totals));
-  const k = a.rec.roots.find(r => r.name === 'key press in div')!; assert.ok(k.t1 - k.t0 < 35_000, `${(k.t1 - k.t0) / 1000} ms`); // a key comes every 40 ms
+  const keys = a.rec.roots.filter(r => r.name === 'key press in div'); for (const [i, k] of keys.slice(0, -1).entries()) assert.ok((a.rec.nodes[k.last].io?.done ?? 0) < keys[i + 1].t0, `key ${i} ends with a frame of the next key`);
 });
