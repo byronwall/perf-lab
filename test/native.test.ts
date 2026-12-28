@@ -36,6 +36,16 @@ test('a program that refuses the recorder runs as normal, the recording says why
   assert.deepEqual(theirs.filter(f => !existsSync(f)), []);
 });
 
+test('an .app folder runs its program, and a script or a hardened program says what to do', { skip: !mac }, () => {
+  const bin = build('clean'), app = join(dir, 'My App.app'), sh = join(dir, 'start'), hard = join(dir, 'hard'); mkdirSync(join(app, 'Contents/MacOS'), { recursive: true });
+  execFileSync('cp', [bin, join(app, 'Contents/MacOS/inner')]); execFileSync('plutil', ['-create', 'xml1', join(app, 'Contents/Info.plist')]); execFileSync('plutil', ['-insert', 'CFBundleExecutable', '-string', 'inner', join(app, 'Contents/Info.plist')]);
+  const r = why('app', [app, dir]); assert.equal(r.p.status, 3); assert.doesNotMatch(r.p.stdout, /Native detail is missing/);
+  writeFileSync(sh, `#!/bin/sh\n'${bin}' '${dir}'\n`); chmodSync(sh, 0o755);
+  assert.match(why('script', [sh]).p.stdout, /Next +Record the program itself, not the script/);
+  execFileSync('cp', [bin, hard]); execFileSync('codesign', ['-f', '-s', '-', '-o', 'runtime', hard], { stdio: 'ignore' });
+  assert.match(why('hard', [hard, dir]).p.stdout, /hardened runtime[^]*Next .*codesign -f -s -/);
+});
+
 test('the recorder changes nothing in a program that closes every descriptor and takes SIGTERM with sigwait', { skip: !mac }, () => {
   const data = join(dir, 'daemon.dat'), r = why('daemon', [build('daemon'), data]);
   assert.equal(r.p.status, 0, r.p.stderr);
