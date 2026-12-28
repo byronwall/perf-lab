@@ -71,6 +71,9 @@ test('work that main waits for is never called useless, and work that nobody wai
   assert.equal(denied('needed', [bin]), '');
   assert.match(denied('spare', [bin, 'alone']), /Do not optimize spare_part/);
   const orders = build('orders'); for (const c of ['queue', 'early', 'jobs', 'first', 'poll']) assert.doesNotMatch(denied(c, [orders, c]), /needed_part|second_part/, c);
+  // Two threads give jobs to the pool, so the path to one of them is a guess: code that is known goes first, and the text and the number of the saving are the same.
+  const own = analyze(load(why('guess', [orders, 'queue']).out)).findings().filter(f => f.kind === 'own-code'), g = own.find(f => f.title.endsWith('is a guess.'));
+  if (g) { assert.notEqual(own[0], g); assert.ok(Math.abs(+g.saving.text.match(/^Up to ([\d.]+) ms/)![1] * 1000 - g.saving.worst) < 60, g.saving.text); }
   // Two workers, one after the other: each has its own part of the path. A finding names the function that all of that time is in, here the first one of the thread.
   const jobs = analyze(load(why('jobs2', [orders, 'jobs']).out)).findings().filter(f => f.kind === 'own-code').map(f => f.title).join();
   assert.match(jobs, /in one\./); assert.match(jobs, /in two\./);
