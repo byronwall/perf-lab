@@ -14,9 +14,9 @@ const here = import.meta.dirname, out = mkdtempSync(join(tmpdir(), 'perfly-page-
 const chrome = (() => { try { return !!chromePath(); } catch { return false; } })();
 before(async () => {
   if (!chrome) return;
-  server = createServer((q, r) => { if (q.url === '/find') setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
+  server = createServer((q, r) => { if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
   await new Promise(r => server.once('listening', r));
-  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`].map(step) });
+  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag'].map(step) });
   a = analyze(load(out));
 });
 after(() => { server?.close(); rmSync(out, { recursive: true, force: true }); });
@@ -27,12 +27,22 @@ const planted: [string, number, string][] = [
   ['click #once', 120, 'lastPicture'], // in a worker that the page stops when it answers
   ['key press in Find', 330, 'layRows'], // 150 ms until the person stops, 100 ms in the server, 80 ms to lay out
   ['change #file', 90, 'readFile'], // after an `await` in the page
+  ['click #store', 110, 'sortStore'], // after a call of the browser that perfly does not patch
+  ['click #press', 130, 'openMenu'], // the work is at the press
+  ['click #check', 120, 'applyFilter'], // two events, 50 and 70 ms, and one action
+  ['click #several', 240, 'parseAnswer'], // 100 ms in the server, 10 + 60 ms after two answers, 70 ms after an image
+  ['click #several', 240, 'showImage'],
 ];
 for (const [name, least, fn] of planted) test(`page: ${name} takes its planted time and names ${fn}`, { skip: !chrome && 'no Chrome' }, () => {
-  const i = a.rec.roots.findLastIndex(r => r.name === name); assert.ok(i >= 0, a.rec.roots.map(r => r.name).join());
+  const i = a.rec.roots.findLastIndex(r => r.name === name); assert.equal(a.rec.roots.filter(r => r.name === name).length, name.startsWith('key') ? 2 : 1, 'one action for each step'); assert.ok(i >= 0, a.rec.roots.map(r => r.name).join());
   const R = a.rec.roots[i], took = (R.t1 - R.t0) / 1000;
   assert.ok(took > least - 1 && took < least + 200, `${name} took ${took} ms, planted ${least} ms`); // the word that goes away after 1.3 s is no part of it
-  const own = a.ledger(i).segs.filter(s => s.cause === 'run'), names = new Set<string>();
+  const own = a.ledger(i).segs.filter(s => s.cause === 'run' || s.cause === 'self'), names = new Set<string>();
   for (const s of own) for (const x of a.rec.samples) if (x.thread === s.thread && x.t > s.t0 && x.t <= s.t1) for (const f of a.rec.stacks[x.stack]) names.add(a.rec.frames[f].name);
   assert.ok(names.has(fn), `the path has ${[...names].join(', ')}`);
+});
+
+test('page: a loop of frames from the load is not a part of the load, and its work for a click is said', { skip: !chrome && 'no Chrome' }, () => {
+  const R = a.rec.roots.find(r => r.name === 'load /')!; assert.ok(R.t1 - R.t0 < 150_000, `the load took ${(R.t1 - R.t0) / 1000} ms`);
+  assert.match(a.rec.meta.gaps.join(), /click #flag/);
 });
