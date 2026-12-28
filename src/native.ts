@@ -207,7 +207,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   const elder = (tid: string, after: number): string => { for (let k = 0; k < 100 && (lives.get(tid)?.born ?? 0) > after; k++) { const by = makers.get(tid)?.tid; if (!by) break; tid = by; } return tid; };
   const makers = new Map<string, Wake | undefined>();
   /** What a thread of the pool that got work waited for. The thread of a serial queue gives the id of the queue back when it is done, so that queue asked for it. Else it is any request for a thread. */
-  const poolKey = (tid: string, from: number, until: number) => { const l = back.get(tid) ?? []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= from) lo = m + 1; else hi = m; } return l[lo]?.t <= until ? `${l[lo].key}` : 'thread'; };
+  const poolKey = (tid: string, from: number, until: number, to: number): [key: string, to: number] => { const l = back.get(tid) ?? []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= from) lo = m + 1; else hi = m; } const w = l[lo]; return w?.t <= until ? [`${w.key}`, Math.min(to, w.t - 1)] : ['thread', to]; };
   /** That thread ran at that time, also when no sample shows it. */
   const didRun = (tid: string, t: number) => { (ran.get(tid) ?? ran.set(tid, new Set()).get(tid)!).add(t); };
   const keyOf = (s: Raw) => /^_*(psynch_|semaphore_|kevent_id)/.test(s.w!.type) ? `${s.x0}` : ULOCK.test(s.w!.type) ? `${s.x1}` : /^_*workq_kernreturn$/.test(s.w!.type) ? 'thread'
@@ -228,13 +228,13 @@ function convert(text: Text, from: From): ProcessFile | string {
   const l2 = new Map<Part, number>(), later = new Map<string, Part>(); for (const p of [...parts.get('thread') ?? []].reverse()) { const n = later.get(p.tid); if (n) l2.set(p, n.seen); later.set(p.tid, p); }
   // A thread of a pool is made by the kernel, soon after a thread asked for one. It says itself that it was made.
   for (const tid of [...byThread.keys()].filter(t => t !== first && lives.has(t)).sort((a, b) => lives.get(a)!.born - lives.get(b)!.born)) {
-    const l = lives.get(tid)!, w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf(poolKey(tid, l.born, later.get(tid)?.seen ?? Infinity), tid, l.born - SOON, l.born, l.born, true) ?? undefined;
+    const l = lives.get(tid)!, w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf(poolKey(tid, l.born, later.get(tid)?.seen ?? Infinity, l.born)[0], tid, l.born - SOON, l.born, l.born, true) ?? undefined;
     makers.set(tid, w); if (w) didRun(w.tid, w.t);
   }
   for (const [key, l] of parts) for (const p of l) {
     const pool = key === 'thread', next = pool ? l2.get(p) ?? Infinity : 0;
-    const wake = p.to === Infinity ? undefined : wakeOf(pool ? poolKey(p.tid, p.seen, next) : key, p.tid, p.from, p.seen, p.to, pool);
-    p.wake = wake ?? undefined; p.alone = wake === null && !pool && p.to !== Infinity; if (wake) didRun(wake.tid, wake.t);
+    const [k, to] = pool ? poolKey(p.tid, p.seen, next, p.to) : [key, p.to], wake = p.to === Infinity ? undefined : wakeOf(k, p.tid, p.from, p.seen, to, pool);
+    p.wake = wake ?? undefined; p.alone = wake === null && p.to !== Infinity; if (wake) didRun(wake.tid, wake.t);
   }
   // A loop that waits with a time limit and looks again is one wait, up to the wake-up that comes at last.
   const next = new Map<Raw, Part>(); for (const l of parts.values()) for (const p of l) next.set(p.samples[0], p);
