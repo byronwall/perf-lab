@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { placer, readNames, type Names, type Text } from './names.ts';
 import type { ProcessFile, Node, Root, Frame, Id } from './recording.ts';
 
 type Ev = { name: string; ph: string; ts: number; dur?: number; pid: number; tid: number; id?: string; args?: any };
@@ -105,14 +106,20 @@ export async function visit(v: Visit): Promise<void> {
     await Promise.all([...workers].map(s => send('Runtime.evaluate', { expression: '__perfly.flush()' }, s).catch(() => {})));
     const { profile } = await cdp('Profiler.stop'), made = (await cdp('HeapProfiler.stopSampling')).profile.head, end = new Promise(r => on.set('Tracing.tracingComplete', r));
     await send('Tracing.end'); await end;
-    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made, { parts, quiets: v.show ? [] : quiets, restless }), by, settings: {} }));
+    const texts = await js('__perfly.texts').catch(() => ({})) as Record<string, Text>, used = new Set<string>(); for (const n of [...profile.nodes, ...events.flatMap(e => e.name === 'ProfileChunk' ? e.args?.data?.cpuProfile?.nodes ?? [] : [])]) if (n.callFrame.url) used.add(n.callFrame.url);
+    const { frameTree } = await cdp('Page.getFrameTree');
+    const names = await readNames(used, texts, u => Promise.race([sleep(5000).then(() => undefined), (async () => {
+      const { resource: r } = await cdp('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: u, options: { disableCache: false, includeCredentials: true } }); if (!r.success || !r.stream || r.httpStatusCode >= 400) return undefined;
+      const parts: Buffer[] = []; for (;;) { const x = await cdp('IO.read', { handle: r.stream, size: 1 << 20 }); parts.push(Buffer.from(x.data, x.base64Encoded ? 'base64' : 'utf8')); if (x.eof) break; } void cdp('IO.close', { handle: r.stream }).catch(() => {}); return Buffer.concat(parts).toString();
+    })()]));
+    for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, profile, order, v.url, made, { parts, quiets: v.show ? [] : quiets, restless, names }), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
   } finally { chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 const RENDER: Record<string, string> = { Layout: 'Layout', UpdateLayoutTree: 'Style', RecalculateStyles: 'Style', PrePaint: 'Paint', Paint: 'Paint', Layerize: 'Paint', Commit: 'Paint', ParseHTML: 'Parse HTML', EvaluateScript: '', FunctionCall: '', 'v8.compile': 'Compile', 'v8.compileModule': 'Compile' };
 
-export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any, more: { parts: Map<string, Part>; /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number } = { parts: new Map(), quiets: [], restless: 0 }): ProcessFile {
+export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: string, made: any, more: { parts: Map<string, Part>; /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; names?: Names } = { parts: new Map(), quiets: [], restless: 0 }): ProcessFile {
   // Two clocks: performance.now() in the page, and Chrome's own, which the trace, the profiler and the network share. The last mark is in both.
   const mark = events.filter(e => e.name === `perfly-sync-${p.doc}`).at(-1); if (!mark) throw new Error('the trace has no clock mark');
   const shift = p.origin * 1000 + p.sync * 1000 - mark.ts, us = (ms: number) => Math.round((p.origin + ms) * 1000), ut = (ts: number) => Math.round(ts + shift);
@@ -127,9 +134,10 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   });
   const laneOf = new Map(lanes.map((l, i) => [l.tid, i])), main = lanes[0].X;
   const frames: Frame[] = [], stacks: Id[][] = [], fid = new Map<string, Id>(), sid = new Map<string, Id>(), here = new URL(url).origin;
-  const frame = (name: string, file: string, line: number, kind?: Frame['kind']) => { const f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension/.test(file) ? 'lib' : 'own') }) - 1); return i; };
+  const place = placer(more.names);
+  const frame = (name0: string, file0: string, line0: number, col: number, kind?: Frame['kind']) => { const { name, file, line } = place(name0, file0, line0, col), f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension|rolldown\/runtime|vite\/(preload|modulepreload)|^webpack\//.test(file) ? 'lib' : 'own') }) - 1); return i; };
   const stackOf = (l: Id[]) => { const k = l.join(); let s = sid.get(k); if (s === undefined) sid.set(k, s = stacks.push(l) - 1); return s; };
-  const parse = (t: string) => { const l: Id[] = []; for (const x of String(t).split('\n')) { const m = /^\s+at (?:(?:async )?(.*?) \()?((?:https?|file|blob):.+?):(\d+):\d+\)?$/.exec(x); if (m) l.unshift(frame(m[1] ?? '', m[2], +m[3])); } return l.length ? stackOf(l) : -1; };
+  const parse = (t: string) => { const l: Id[] = []; for (const x of String(t).split('\n')) { const m = /^\s+at (?:(?:async )?(.*?) \()?((?:https?|file|blob):.+?):(\d+):(\d+)\)?$/.exec(x); if (m) l.unshift(frame(m[1] ?? '', m[2], +m[3], +m[4])); } return l.length ? stackOf(l) : -1; };
 
   // The steps of a worker have the clock of that worker. Its own mark is in the trace too.
   const parts = lanes.map(l => l.all.find(e => e.name.startsWith('perfly-sync-') && more.parts.has(e.name.slice(12)))).map(e => e && { ts: e.ts, ...more.parts.get(e.name.slice(12))! });
@@ -235,16 +243,16 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
 
   const samples: ProcessFile['samples'] = [], byId = new Map<number, any>(profile.nodes.map((n: any) => [n.id, n])), up = new Map<number, number>(), memo = new Map<number, Id>();
   for (const n of profile.nodes) for (const c of n.children ?? []) up.set(c, n.id);
-  const path = (id: number) => { let s = memo.get(id); if (s !== undefined) return s; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = up.get(q)) { const f = byId.get(q).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); } memo.set(id, s = stackOf(l)); return s; };
+  const path = (id: number) => { let s = memo.get(id); if (s !== undefined) return s; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = up.get(q)) { const f = byId.get(q).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)); } memo.set(id, s = stackOf(l)); return s; };
   const drawn = kinds.filter(e => RENDER[e.name]); let ts = profile.startTime, d = 0;
   profile.samples.forEach((id: number, i: number) => {
     ts += profile.timeDeltas[i]; const len = profile.timeDeltas[i + 1] ?? 250, t = ut(ts + len), f = byId.get(id).callFrame.functionName;
     while (d < drawn.length && drawn[d].t1 < t - len) d++;
     if (len <= 0 || !during(t) || (f === '(idle)' && !(drawn[d] && drawn[d].t0 < t))) return;
-    samples.push({ thread: 0, t, us: len, stack: /^\((program|idle)\)$/.test(f) && drawn[d] && drawn[d].t0 < t ? stackOf([frame(RENDER[drawn[d].name], '', 0)]) : path(id) });
+    samples.push({ thread: 0, t, us: len, stack: /^\((program|idle)\)$/.test(f) && drawn[d] && drawn[d].t0 < t ? stackOf([frame(RENDER[drawn[d].name], '', 0, 0)]) : path(id) });
   });
   // The functions of the workers, from the trace: it has them also for a worker that was stopped.
-  const tree = new Map<number, Map<number, { f: { functionName: string; url?: string; lineNumber?: number }; up?: number; stack?: Id }>>(), marks = new Map<number, { t: number; id: number }[]>(), begun = new Map<number, number>(), of = new Map<string, number>(); // a sampler has a thread of its own, so the id says whose samples they are
+  const tree = new Map<number, Map<number, { f: { functionName: string; url?: string; lineNumber?: number; columnNumber?: number }; up?: number; stack?: Id }>>(), marks = new Map<number, { t: number; id: number }[]>(), begun = new Map<number, number>(), of = new Map<string, number>(); // a sampler has a thread of its own, so the id says whose samples they are
   for (const e of events.filter(e => e.pid === mark.pid && (e.name === 'Profile' || e.name === 'ProfileChunk')).sort((a, b) => +(b.name === 'Profile') - +(a.name === 'Profile') || a.ts - b.ts)) {
     const d = e.args?.data; if (e.name === 'Profile') of.set(e.id!, e.tid); const lane = of.get(e.id!)!; if (!laneOf.get(lane)) continue; // the page has its own
     if (e.name === 'Profile') { begun.set(lane, d.startTime); tree.set(lane, new Map()); marks.set(lane, []); continue; }
@@ -254,11 +262,11 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   }
   for (const [tid, M] of marks) {
     const T = tree.get(tid)!, thread = laneOf.get(tid)!; M.sort((a, b) => a.t - b.t);
-    const way = (id: number): Id => { const n = T.get(id); if (!n) return -1; if (n.stack !== undefined) return n.stack; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = T.get(q)?.up) { const f = T.get(q)?.f; if (f && f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url ?? '', (f.lineNumber ?? -1) + 1)); } return n.stack = stackOf(l); };
+    const way = (id: number): Id => { const n = T.get(id); if (!n) return -1; if (n.stack !== undefined) return n.stack; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = T.get(q)?.up) { const f = T.get(q)?.f; if (f && f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url ?? '', (f.lineNumber ?? -1) + 1, (f.columnNumber ?? -1) + 1)); } return n.stack = stackOf(l); };
     M.forEach(({ t, id }, i) => { const next = M[i + 1]?.t ?? t + 250, end = ut(next); if (next > t && during(end) && T.get(id)?.f.functionName !== '(idle)') { const stack = way(id); if (stack >= 0) samples.push({ thread, t: end, us: next - t, stack }); } });
   }
   const memory = events.filter(e => e.name === 'UpdateCounters' && e.tid === mark.tid && e.pid === mark.pid && during(ut(e.ts)) && e.args?.data?.jsHeapSizeUsed).map(e => ({ thread: 0, t: ut(e.ts), rss: -1, heap: e.args.data.jsHeapSizeUsed as number, buffers: -1 }));
-  const allocs: ProcessFile['allocs'] = [], walk = (n: any, over: Id[]) => { const f = n.callFrame, l = f.functionName === '(root)' ? over : [...over, frame(f.functionName, f.url, f.lineNumber + 1)]; if (n.selfSize && l.length) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const c of n.children) walk(c, l); }; walk(made, []);
+  const allocs: ProcessFile['allocs'] = [], walk = (n: any, over: Id[]) => { const f = n.callFrame, l = f.functionName === '(root)' ? over : [...over, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)]; if (n.selfSize && l.length) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const c of n.children) walk(c, l); }; walk(made, []);
   const gaps = ['In a page, code after an `await` is put with the step that ended in the same task. IndexedDB, images in the HTML and dynamic imports have no step of their own.'];
   if (lanes.length > 1) gaps.push('In a worker, code that no known step began is put with the step before it. What a worker allocates is not recorded.');
   if (more.restless) gaps.push(`The page was not quiet after ${more.restless} of ${more.quiets.length} actions, and perfly went on. Work that came later is not in the time of the action.`);

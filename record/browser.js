@@ -57,6 +57,8 @@
   const watch = (target, from, one) => target.addEventListener('message', () => { const q = queue(from), n = one ? q.at(-1) : q.shift(); if (n !== undefined) enter(n); });
   const MC = window.MessageChannel; window.MessageChannel = class MessageChannel extends MC { constructor() { super(); peer.set(this.port1, this.port2); peer.set(this.port2, this.port1); watch(this.port1, this.port1); watch(this.port2, this.port2); } };
   patch(MessagePort.prototype, 'postMessage', f => function postMessage(...a) { const p = peer.get(this); if (p) queue(p).push(node('tick', 'MessageChannel', postMessage)); return f.apply(this, a); });
+  // A worker can come from text that the page holds. Its address says nothing, so keep how the text starts and which source map it names.
+  S.texts = {}; patch(window.URL, 'createObjectURL', f => function createObjectURL(b) { const u = f.call(this, b); if (/javascript/.test(b?.type)) b.text().then(t => { S.texts[u] = { size: b.size, head: t.slice(0, 300), map: [...t.matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] }; }); return u; });
   if (window.Worker) { const W = window.Worker; window.Worker = class Worker extends W { constructor(u, o) { super(u, o); this.__name = /^(blob|data):/.test(u) ? 'made from text' : String(u).split('/').at(-1).split('?')[0]; watch(this, this, true); this.addEventListener('message', () => { S.heard++; }); } postMessage(...a) { queue(this).push(node('io', 'Worker', this.postMessage, { io: 'other', detail: `worker ${this.__name}` })); return super.postMessage(...a); } }; }
 
   // What a person does. One root for each action; the time starts when the input arrived, not when the page noticed.
