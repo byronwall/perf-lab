@@ -7,6 +7,7 @@ import { parseArgs } from 'node:util';
 import { load, packFiles } from './load.ts';
 import { size } from './memory.ts';
 import { quote } from './recording.ts';
+import { shown, step } from './drive.ts';
 import { visit } from './browser.ts';
 import { empty, heapsLeft, heapsRead, pace, record } from './run.ts';
 import { analyze } from './engine/index.ts';
@@ -22,8 +23,11 @@ const HELP = `perfly: says what every request, click or command waited for, and 
       A command ends by itself. For a server, press Ctrl-C when you have used it, or:
       --drive 'CMD' --port N              Waits for the port, runs CMD against the server, and stops the server.
       --seconds N                         Stops it after N seconds.
-      --url URL [--click CSS]... [--show] Records a page in Chrome, with or without a server command. Each click becomes a request
-                                          of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
+      --url URL [--click CSS]... [--show] Records a page in Chrome and its workers, with or without a server command. Each click becomes a
+                                          request of its own, linked to the server's. --ready CSS waits first. --show lets you use the page.
+      --do 'STEP'                         More than clicks, in the order that you give them: 'type CSS => TEXT', 'press Enter',
+                                          'upload CSS => FILE', 'wait CSS', 'click CSS'. 'text=Save' in place of CSS finds an element by its words.
+                                          After each step perfly waits until the page and its workers are quiet.
       --heap                              Says which variables keep the memory of a Node program when it ends, from a heap snapshot. The program
                                           waits for it. A program that you or perfly stops, such as a server, has it without this.
       --no-heap                           Takes no heap snapshot of a program that is stopped.
@@ -49,7 +53,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
 const [verb, ...rest] = process.argv.slice(2), dash = rest.indexOf('--');
 const s = { type: 'string' } as const, b = { type: 'boolean' } as const;
 if (!verb || /^(-h|--help|help)$/.test(verb) || rest.slice(0, dash < 0 ? undefined : dash).some(a => a === '--help' || a === '-h')) { process.stdout.write(HELP); process.exit(); }
-let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, tokens: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, heap: b, 'no-heap': b, page: b, native: b, url: s, click: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
+let args; try { args = parseArgs({ args: dash < 0 ? rest : rest.slice(0, dash), allowPositionals: true, tokens: true, options: { out: s, title: s, drive: s, port: s, seconds: s, light: b, heap: b, 'no-heap': b, page: b, native: b, url: s, click: { type: 'string', multiple: true }, do: { type: 'string', multiple: true }, ready: s, size: s, slow: s, show: b, all: b, json: b, open: b, before: s } }); } catch (e) { console.error(`perfly: ${(e as Error).message}`); process.exit(2); }
 const { values: o, positionals: pos } = args;
 process.stdout.on('error', () => {}); // `| head` closes the pipe; the page must still be written
 const say = (text: string) => process.stdout.write(text + '\n');
@@ -58,6 +62,7 @@ const say = (text: string) => process.stdout.write(text + '\n');
 const again = () => {
   const mine = dash < 0 ? rest : rest.slice(0, dash), kept: (string | undefined)[] = [...mine];
   for (const t of args.tokens) {
+    if (t.kind === 'option' && t.name === 'do') { kept[t.index + (t.inlineValue ? 0 : 1)] = `${t.inlineValue ? '--do=' : ''}${shown(t.value!)}`; continue; }
     if (t.kind !== 'option' || !['out', 'page', 'open', 'drive', 'url'].includes(t.name)) continue;
     kept[t.index] = t.name === 'drive' || t.name === 'url' ? `--${t.name}` : undefined;
     if (t.value !== undefined && !t.inlineValue) kept[t.index + 1] = undefined; // the value is the next word
@@ -108,7 +113,8 @@ try {
     const cmd = dash < 0 ? [] : rest.slice(dash + 1);
     if (!cmd.length && !o.url) throw new Error('give the command after --, such as: perfly why -- node server.js');
     const out = o.out ?? folder();
-    const page = o.url ? () => visit({ out, url: o.url!, click: o.click ?? [], ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
+    const steps = args.tokens.flatMap(t => t.kind !== 'option' ? [] : t.name === 'click' ? [step(`click ${t.value}`)] : t.name === 'do' ? [step(t.value!)] : []); // in the order that was typed
+    const page = o.url ? () => visit({ out, url: o.url!, steps, ready: o.ready, size: o.size, slow: o.slow ? +o.slow : undefined, show: o.show }) : undefined;
     if (!cmd.length) { empty(out); const paced = pace(out, { title: o.title ?? o.url!, command: `page ${o.url}`, again: again() }); try { await page!(); } finally { paced(); } await report(out); process.exit(); }
     const code = await record(cmd, { out, title: o.title, light: o.light, heap, native: o.native, drive: page ?? o.drive, port: o.port ? +o.port : o.url ? +new URL(o.url).port : undefined, seconds: o.seconds ? +o.seconds : undefined, again: again() });
     if (code) say(`The program exited with ${code}.`);

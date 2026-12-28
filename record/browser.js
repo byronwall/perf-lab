@@ -42,6 +42,7 @@
   // Work of the browser that a promise or an event ends.
   const ends = (o, k) => patch(o, k, f => function (...a) { const n = node('io', k, f, { io: 'other', detail: k }); return f.apply(this, a).then(v => { enter(n); return v; }, e => { enter(n); throw e; }); });
   ends(window, 'createImageBitmap'); ends(window.OffscreenCanvas?.prototype, 'convertToBlob'); ends(window.HTMLImageElement?.prototype, 'decode');
+  for (const k of ['text', 'arrayBuffer']) ends(Blob.prototype, k); // a file that a person gave
   patch(window.HTMLCanvasElement?.prototype, 'toBlob', f => function toBlob(cb, ...a) { const n = node('io', 'toBlob', toBlob, { io: 'other', detail: 'toBlob' }); return f.call(this, b => { enter(n); cb(b); }, ...a); });
   if (page) {
     // An image that a script makes and waits for. Its listener comes before those of the program, so their code belongs to this step.

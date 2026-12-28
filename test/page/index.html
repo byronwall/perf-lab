@@ -1,0 +1,27 @@
+<!doctype html><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,">
+<button id="draw">Draw</button> <button id="once">Once</button> <input id="find" aria-label="Find"> <input id="file" type="file" hidden> <p id="out"></p>
+<script>
+// Each burn has a known length, so the test knows how long each action takes and why.
+const out = document.querySelector('#out'), done = k => { out.textContent = k; setTimeout(() => out.textContent = '', 1300); }; // the word goes away later, and nobody waits for that
+function burn(ms) { const end = performance.now() + ms; while (performance.now() < end); }
+const make = () => { const u = URL.createObjectURL(new Blob([document.querySelector('#worker').textContent], { type: 'text/javascript' })); return new Worker(u); };
+addEventListener('DOMContentLoaded', () => {
+  // Two workers share five pictures. Each gets the next one when it is done.
+  const pool = [make(), make()];
+  document.querySelector('#draw').onclick = () => { let next = 0, left = 5; for (const w of pool) { w.onmessage = m => { if (m.data === 'drawn' && !--left) done('draw'); if (next < 5) w.postMessage(next++); }; w.postMessage(next++); } };
+  // A worker that is stopped as soon as it answers.
+  document.querySelector('#once').onclick = () => { const w = make(); w.onmessage = () => { w.terminate(); done('once'); }; w.postMessage('last'); };
+  // A search box asks the server when the person stops typing.
+  let wait; document.querySelector('#find').oninput = () => { clearTimeout(wait); wait = setTimeout(async () => { const l = await (await fetch('/find')).json(); layRows(l); done('find'); }, 150); };
+  document.querySelector('#file').onchange = async e => { readFile(await e.target.files[0].text()); done('file'); };
+});
+function layRows() { burn(80); }
+function readFile() { burn(90); }
+setInterval(() => {}, 200); // a page is never without a timer
+</script>
+<script type="text/worker" id="worker">
+function burn(ms) { const end = performance.now() + ms; while (performance.now() < end); }
+function shadePicture() { burn(100); }
+function lastPicture() { burn(120); }
+onmessage = async e => { if (e.data === 'last') lastPicture(); else { await createImageBitmap(new ImageData(8, 8)); shadePicture(); } postMessage('drawn'); };
+</script>

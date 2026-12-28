@@ -21,6 +21,7 @@ export function checkIt({ meta, roots }: Pick<Recording, 'meta' | 'roots'>, dir:
     if (!has('--drive')) note.push('Use the server the same way while it records.');
   } else if (has('--show')) note.push('Use the page the same way: a person must do the clicks.');
   else if (!has('--drive') && !has('--seconds') && !has('--url') && roots.some(r => r.kind !== 'command')) note.push('If this is a server, use it the same way, then press Ctrl-C.');
+  if (mine.some(a => a.endsWith('=> PUT_THE_TEXT_HERE'))) note.push('perfly did not save the text that was typed in the page. Put it in place of PUT_THE_TEXT_HERE.');
   if (lost.length) note.push(`perfly did not save the value of ${lost.join(' or ')}. Put the value used before, in quotes, in place of each ${lost.map(a => LOST[a]).join(' and ')}. If you do not know it, ask the person.`);
   return ['After the change, record again, with the same environment variables.', why, ...note,
     ...steps.flatMap(x => [`${x.how} the change:`, `  cd ${quote(was.cwd)} && npx perfly ${words(x.out).join(' ')}`]), ...compare];

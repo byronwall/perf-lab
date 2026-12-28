@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { act, seen, type Step } from './drive.ts';
 import { placer, readNames, type Names, type Text } from './names.ts';
 import type { ProcessFile, Node, Root, Frame, Id } from './recording.ts';
 
@@ -14,7 +15,7 @@ type Taken = { /** One id for each document that the page showed. */ doc: string
 type Part = Pick<Taken, 'doc' | 'sync' | 'nodes' | 'enters'>;
 type Net = { url: string; at: number; /** It stays open, so nobody waits for its end. */ stream?: boolean; response?: number; done?: number };
 
-export type Visit = { out: string; url: string; /** Real mouse clicks, one after another. */ click: string[]; /** Wait for this selector before the first click. */ ready?: string; size?: string; slow?: number; /** Show the browser, and record until its window closes. */ show?: boolean };
+export type Visit = { out: string; url: string; /** What to do, one after another. */ steps: Step[]; /** Wait for this selector before the first step. */ ready?: string; size?: string; slow?: number; /** Show the browser, and record until its window closes. */ show?: boolean };
 
 export function chromePath(show?: boolean) {
   const cache = join(homedir(), 'Library/Caches/ms-playwright');
@@ -23,9 +24,6 @@ export function chromePath(show?: boolean) {
   if (!found) throw new Error('no Chrome found. Set CHROME to its path.');
   return found;
 }
-
-/** The first element that a person could click. A page often has hidden copies. */
-const seen = (selector: string) => `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.checkVisibility({visibilityProperty:true})&&e.getBoundingClientRect().width>0)`;
 
 export async function visit(v: Visit): Promise<void> {
   mkdirSync(v.out, { recursive: true });
@@ -42,7 +40,7 @@ export async function visit(v: Visit): Promise<void> {
     const by = `${(await send('Browser.getVersion')).product} ${size.join('x')}${v.show ? ' --show' : ''}${v.slow ? ` --slow ${v.slow}` : ''}`;
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
-    const until = async (selector: string) => { for (const end = Date.now() + 30_000; !await js(`!!${seen(selector)}`).catch(() => false);) { if (Date.now() > end) throw new Error(`no visible element matched ${selector} in 30 s`); await sleep(30); } };
+    const until = async (selector: string, hidden = false) => { for (const end = Date.now() + 30_000; !await js(hidden ? `!!document.querySelector(${JSON.stringify(selector)})` : `!!${seen(selector)}`).catch(() => false);) { if (Date.now() > end) throw new Error(`no ${hidden ? '' : 'visible '}element matched ${selector} in 30 s`); await sleep(30); } };
 
     // Each worker is held before its first line until it has the recorder. A worker of a worker too. Its functions and tasks come from the trace.
     const recorder = readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8'), workers = new Set<string>(), parts = new Map<string, Part>();
@@ -93,12 +91,9 @@ export async function visit(v: Visit): Promise<void> {
 
     let taken: Taken | undefined;
     if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfly.take()'); } catch { if (gone) break; } } }
-    for (const c of v.click) {
-      try { await until(c); } catch (e) { console.error(`perfly: ${(e as Error).message}. The recording ends here.`); break; }
-      const [x, y] = await js(`(()=>{const e=${seen(c)};e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()`);
-      const at = { x, y, button: 'left', clickCount: 1 };
-      await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseMoved', button: 'none' }); await sleep(60);
-      void cdp('Input.dispatchMouseEvent', { ...at, type: 'mousePressed' }); await cdp('Input.dispatchMouseEvent', { ...at, type: 'mouseReleased' });
+    for (const x of v.steps) {
+      try { if (x.do === 'upload') await until(x.at, true); else if (x.do !== 'press') await until(x.at); } catch (e) { console.error(`perfly: ${(e as Error).message}. The recording ends here.`); break; }
+      if (x.do !== 'wait') await act(x, cdp, js);
       await settle();
     }
     if (gone) throw new Error('the browser closed before its trace could be read. End the recording with Ctrl-C.');
