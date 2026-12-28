@@ -3,6 +3,7 @@
    early: the worker is busy with needed_part before main begins to wait for it.
    jobs:  main waits twice at one place, for one worker after the other.
    first: a second thread signals too, just after the signal that ended the wait.
+   timer: two timers, and main sleeps and then waits for the second. Only a guess says that the first one, with the same function, is needed.
    poll:  the worker looks for the work of main again and again, with a sleep in between. */
 #include <dispatch/dispatch.h>
 #include <mach/mach.h>
@@ -29,6 +30,8 @@ static semaphore_t raw; // each signal of a Mach semaphore calls the kernel, als
 static void *both(void *x) { needed_part(); semaphore_signal(raw); ready = 1; return x; }
 static void *late(void *x) { while (!ready) sink++; semaphore_signal(raw); return x; }
 static void *poll_it(void *x) { while (!ready) usleep(5000); second_part(); dispatch_semaphore_signal(done); return x; }
+static void tick(void *x) { needed_part(); if (x) dispatch_semaphore_signal(done); }
+static void after(int ms, void *x) { dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, ms * 1000000ll), dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), x, tick); }
 static void start(void *(*f)(void *)) { pthread_create(&t, 0, f, 0); pthread_detach(t); }
 static void await_job(void) { dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER); }
 int main(int n, char **v) {
@@ -37,6 +40,7 @@ int main(int n, char **v) {
   if (!strcmp(v[1], "queue")) { start(b); start(a); await_job(); stop = 1; }
   else if (!strcmp(v[1], "early")) { start(early); own_part(); await_job(); }
   else if (!strcmp(v[1], "first")) { semaphore_create(mach_task_self(), &raw, SYNC_POLICY_FIFO, 0); start(late); start(both); semaphore_wait(raw); own_part(); }
+  else if (!strcmp(v[1], "timer")) { after(200, 0); after(400, &done); usleep(560000); await_job(); }
   else if (!strcmp(v[1], "poll")) { start(poll_it); needed_part(); ready = 1; await_job(); }
   else { start(one); await_job(); start(two); await_job(); }
   return 0;

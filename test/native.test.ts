@@ -75,6 +75,11 @@ test('work that main waits for is never called useless, and work that nobody wai
   // Two threads give jobs to the pool, so the path to one of them is a guess: code that is known goes first, and the text and the number of the saving are the same.
   const own = analyze(load(why('guess', [orders, 'queue']).out)).findings().filter(f => f.kind === 'own-code'), g = own.find(f => f.title.endsWith('is a guess.'));
   if (g) { assert.notEqual(own[0], g); assert.ok(Math.abs(+g.saving.text.match(/^Up to ([\d.]+) ms/)![1] * 1000 - g.saving.worst) < 60, g.saving.text); }
+  // The function is partly known and partly a guess. The text and both numbers are one value, also when the replay gives a range.
+  const timer = analyze(load(why('timer', [orders, 'timer']).out)).findings().find(f => f.title.includes('may spend'))!;
+  assert.ok(Math.abs(+timer.saving.text.match(/^Up to ([\d.]+) ms/)![1] * 1000 - timer.saving.worst) < 60, timer.saving.text); assert.equal(timer.saving.us, timer.saving.worst);
+  // What the worker did before main began to wait is on the path too.
+  assert.match(analyze(load(why('early2', [orders, 'early']).out)).findings().filter(f => f.kind === 'own-code').map(f => f.title).join(), /in needed_part\./);
   // Two workers, one after the other: each has its own part of the path. A finding names the function that all of that time is in, here the first one of the thread.
   const jobs = analyze(load(why('jobs2', [orders, 'jobs']).out)).findings().filter(f => f.kind === 'own-code').map(f => f.title).join();
   assert.match(jobs, /in one\./); assert.match(jobs, /in two\./);
