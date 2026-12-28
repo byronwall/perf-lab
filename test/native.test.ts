@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
+import { nativeDone } from '../src/native.ts';
 import { analyze } from '../src/engine/index.ts';
 import { root } from '../src/text.ts';
 
@@ -77,4 +78,48 @@ test('work that main waits for is never called useless, and work that nobody wai
   // Two workers, one after the other: each has its own part of the path. A finding names the function that all of that time is in, here the first one of the thread.
   const jobs = analyze(load(why('jobs2', [orders, 'jobs']).out)).findings().filter(f => f.kind === 'own-code').map(f => f.title).join();
   assert.match(jobs, /in one\./); assert.match(jobs, /in two\./);
+});
+
+// The matching rules at exact times, from text as the sampler writes it. Thread 1 is main and waits from 10 to 20 ms. Threads 2, 3 and 4 run all the time.
+test('who ended a wait: the first wake-up of a lone waiter, one sender or enough signals for several, and nobody when that is not known', () => {
+  const at = (ms: number) => Math.round(1e9 + ms * 1e6), CV = 0x10, WORK = '9004,1100', COND = '9000,1000', POOL = '9008,1200', LOOP = '900c,9010,1300';
+  const s = (from: number, to: number, tid: number, cpu: number, x0: number, pcs: string) => `S ${at(from)} ${String(at(to)).padStart(20, '0')} ${tid} ${cpu} ${+!cpu} ${x0.toString(16)} 0 ${pcs}|`;
+  const works = (tid: number, from = 1, to = 40) => Array.from({ length: to - from + 1 }, (_, i) => s(from + i, from + i, tid, 1000, 0, WORK));
+  const waits = (tid: number, to = 20, pcs = COND, key = CV) => [...works(tid, 1, 9), s(10, to - 1, tid, 0, key, pcs), ...works(tid, to)];
+  const wake = (ms: number, tid: number, kind = 'a', key = CV) => `K ${at(ms)} ${tid} ${key.toString(16)} ${kind}`;
+  /** The thread that ended the wait of a thread: its id, 'guess', or 'nobody'. */
+  const ended = (name: string, l: string[], who = 1) => {
+    const out = mkdtempSync(join(dir, 'text-')), f = join(out, 'text'); writeFileSync(f, [`P ${at(0)} 77 1 prog`, `I 1000 /nowhere/prog`, 'I 9000 /usr/lib/system/x.dylib', `T 1 100000`, ...[2, 3, 4, 5].map(t => `B ${at(0)} ${t} ${(t * 0x100000).toString(16)}`),
+      'N 9000 __psynch_cvwait', 'N 9004 burn', 'N 9008 __workq_kernreturn', 'N 900c mach_msg2_trap', 'N 9010 __CFRunLoopRun', ...l, `E ${at(41)} 5000000`, ''].join('\n'));
+    const fd = openSync(f, 'r'); try { nativeDone(out, { pid: 77, cmd: ['prog'], start: 4_959_000, end: 5_000_000, bad: false, texts: [{ fd, at: 0 }] }); } finally { closeSync(fd); }
+    const p = JSON.parse(readFileSync(join(out, 'proc-77.json'), 'utf8')), ids = [1, ...new Set(l.filter(x => x[0] === 'S').map(x => +x.split(' ')[3]).filter(t => t !== 1))];
+    const r = p.runs.filter((r: any) => ids[r.thread] === who).map((r: any) => p.nodes[r.node]).find((n: any) => n.trigger >= 0 || n.io); assert.ok(r, name);
+    return r.trigger >= 0 ? ids[p.runs.find((x: any) => x.node === p.nodes[r.trigger].settler).thread] : /is a guess/.test(r.io.detail) ? 'guess' : 'nobody';
+  };
+  const three = [...works(2), ...works(3), ...works(4)], alone = [...waits(1), ...three], two = [...waits(1), ...waits(5), ...three], pool = [...works(1), ...waits(5, 20, POOL, 0), ...three];
+  const rows: [name: string, lines: string[], ended: number | string, who?: number][] = [
+    ['one signal', [...alone, wake(19.5, 2)], 2],
+    ['a lone waiter: the first of two', [...alone, wake(19.4, 2), wake(19.6, 3)], 2],
+    ['a wake-up for another condition', [...alone, wake(19.5, 2, 'a', 0x20)], 'nobody'],
+    ['a wake-up long before the end', [...alone, wake(12, 2)], 'nobody'],
+    ['a wake-up after the end', [...alone, wake(20.5, 2)], 'nobody'],
+    ['its own call is no wake-up', [...alone, wake(19.5, 1)], 'nobody'],
+    ['a wake-up after its next call', [...alone, wake(19.3, 1, 'a', 0x20), wake(19.6, 2)], 'nobody'],
+    ['a wake-up before its last call', [...works(1, 1, 9), s(10, 11, 1, 0, CV, COND), ...works(1, 12), ...three, wake(9.2, 2), wake(9.6, 1, 'a', 0x20)], 'nobody'],
+    ['two waiters, two senders', [...two, wake(19.4, 2), wake(19.6, 3)], 'nobody'],
+    ['two waiters that end together, one signal', [...two, wake(19.5, 2)], 'nobody'],
+    ['two waiters, one sender, two signals', [...two, wake(19.4, 2), wake(19.5, 2)], 2],
+    ['two waiters, one broadcast', [...two, wake(19.5, 2, 'b')], 2],
+    ['two waiters, and the other goes on waiting', [...waits(1), ...waits(5, 40), ...three, wake(19.5, 2)], 2],
+    ['a waiter of an earlier time does not count', [...waits(1), ...works(5, 1, 2), s(3, 5, 5, 0, CV, COND), ...works(5, 6), ...three, wake(19.4, 2), wake(19.6, 3)], 2],
+    ['a waiter that comes after the end does not count', [...waits(1), ...works(5, 1, 24), s(25, 30, 5, 0, CV, COND), ...works(5, 31), ...three, wake(19.4, 2), wake(19.6, 3)], 2],
+    ['three waiters that end together, two signals', [...waits(1), ...waits(4), ...waits(5), ...works(2), ...works(3), wake(19.4, 2), wake(19.5, 2)], 'nobody'],
+    ['a pool thread, asked for by a thread and by the new one that it made', [...pool, `A ${at(19.1)} 600000 2`, `B ${at(19.2)} 6 600000`, ...works(6, 20), wake(19.4, 2, 'q', 0), wake(19.5, 6, 'q', 0)], 2, 5],
+    ['a pool thread, one asker', [...pool, wake(19.5, 2, 'q', 0)], 2, 5],
+    ['a pool thread, two askers', [...pool, wake(19.4, 2, 'q', 0), wake(19.6, 3, 'q', 0)], 'guess', 5],
+    ['a pool thread that nobody asked for', pool, 'guess', 5],
+    ['a serial queue: the first request after it was given back', [...pool, wake(18.5, 4, 'e', 0x30), wake(19, 3, 'r', 0x30), wake(19.3, 2, 'e', 0x30), wake(19.6, 4, 'e', 0x30), wake(25, 5, 'r', 0x30)], 2, 5],
+    ['the main queue: the first message', [...waits(1, 20, LOOP, 0), ...three, wake(19.4, 2, 'm', 0), wake(19.6, 3, 'm', 0)], 2],
+  ];
+  assert.deepEqual(rows.map(([name, l, , who]) => [name, ended(name, l, who)]), rows.map(([name, , e]) => [name, e]));
 });
