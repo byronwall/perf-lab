@@ -184,22 +184,30 @@ function convert(text: Text, from: From): ProcessFile | string {
 
   // ---- who ended each wait ----
   wakes.sort((a, b) => a.t - b.t);
-  const byKey = new Map<string, Wake[]>(), ran = new Map<string, Set<number>>(), put = (k: string, w: Wake) => { const l = byKey.get(k); if (l) l.push(w); else byKey.set(k, [w]); };
-  for (const w of wakes) { if (w.kind === 'a' || w.kind === 'b' || w.kind === 'e') put(`${w.key}`, w); if (w.kind === 'q' || w.kind === 'e') put('thread', w); if (w.kind === 'm') put('main queue', w); }
-  type Part = { tid: string; from: number; seen: number; to: number; samples: Raw[] };
+  const byKey = new Map<string, Wake[]>(), back = new Map<string, Wake[]>(), ran = new Map<string, Set<number>>(), put = (k: string, w: Wake) => { const l = byKey.get(k); if (l) l.push(w); else byKey.set(k, [w]); };
+  for (const w of wakes) { if (w.kind !== 'q' && w.kind !== 'm') put(`${w.key}`, w); if (w.kind === 'q') put('thread', w); if (w.kind === 'r') (back.get(w.tid) ?? back.set(w.tid, []).get(w.tid)!).push(w); if (w.kind === 'm') put('main queue', w); }
+  type Part = { tid: string; from: number; seen: number; to: number; samples: Raw[]; wake?: Wake; /** Nobody can have ended it: its time limit did. */ alone?: boolean };
   const parts = new Map<string, Part[]>();
-  /** The wake-up that ended a wait: the last one with this key by another thread, from a little before the wait was last seen up to the time at which it was over.
-   *  Only when it can be no other: one thread sent all of them in that time, and there are as many as waits that ended then, or it woke all. Else nobody knows, and the wait stays a wait. */
-  const wakeOf = (key: string, tid: string, from: number, seen: number, to: number) => {
-    const l = byKey.get(key) ?? [], after = Math.max(from, seen - SOON); let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= to) lo = m + 1; else hi = m; }
-    let w: Wake | undefined, n = 0, all = false;
-    for (let i = lo - 1; i >= 0 && l[i].t > after; i--) { if (l[i].tid === tid) continue; if (w && l[i].tid !== w.tid) return undefined; w ??= l[i]; n++; if (l[i].kind === 'b') all = true; }
-    if (!w || !byThread.get(w.tid)?.length) return undefined;
-    if (all || key === 'thread' || key === 'main queue') return w;
-    const ps = parts.get(key)!; let ended = 0; lo = 0; hi = ps.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ps[m].to <= after) lo = m + 1; else hi = m; }
-    for (; lo < ps.length && ps[lo].to < to + 1e8; lo++) if (ps[lo].tid !== tid && ps[lo].seen < to) ended++;
-    return n > ended ? w : undefined;
+  /** The wake-up that ended a wait, among those with its key by other threads, from a little before the wait was last seen up to the time at which it was over.
+   *  A thread that waits alone is woken by the first one. So is the main thread by a message to its queue, and a serial queue gets its thread for the first request after it gave the last one back.
+   *  With more waiters, or for any thread of the pool, it is known only when one thread sent them all, and as many as waits ended then, or when it woke all. Else nobody knows, and the wait stays a wait. */
+  const wakeOf = (key: string, tid: string, from: number, seen: number, to: number, pool = false) => {
+    const l = byKey.get(key) ?? [], after = Math.max(from, seen - SOON), c: Wake[] = []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= after) lo = m + 1; else hi = m; }
+    for (; lo < l.length && l[lo].t <= to; lo++) if (pool && l[lo].kind === 'r') c.length = 0; else if (l[lo].tid !== tid) c.push(l[lo]);
+    if (!c.length) return null;
+    let alone = key === 'main queue' || (pool && key !== 'thread'), ended = 0;
+    if (!alone && !pool) {
+      const ps = parts.get(key)!; alone = true; lo = 0; hi = ps.length; while (lo < hi) { const m = (lo + hi) >> 1; if (ps[m].to <= after) lo = m + 1; else hi = m; }
+      for (; lo < ps.length; lo++) if (ps[lo].tid !== tid) { if (ps[lo].from < to) alone = false; if (ps[lo].seen < to && ps[lo].to !== Infinity) ended++; if (ps[lo].to > to + 1e8 && !alone) break; }
+    }
+    const same = pool && !alone && c.some(x => x.tid !== c[0].tid) ? c.filter(x => x.tid === elder(x.tid, after)) : c, w = alone ? c[0] : same.at(-1) ?? c.at(-1)!;
+    return byThread.get(w.tid)?.length && (alone || (c.every(x => x.tid === w.tid || (pool && elder(x.tid, after) === elder(w.tid, after))) && (pool || c.length > ended || c.some(x => x.kind === 'b')))) ? w : undefined;
   };
+  /** A thread that is that new has done nothing yet, so it stands for the one that made it. */
+  const elder = (tid: string, after: number): string => { for (let k = 0; k < 100 && (lives.get(tid)?.born ?? 0) > after; k++) { const by = makers.get(tid)?.tid; if (!by) break; tid = by; } return tid; };
+  const makers = new Map<string, Wake | undefined>();
+  /** What a thread of the pool that got work waited for. The thread of a serial queue gives the id of the queue back when it is done, so that queue asked for it. Else it is any request for a thread. */
+  const poolKey = (tid: string, from: number, until: number) => { const l = back.get(tid) ?? []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= from) lo = m + 1; else hi = m; } return l[lo]?.t <= until ? `${l[lo].key}` : 'thread'; };
   /** That thread ran at that time, also when no sample shows it. */
   const didRun = (tid: string, t: number) => { (ran.get(tid) ?? ran.set(tid, new Set()).get(tid)!).add(t); };
   const keyOf = (s: Raw) => /^_*(psynch_|semaphore_|kevent_id)/.test(s.w!.type) ? `${s.x0}` : ULOCK.test(s.w!.type) ? `${s.x1}` : /^_*workq_kernreturn$/.test(s.w!.type) ? 'thread'
@@ -211,20 +219,34 @@ function convert(text: Text, from: From): ProcessFile | string {
     for (let i = 0; i < list.length; i++) {
       const key = list[i].w ? keyOf(list[i]) : ''; if (!key || (key === 'main queue' && tid !== first)) continue;
       const from = i ? list[i - 1].t : lives.get(tid)?.born ?? -Infinity; let e = i; while (list[e + 1]?.w && !list[e + 1].cpu && keyOf(list[e + 1]) === key && list[e + 1].w!.type === list[i].w!.type) e++;
-      const p = { tid, from, seen: list[e].t, to: list[e + 1]?.t ?? lives.get(tid)?.end ?? Infinity, samples: list.slice(i, e + 1) }, l = parts.get(key); if (l) l.push(p); else parts.set(key, [p]);
+      const p = { tid, from, seen: list[e].t, to: list[e + 1]?.t ?? lives.get(tid)?.end ?? (over?.tid === tid ? over.t : Infinity), samples: list.slice(i, e + 1) }, l = parts.get(key); if (l) l.push(p); else parts.set(key, [p]);
       i = e;
     }
   }
   for (const l of parts.values()) l.sort((a, b) => a.to - b.to);
-  for (const [key, l] of parts) for (const p of l) {
-    const wake = p.to === Infinity ? undefined : wakeOf(key, p.tid, p.from, p.seen, p.to);
-    p.samples.forEach((s, k) => { s.w = { ...s.w!, wake }; s.part = k === 0; }); if (wake) didRun(wake.tid, wake.t);
+  // For each wait of a thread of the pool: when its next one was last seen.
+  const l2 = new Map<Part, number>(), later = new Map<string, Part>(); for (const p of [...parts.get('thread') ?? []].reverse()) { const n = later.get(p.tid); if (n) l2.set(p, n.seen); later.set(p.tid, p); }
+  // A thread of a pool is made by the kernel, soon after a thread asked for one. It says itself that it was made.
+  for (const tid of [...byThread.keys()].filter(t => t !== first && lives.has(t)).sort((a, b) => lives.get(a)!.born - lives.get(b)!.born)) {
+    const l = lives.get(tid)!, w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf(poolKey(tid, l.born, later.get(tid)?.seen ?? Infinity), tid, l.born - SOON, l.born, l.born, true) ?? undefined;
+    makers.set(tid, w); if (w) didRun(w.tid, w.t);
   }
-  // A thread of a pool is made by the kernel, soon after a thread asked for one.
-  const makers = new Map<string, Wake | undefined>([...byThread.keys()].filter(tid => tid !== first).map(tid => {
-    const l = lives.get(tid); if (!l) return [tid, undefined];
-    const w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf('thread', tid, l.born - SOON, l.born, l.born); if (w) didRun(w.tid, w.t); return [tid, w];
-  }));
+  for (const [key, l] of parts) for (const p of l) {
+    const pool = key === 'thread', next = pool ? l2.get(p) ?? Infinity : 0;
+    const wake = p.to === Infinity ? undefined : wakeOf(pool ? poolKey(p.tid, p.seen, next) : key, p.tid, p.from, p.seen, p.to, pool);
+    p.wake = wake ?? undefined; p.alone = wake === null && !pool && p.to !== Infinity; if (wake) didRun(wake.tid, wake.t);
+  }
+  // A loop that waits with a time limit and looks again is one wait, up to the wake-up that comes at last.
+  const next = new Map<Raw, Part>(); for (const l of parts.values()) for (const p of l) next.set(p.samples[0], p);
+  for (const list of byThread.values()) {
+    let after: Part | undefined; // the part that begins at list[i + 1]
+    for (let i = list.length - 1; i >= 0; i--) {
+      const p = next.get(list[i]); if (!p) continue;
+      const n = list[i + p.samples.length], q = n && after?.samples[0] === n ? after : undefined, one = p.alone && q && n.pcs === p.samples[0].pcs && n.w!.type === p.samples[0].w!.type;
+      if (one) { p.wake = q!.wake; n.part = false; }
+      p.samples.forEach((s, k) => { s.w = { ...s.w!, wake: p.wake }; s.part = k === 0; }); after = p;
+    }
+  }
   if (over && !byThread.get(over.tid)?.length) over = undefined; if (over) didRun(over.tid, over.t);
   for (const [tid, at] of ran) { const list = byThread.get(tid); if (list?.length) byThread.set(tid, [...list, ...[...at].map((t): Raw => ({ t, cpu: 0, waits: false, pcs: [], x0: 0, x1: 0, since: t, ran: true }))].sort((a, b) => a.t - b.t)); }
 
@@ -242,25 +264,27 @@ function convert(text: Text, from: From): ProcessFile | string {
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
     let cur = nodes.push({ kind: th ? 'immediate' : 'entry', type: th ? 'thread start' : 'program start', init: us(born), creator: maker, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }) - 1, runFrom = born, prev = born;
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
-    let open: { from: number; to: number; w: Wait; key: string; stack: Id } | undefined;
+    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean } | undefined;
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
       // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
       const wake = o.w.wake && o.w.wake.t <= next ? o.w.wake : undefined; if (wake) o.to = Math.max(o.to, wake.t);
       const by = e !== undefined && e >= o.from && e <= Math.min(next + 1e6, life[th].end ?? Infinity) ? o.w.by : undefined; if (by !== undefined) o.to = Math.max(o.to, e!);
-      o.from = Math.max(o.from, runFrom); if (o.to <= o.from) return; // the wait before it went on to the end of a thread
+      o.from = Math.max(o.from, runFrom);
+      if (o.to <= o.from) { if (!o.part) return; o.to = o.from + 1000; } // The wait before it went on to the end of a thread. A wait that another thread ended was there, also when only one sample saw it.
       if (!o.w.sure) guessed++;
       const detail = o.w.sure ? o.w.detail : `${o.w.detail} [inferred]`;
       runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(o.from)), turn: 0 });
       cur = nodes.push({ kind: o.w.kind, type: o.w.kind === 'timer' && !o.w.sure ? detail : o.w.type, init: us(o.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(o.to) - us(o.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(o.to) } } : {}) }) - 1;
       runFrom = o.to; if (th === 0) mainNodes.push({ t: o.from, node: cur });
       if (by !== undefined) joins.push({ node: cur, thread: th, by }); else if (wake) woken.push({ node: cur, wake });
+      else if (/^_*workq_kernreturn$/.test(o.w.type)) nodes[cur].creator = -1; // the work it did before did not give it this work
     };
     for (const s of list) {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) open.to = s.t; else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack }; } }
+      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) open.to = s.t; else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
       else close(s.t);
       prev = s.t;
     }
@@ -283,7 +307,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   // A wait that another thread ended is over because of what that thread did, so the path goes on through it.
   const threadOf = new Map(order.map(([tid], th) => [tid, th])), byRun = threads.map((): Run[] => []); for (const r of runs) byRun[r.thread].push(r);
   /** The step that a thread was in at a time at which it ran. */
-  const stepAt = (tid: string, t: number) => { const l = byRun[threadOf.get(tid)!], x = us(t); return l.find(r => r.t0 <= x && x <= r.t1)?.node ?? -1; };
+  const stepAt = (tid: string, t: number) => { const l = byRun[threadOf.get(tid) ?? -1] ?? [], x = us(t); return l.find(r => r.t0 <= x && x <= r.t1)?.node ?? -1; };
   for (const { node, wake } of woken) {
     const n = nodes[node], by = stepAt(wake.tid, wake.t), at = Math.min(us(wake.t), runs.find(r => r.node === node)!.t0); if (by < 0 || at < n.init) continue;
     const wait = nodes.push({ kind: 'reaction', type: 'wake-up', init: n.init, creator: n.creator, trigger: -1, root: 0, stack: n.stack, settled: at, settler: by, delay: -1 }) - 1;

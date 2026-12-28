@@ -240,6 +240,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       else {
         const v = via ?? foreign(n);
         joins.push({ t, run: r });
+        // Threads run side by side. The one that ended this wait did so when all that it did was done, also what it did before the wait began.
+        if (rec.threads[run.thread].runtime === 'native') { n = s; via = v; continue; }
         stack.push({ n: nd.creator, stop, via });
         n = s; stop = floor; via = v;
         continue;

@@ -243,6 +243,7 @@ static uint64_t stack_top(uint64_t sp) {
 
 #define NAMED 4096
 static uint64_t named[NAMED];
+static volatile mach_port_t main_queue; /* where a message wakes the run loop of the main thread */
 static int many;
 /* 0: no other thread is left. */
 static int tick(void) {
@@ -303,7 +304,11 @@ static int tick(void) {
         uint64_t pc = hit[i].pcs[k] & 0x7fffffffffff; unsigned slot = (unsigned)((pc >> 2) * 2654435761u) % NAMED;
         if (named[slot] == pc) continue;
         named[slot] = pc; Dl_info d;
-        if (dladdr((void *)pc, &d) && d.dli_sname) { PUT("N %llx %s\n", pc, d.dli_sname); send_line(); }
+        if (dladdr((void *)pc, &d) && d.dli_sname) {
+            PUT("N %llx %s\n", pc, d.dli_sname); send_line();
+            /* The run loop has asked for this port itself. Before that, the question would make the port, and then a child of a fork that uses its main queue would crash. */
+            if (!main_queue && !strcmp(d.dli_sname, "__CFRunLoopRun")) { mach_port_t (*port)(void) = (mach_port_t (*)(void))dlsym(RTLD_DEFAULT, "_dispatch_get_main_queue_port_4CF"); if (port) main_queue = port(); }
+        }
     }
     slots(hits);
     for (int i = 0; i < hits; i++) {
@@ -425,8 +430,7 @@ WAKES(kern_return_t, semaphore_signal, (semaphore_t s), (s), woke(s, 'a'))
 WAKES(kern_return_t, semaphore_signal_all, (semaphore_t s), (s), woke(s, 'b'))
 WAKES(int, kevent_id, (uint64_t id, const void *c, int n, void *e, int m, void *d, size_t *s, unsigned f), (id, c, n, e, m, d, s, f), woke(id, 'e'))
 /* 0x20: asks for threads. 0x100: the thread has done the work of a queue that has an id, which is before the list. */
-WAKES(int, __workq_kernreturn, (int op, void *list, int a, int b), (op, list, a, b), if (op == 0x20 || op == 0x30) woke(0, 'q'); else if (op == 0x100 && list) woke(((uint64_t *)list)[-1], 'a'))
-static mach_port_t main_queue;
+WAKES(int, __workq_kernreturn, (int op, void *list, int a, int b), (op, list, a, b), if (op == 0x20 || op == 0x30) woke(0, 'q'); else if (op == 0x100 && list) woke(((uint64_t *)list)[-1], 'r'))
 WAKES(mach_msg_return_t, mach_msg, (mach_msg_header_t *m, mach_msg_option_t o, mach_msg_size_t s, mach_msg_size_t r, mach_port_name_t p, mach_msg_timeout_t t, mach_port_name_t n), (m, o, s, r, p, t, n),
     if ((o & MACH_SEND_MSG) && main_queue && m->msgh_remote_port == main_queue) woke(main_queue, 'm'))
 
@@ -480,8 +484,6 @@ __attribute__((constructor)) static void start(void) {
         _dyld_register_func_for_add_image(image);
         before = pthread_introspection_hook_install(thread_event);
         pthread_atfork(before_fork, parent_forked, after_fork);
-        mach_port_t (*port)(void) = (mach_port_t (*)(void))dlsym(RTLD_DEFAULT, "_dispatch_get_main_queue_port_4CF");
-        if (port) main_queue = port();
     }
     errno = e;
 }

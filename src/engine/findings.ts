@@ -158,6 +158,16 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (T > 0) walk(0, -1);
     return out.sort((a, b) => b.us - a.us);
   };
+  /** The sampled time of one function, with what it calls, on the path between two times. */
+  const timeIn = (L: Ledger, fn: Id, from: Us, to: Us): Us => {
+    let us = 0;
+    for (const s of L.segs) {
+      const a = Math.max(s.t0, from), b = Math.min(s.t1, to); if (s.cause !== 'run' || s.via || s.thread < 0 || b <= a) continue;
+      let lo = tsAt[s.thread], hi = tsAt[s.thread + 1]; while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= a) lo = m + 1; else hi = m; }
+      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < b; lo++) if (rec.stacks[samples[lo].stack]?.some(x => g.fn[x] === fn)) us += Math.min(samples[lo].t, b) - Math.max(samples[lo].t - samples[lo].us, a);
+    }
+    return us;
+  };
   /** The run that began a wait, and the run that began that one: `Promise.all` starts each branch in one run, `asyncio.gather` in one run each. */
   const began = (n: Id): Id[] => { const c = nodes[n].creator, r = runHolding(g, c, nodes[n].init), up = c >= 0 ? runHolding(g, nodes[c].creator, nodes[c].init) : -1; return [r, up].filter(x => x >= 0); };
   const where = (n: Id) => placeOf(g, n);
@@ -418,7 +428,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
           const path = paths.get(`${ex}|${fr}`) ?? '';
           ev(path.includes('→') ? `The calls go ${path}.` : '');
-          const h = handed(rec, byRoot.get(ex)!).find(w => Math.min(w.t1, s.t1) - Math.max(w.t0, s.t0) >= 0.5 * (s.t1 - s.t0));
+          const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
           ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
           ev(n > 1 ? `${plural(n, 'request')} spend ${ms(x.total)} there in all.` : '');
           f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
@@ -665,7 +675,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 /** A wait of a native thread that another thread or process can end, with no record of who did. A sleep and a call to the disk end by themselves. */
 function unended(g: Graph, s: Seg): boolean {
   const n = s.node < 0 ? undefined : g.rec.nodes[s.node], th = !n || s.thread >= 0 ? -1 : g.rec.runs[firstRun(g, s.node)]?.thread ?? -1;
-  return th >= 0 && g.rec.threads[th].runtime === 'native' && (s.cause === 'io' || s.cause === 'net' || (n!.io?.detail ?? n!.type).endsWith('[inferred]'));
+  return th >= 0 && g.rec.threads[th].runtime === 'native' && (s.cause === 'io' || s.cause === 'net' || s.cause === 'child' || (n!.io?.detail ?? n!.type).endsWith('[inferred]'));
 }
 
 /** For each thread, the times in which its code can be on a path and the recording does not know it: a time that nothing explains, a wait
