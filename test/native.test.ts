@@ -65,3 +65,9 @@ test('a join that is cancelled did not end through the thread that it waited for
   assert.match(path, /\d\d(\.\d)? ms  other I\/O +waits for another thread to end/);
   assert.doesNotMatch(path, / work \(/);
 });
+
+test('work that main waits for is never called useless, and work that nobody waits for is', { skip: !mac }, () => {
+  const bin = build('helpers'), denied = (name: string, cmd: string[]) => analyze(load(why(name, cmd).out)).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title).join();
+  assert.equal(denied('needed', [bin]), '');
+  assert.match(denied('spare', [bin, 'alone']), /Do not optimize spare_part/);
+});

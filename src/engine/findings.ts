@@ -660,14 +660,20 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   return out;
 }
 
+/** A wait of a native thread that another thread or process can end, with no record of who did. A sleep and a call to the disk end by themselves. */
+function unended(g: Graph, s: Seg): boolean {
+  const n = s.node < 0 ? undefined : g.rec.nodes[s.node], th = !n || s.thread >= 0 ? -1 : g.rec.runs[firstRun(g, s.node)]?.thread ?? -1;
+  return th >= 0 && g.rec.threads[th].runtime === 'native' && (s.cause === 'io' || s.cause === 'net' || (n!.io?.detail ?? n!.type).endsWith('[inferred]'));
+}
+
 /** For each thread, the times in which its code can be on a path and the recording does not know it: a time that nothing explains, a wait
- *  for an answer that may have been there while the thread was busy, and a time in no run, such as a module that the runtime starts with
+ *  for an answer that may have been there while the thread was busy, a native wait that nobody is seen to end, and a time in no run, such as a module that the runtime starts with
  *  no step around it. Nobody can say that such code saves nothing. The findings and the page both ask here. */
 export function maybe(g: Graph, ledgers: Ledger[]): [Us, Us][][] {
   const { runs, threads } = g.rec, out: [Us, Us][][] = threads.map(() => []);
   for (const L of ledgers) for (const s of L.segs) {
     const [a, b] = s.span ?? [s.t0, s.t1];
-    if (s.cause === 'unknown') for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
+    if (s.cause === 'unknown' || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
   }
   threads.forEach((x, th) => { if (!x.loop) return; let t = 0; for (let i = g.trAt[th]; i < g.trAt[th + 1]; i++) { if (runs[i].t0 > t) out[th].push([t, runs[i].t0]); t = Math.max(t, runs[i].t1); } out[th].push([t, Infinity]); });
   return out;
