@@ -10,12 +10,12 @@ const find = (m: SourceMap, line: number, col: number) => { const e = m.findEntr
 // Vite puts this before a worker that it keeps inside the script of the page.
 const VITE = /^\(self\.URL \|\| self\.webkitURL\)\.revokeObjectURL\(self\.location\.href\);/;
 
-/** Reads the map of each script in `used`. `load` gives the text at an address, with the page's own cookies. */
-export async function readNames(used: Set<string>, texts: Record<string, Text>, load: (url: string) => Promise<string | undefined>): Promise<Names> {
+/** Reads the map of each script in `used`. `named` says which map a script names. A script that is not there is read. `load` gives the text at an address, with the page's own cookies. */
+export async function readNames(used: Set<string>, texts: Record<string, Text>, named: Map<string, string>, load: (url: string) => Promise<string | undefined>): Promise<Names> {
   const bases = [...used].filter(u => /^https?:/.test(u)), read = new Map<string, Promise<SourceMap | undefined>>(), out: Names = { maps: new Map(), texts, missing: [] };
   const get = (u: string) => read.get(u) ?? read.set(u, (async () => { try { const t = u.startsWith('data:') ? await (await fetch(u)).text() : await load(u); return t ? new SourceMap(JSON.parse(t.replace(/^\)\]\}'?[^\n]*\n/, ''))) : undefined; } catch { return undefined; } })()).get(u)!;
   await Promise.all([...used].map(async url => {
-    const m = texts[url]?.map ?? (/^https?:/.test(url) ? [...(await load(url) ?? '').matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] : undefined); if (!m) return;
+    const m = named.get(url) ?? (/^https?:/.test(url) ? [...(await load(url) ?? '').matchAll(/\/\/[#@] sourceMappingURL=(\S+)/g)].at(-1)?.[1] : undefined); if (!m) return;
     // The address in a worker made from text is relative to the script that has the text. That is one of the page's own.
     const at = [...new Set((/^(blob|data):/.test(url) ? bases : [url]).flatMap(b => { try { return [new URL(m, b).href]; } catch { return []; } }))];
     for (const a of at) { const map = await get(a); if (map) { out.maps.set(url, { map, shift: VITE.exec(texts[url]?.head ?? '')?.[0].length ?? 0 }); return; } }

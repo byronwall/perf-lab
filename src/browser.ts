@@ -94,7 +94,10 @@ export async function visit(v: Visit): Promise<void> {
     await send('Tracing.end'); await end;
     const texts = Object.assign({}, ...[...left.values()].map(t => t.texts)) as Record<string, Text>, used = new Set<string>(); for (const n of [...profile.nodes, ...events.flatMap(e => e.name === 'ProfileChunk' ? e.args?.data?.cpuProfile?.nodes ?? [] : [])]) if (n.callFrame.url) used.add(n.callFrame.url);
     const { frameTree } = await cdp('Page.getFrameTree');
-    const names = await readNames(used, texts, u => Promise.race([sleep(5000).then(() => undefined), (async () => {
+    // Chrome knows which map each script names. To ask the server for the script again would put a request in its recording.
+    const maps = new Map<string, string>(); on.set('Debugger.scriptParsed', (p, s) => { if (s === sessionId) maps.set(p.url, p.sourceMapURL); }); await cdp('Debugger.enable'); await cdp('Debugger.setSkipAllPauses', { skip: true }); for (const t of left.values()) if (!maps.has(t.url)) maps.set(t.url, '');
+    for (const [u, t] of Object.entries(texts)) maps.set(u, t.map ?? '');
+    const names = await readNames(used, texts, maps, u => Promise.race([sleep(5000).then(() => undefined), (async () => {
       const { resource: r } = await cdp('Network.loadNetworkResource', { frameId: frameTree.frame.id, url: u, options: { disableCache: false, includeCredentials: true } }); if (!r.success || !r.stream || r.httpStatusCode >= 400) return undefined;
       const parts: Buffer[] = []; for (;;) { const x = await cdp('IO.read', { handle: r.stream, size: 1 << 20 }); parts.push(Buffer.from(x.data, x.base64Encoded ? 'base64' : 'utf8')); if (x.eof) break; } void cdp('IO.close', { handle: r.stream }).catch(() => {}); return Buffer.concat(parts).toString();
     })()]));
@@ -122,7 +125,7 @@ export function build(p: Taken, events: Ev[], profile: any, net: Net[], url: str
   const frame = (name0: string, file0: string, line0: number, col: number, kind?: Frame['kind']) => { const { name, file, line } = place(name0, file0, line0, col), f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension|rolldown\/runtime|vite\/(preload|modulepreload)|^webpack\//.test(file) ? 'lib' : 'own') }) - 1); return i; };
   const stackOf = (l: Id[]) => { const k = l.join(); let s = sid.get(k); if (s === undefined) sid.set(k, s = stacks.push(l) - 1); return s; };
   const drew = lanes.map(l => l.X.filter(e => RENDER[e.name] !== undefined || e.name === 'MajorGC' || e.name === 'MinorGC').map(e => ({ name: e.name, t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)), before: e.args?.usedHeapSizeBefore as number | undefined, after: e.args?.usedHeapSizeAfter as number | undefined }))), kinds = drew[0];
-  const { nodes, runs, roots, spans, refs, loose, others } = steps(lanes, net, { doc: p.doc, page: p.url, start, end: us(p.end), ut, us, still: more.quiets.map(ms => Math.round(ms * 1000)), loaded: us(p.loaded),
+  const { nodes, runs, roots, spans, refs, loose, others } = steps(lanes, net, { doc: p.doc, page: p.url, start, end: us(p.end), ut, us, still: more.quiets.map(ms => Math.round(ms * 1000)).filter(t => t >= start), loaded: us(p.loaded),
     stackOf: l => stackOf(l.filter(f => f.url).map(f => frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1)).reverse()) });
 
   const samples: ProcessFile['samples'] = [], byId = new Map<number, any>(profile.nodes.map((n: any) => [n.id, n])), up = new Map<number, number>(), memo = new Map<number, Id>();

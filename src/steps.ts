@@ -123,23 +123,24 @@ export function steps(lanes: Lane[], net: Net[], o: {
   // 5. Each step has the root of the step that made it. In time order, so that the maker is known.
   const until = roots.map(r => o.still.find(q => q >= r.t0) ?? Infinity), acts = roots.map((r, i) => i).filter(i => i && roots[i].kind === 'interaction');
   const quiet0 = Math.min(o.still[0] ?? o.loaded, ...acts.map(i => roots[i].t0)), came = net.filter(q => q.done).map(q => ({ t: ut(q.done!), q })).sort((a, b) => a.t - b.t); let c0 = 0;
-  const order = runs.map((_, i) => i).sort((a, b) => runs[a].t0 - runs[b].t0), lastOf = new Map<Id, number>(), known = new Set(bare.filter(b => b.script).map(b => b.run)); let a = 0;
+  const order = runs.map((_, i) => i).sort((a, b) => runs[a].t0 - runs[b].t0), lastOf = new Map<string, number>(), known = new Set(bare.filter(b => b.script).map(b => b.run)); let a = 0;
   const rootOf = (n: Id) => { const way: Id[] = []; while (n >= 0 && nodes[n].root < 0 && way.length <= nodes.length) { way.push(n); n = nodes[n].creator; } const r = n < 0 ? -1 : nodes[n].root; if (r >= 0) for (const w of way) nodes[w].root = r; return r; };
   for (const i of order) {
     const r = runs[i], n = nodes[r.node]; let root = rootOf(r.node);
     while (a < acts.length && roots[acts[a]].t0 <= r.t0) a++;
     let got: typeof came[number] | undefined; while (c0 < came.length && came[c0].t <= r.t0) got = came[c0++];
-    if (root < 0 && entry.has(r.node)) {
+    if (root < 0 && entry.has(r.node) && n.type !== 'browser task') {
       // Nothing links this code. In the time of an action it is most likely a part of it: only that action was asked for. perfly says how much there was.
       const act = a ? acts[a - 1] : 0, mine = act ? known.has(i) && o.still.length > 0 && r.t0 <= until[act] : r.t0 < quiet0 && !(o.still.length && r.t0 > until[0]);
       if (mine) { root = act; if (act) loose.set(act, (loose.get(act) ?? 0) + r.t1 - r.t0); }
     }
     if (root < 0) continue;
     if (n.kind === 'entry') {
-      const p = lastOf.get(root), from = p === undefined || runs[p].t1 > r.t0 ? undefined : runs[p], init = from ? from.t1 : Math.min(roots[root].t0, r.t0);
+      const ended = lanes.map((_, l) => lastOf.get(`${root} ${l}`)).filter(p => p !== undefined && runs[p].t1 <= r.t0) as number[], same = lastOf.get(`${root} ${r.thread}`), p = same ?? ended.sort((x, y) => runs[y].t1 - runs[x].t1)[0], from = p === undefined ? undefined : runs[p]; // on its own thread, if the root had that
+      const init = from ? from.t1 : Math.min(roots[root].t0, r.t0);
       nodes[r.node] = { ...n, kind: 'io', root, creator: from ? from.node : n.creator >= 0 ? n.creator : root ? roots[root].first : -1, init, io: got ? { kind: 'net', detail: path(got.q), done: Math.max(got.t, init) } : { kind: 'other', detail: 'the browser', done: r.t0 } };
     }
-    lastOf.set(root, i);
+    lastOf.set(`${root} ${r.thread}`, i);
   }
   for (let n = 0; n < nodes.length; n++) rootOf(n);
 
@@ -163,7 +164,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
     if (x.what === '[') { const s: Span = { name: x.o.name, attrs: x.o.attrs ?? {}, parent: -1, node, root: Math.max(root, 0), t0: x.t, t1: o.end }; spans.push(s); spanOf.set(x.n, s); }
     else if (x.what === ']') { const s = spanOf.get(x.n); if (s) { s.t1 = x.t; Object.assign(s.attrs, x.o.attrs); } }
     else if (x.what === '#' && root >= 0) Object.assign(roots[root].attrs, x.o);
-    else if (x.what === 'x' && root >= 0 && roots[root].t1 < 0) { roots[root].t1 = x.t; roots[root].last = node; }
+    else if (x.what === 'x' && root >= 0 && roots[root].t1 < 0) { roots[root].t1 = x.t; roots[root].last = node >= 0 && nodes[node].root === root ? node : runs.findLast(q => q.t0 <= x.t && nodes[q.node].root === root)?.node ?? node; }
   }
 
   // 8. When each root was done: with its last work before all was quiet, and the frame that shows it.
@@ -172,7 +173,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
   for (const r of runs) { const R = nodes[r.node].root; if (R < 0 || r.t0 <= until[R]) continue; let n = r.node; while (n >= 0 && !loop.has(n)) { loop.add(n); const c = nodes[n].creator, s = site(n); if (c < 0 || !s || site(c) !== s) break; n = c; } }
   for (const i of order) { const n = nodes[runs[i].node]; if (n.io?.detail === 'the browser' && n.creator >= 0 && loop.has(n.creator) && !known.has(i)) loop.add(runs[i].node); } // and what the browser does after each turn of it
   const last = new Map<Id, number>(), paints = lanes[0].X.filter(e => e.name === 'Commit' || e.name === 'Paint').map(e => ({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)) }));
-  runs.forEach((r, i) => { const R = nodes[r.node].root; if (R >= 0 && r.t0 <= until[R] && !loop.has(r.node) && !(runs[last.get(R)!]?.t1 > r.t1)) last.set(R, i); });
+  runs.forEach((r, i) => { const R = nodes[r.node].root; if (R >= 0 && r.t0 <= until[R] && !loop.has(r.node) && nodes[r.node].type !== 'browser task' && !(runs[last.get(R)!]?.t1 > r.t1)) last.set(R, i); });
   roots.forEach((R, i) => {
     const l = last.get(i); if (R.first < 0) R.first = runs.find(q => nodes[q.node].root === i)?.node ?? -1;
     if (R.t1 >= 0 || l === undefined) return;
