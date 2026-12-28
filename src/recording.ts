@@ -73,6 +73,9 @@ export type Root = {
 
 export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'other';
 
+/** The end of the detail of a wait of a native pool thread whose work no record ties to one thread. Its creator is the work that the thread did before, which is a guess: the ledger marks all before it. */
+export const GUESS = 'the path before it is a guess [inferred]';
+
 /** One async step: a thing that is created, may wait, and then runs. */
 export type Node = {
   /** entry: a run with no recorded cause, such as program start or a new connection. reaction: code after an await, or a `then`. */

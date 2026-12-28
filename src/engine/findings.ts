@@ -159,10 +159,10 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     return out.sort((a, b) => b.us - a.us);
   };
   /** The sampled time of one function, with what it calls, on the path between two times. */
-  const timeIn = (L: Ledger, fn: Id, from: Us, to: Us): Us => {
+  const timeIn = (L: Ledger, fn: Id, from: Us, to: Us, guess = false): Us => {
     let us = 0;
     for (const s of L.segs) {
-      const a = Math.max(s.t0, from), b = Math.min(s.t1, to); if (s.cause !== 'run' || s.via || s.thread < 0 || b <= a) continue;
+      const a = Math.max(s.t0, from), b = Math.min(s.t1, to); if (s.cause !== 'run' || s.via || s.thread < 0 || b <= a || (guess && !s.guess)) continue;
       let lo = tsAt[s.thread], hi = tsAt[s.thread + 1]; while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= a) lo = m + 1; else hi = m; }
       for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < b; lo++) if (rec.stacks[samples[lo].stack]?.some(x => g.fn[x] === fn)) us += Math.min(samples[lo].t, b) - Math.max(samples[lo].t - samples[lo].us, a);
     }
@@ -436,6 +436,14 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
           f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
+          // The walk came to this code through a thread of a native pool whose work no record ties to one thread. Then it is the likely cause, and not a known one.
+          const L = byRoot.get(ex)!, at = L.segs.findLast(g => g.guess)?.t1 ?? -1;
+          if (at >= 0 && timeIn(L, fr, L.t0, L.t1, true) >= 0.5 * top.us) {
+            f.title = `${name} may spend ${ms(top.us)} of ${ms(E)} in ${fname}: the path to it is a guess.`;
+            ev(`After ${ms(at - L.t0)} a thread of the pool got work, and no record says which thread gave it. The path before that goes on through what that thread did before, which is a guess. Other code that ran before then can be the cause in place of this.`, { root: ex, t0: L.t0, t1: at });
+            f.how = 'Samples divide the time between functions. Which code is on the path before the guess is not known.';
+            f.next = `Find what gives the pool its work at that time. If it is this code, make ${fname} do less.`;
+          }
           break;
         }
         // One stretch of code, also when GC or a new callback cuts it into pieces.
@@ -685,7 +693,7 @@ export function maybe(g: Graph, ledgers: Ledger[]): [Us, Us][][] {
   const { runs, threads } = g.rec, out: [Us, Us][][] = threads.map(() => []);
   for (const L of ledgers) for (const s of L.segs) {
     const [a, b] = s.span ?? [s.t0, s.t1];
-    if (s.cause === 'unknown' || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
+    if (s.cause === 'unknown' || s.guess || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
   }
   threads.forEach((x, th) => { if (!x.loop) return; let t = 0; for (let i = g.trAt[th]; i < g.trAt[th + 1]; i++) { if (runs[i].t0 > t) out[th].push([t, runs[i].t0]); t = Math.max(t, runs[i].t1); } out[th].push([t, Infinity]); });
   return out;

@@ -1,7 +1,7 @@
 /** The ledger of one root: segments that tile its elapsed time, each with one cause and one culprit.
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
-import type { Recording, Id, Us, Known } from '../recording.ts';
+import { GUESS, type Recording, type Id, type Us, type Known } from '../recording.ts';
 import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, spot, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
@@ -18,6 +18,8 @@ export type Seg = {
   /** On unknown time: the callback was ready and its thread ran nothing. The machine gave the thread no CPU, or the runtime ran code
    *  that the recorder does not see. */
   idle?: true;
+  /** The walk came here through a guess (GUESS), so this may not be on the path, and other code of that time may be. */
+  guess?: true;
   /** The node that ran or waited. */
   node: Id;
   /** The thread, for code that ran and for time in a queue. Else -1. */
@@ -91,7 +93,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const g = graph(rec), { nodes, runs } = rec, R = rec.roots[rootId];
   const open = R.t1 < 0 || end !== undefined, t1 = end ?? (R.t1 < 0 ? rec.meta.end : R.t1);
   const rev: Seg[] = [], joins: { t: Us; run: Id }[] = [], kids = g.kids.get(rootId);
-  let n = R.last, t = t1, stop = R.t0, via: Via | undefined;
+  let n = R.last, t = t1, stop = R.t0, via: Via | undefined, guess = false;
   const stack: { n: Id; stop: Us; via: Via | undefined }[] = [];
 
   /** Adds [a, t] and moves t back to a. */
@@ -100,6 +102,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     const root = node >= 0 ? nodes[node].root : -1;
     const s: Seg = { t0: a, t1: t, cause, node, thread, root, by, known, stall };
     if (via) { s.doing = cause; s.cause = via.cause; s.via = { root: via.root, stack: via.stack }; if (by.resource < 0) by.resource = via.resource; if (known === 'measured' && via.resource >= 0) s.known = 'inferred'; }
+    if (guess) { s.guess = true; if (s.known === 'measured') s.known = 'inferred'; }
     rev.push(s); t = a;
   };
   const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
@@ -232,6 +235,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       const q = nd.root >= 0 && g.nr[g.nrAt[n]] !== r ? runBefore(g, n, run.t0) : -1;
       if (q >= 0 && runs[q].t1 > floor) { wait(Math.min(runs[q].t1, t), n, run.thread, lo); seen.delete(n); continue; }
       wait(floor, n, run.thread, lo);
+      // A thread of a native pool that got its work from the kernel: its creator is the work it did before, which is a guess. All that the walk adds from here on is one too.
+      if (nd.io?.detail.endsWith(GUESS)) guess = true;
     }
     else if (nd.kind === 'reaction' && t > floor) {
       // The promise settled after the wait began. Its cause is the run that settled it, back to when the wait began.
