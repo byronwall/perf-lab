@@ -47,6 +47,6 @@ test('repeats: counts the calls with the same arguments, runs no code of the pro
     assert.equal(readFileSync(log, 'utf8'), '12 12 ', 'both runs did all the work, and nobody read the getter or asked for the key again');
     // After an edit, another function can be at the line of the recorded one.
     writeFileSync(file, PROGRAM.replace('function plain', 'function other() {}\nfunction plain'));
-    assert.throws(() => run('repeats', rec), /program\.mjs changed after this recording/); assert.equal(readFileSync(log, 'utf8'), '12 12 ', 'it did not run');
+    assert.throws(() => run('repeats', rec), /program\.mjs changed after this recording read it/); assert.equal(readFileSync(log, 'utf8'), '12 12 ', 'it did not run');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
