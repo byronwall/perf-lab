@@ -277,6 +277,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     return top.length ? ` Inside, ${label(k)} spent ${top.map(([c, us]) => `${ms(us!)} in ${CAUSE_TEXT[c as Cause]}`).join(', ')}.` : '';
   };
 
+  /** Which of the functions of one name in one file this is, in the order of the source: 1, 2 and so on. */
+  const nth = new Map<Id, number>(), named = new Map<string, Id[]>();
+  for (const f of new Set(g.fn)) if (f >= 0 && rec.frames[f].kind === 'own') { const k = frameKey(rec, f), l = named.get(k); if (l) l.push(f); else named.set(k, [f]); }
+  for (const l of named.values()) l.sort((a, b) => rec.frames[a].line - rec.frames[b].line || (rec.frames[a].col ?? 0) - (rec.frames[b].col ?? 0)).forEach((f, k) => nth.set(f, k + 1));
+
   // The command root of a server lasts as long as the server. When the recording has requests, clicks or jobs, they are the subject.
   const pid = roots.map(r => { const x = r.first >= 0 ? firstRun(g, r.first) : -1; return x < 0 ? -1 : rec.threads[runs[x].thread].pid; }), busy = new Set(roots.flatMap((r, i) => r.kind === 'command' ? [] : [pid[i]]));
   const server = (i: Id) => roots[i].kind === 'command' && (busy.has(pid[i]) || (pid[i] < 0 && busy.size > 0));
@@ -330,7 +335,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const ownAll = Math.max(1, ownKn[0] + ownKn[1] + ownKn[2]);
     if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) {
       const fns = byFunction(L).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
-      for (const [k, f] of fns.entries()) { const id = frameKey(rec, f.frame), same = fns.slice(0, k).filter(y => frameKey(rec, y.frame) === id).length, x = hit('own-code', `${name}|${id}${same ? ` ${same + 1}` : ''}`, i, longest, [0, f.us * (ownKn[0] + ownKn[1]) / ownAll, f.us * ownKn[2] / ownAll]); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f); }
+      for (const f of fns) { const k = nth.get(f.frame) ?? 1, x = hit('own-code', `${name}|${frameKey(rec, f.frame)}${k > 1 ? ` ${k}` : ''}`, i, longest, [0, f.us * (ownKn[0] + ownKn[1]) / ownAll, f.us * ownKn[2] / ownAll]); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f); }
       if (!fns.length) hit('own-code', name, i, longest, [ownUs * ownKn[0] / ownAll, ownUs * ownKn[1] / ownAll, ownUs * ownKn[2] / ownAll]);
     }
 

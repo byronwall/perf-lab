@@ -579,6 +579,16 @@ test('findings: a function whose time splits is the finding, not its parts, unle
   assert.match(visit.inline, /The calls go children → block → inline\./); assert.match(visit.escape, /children → block → escape/);
 });
 
+test('findings: two functions of one name in one file stay apart in every request, whichever takes longer', () => {
+  const b = builder(), one = b.frame('run'), two = b.frame('run'), ids = [[105, 35], [40, 100]].map(([x, y], i) => {
+    const t = i * 200, r = b.root('job', t, t + x + y), k = b.entry(r, t); b.run(k, t, t + x + y); Object.assign(b.rec.roots[r], { first: k, last: k });
+    b.rec.samples.push({ thread: 0, t: ms(t + x), us: ms(x), stack: one }, { thread: 0, t: ms(t + x + y), us: ms(y), stack: two }); return r;
+  });
+  Object.assign(b.rec.frames[b.rec.stacks[one][0]], { file: 'a.mjs', line: 2, col: 3, def: 2 }); Object.assign(b.rec.frames[b.rec.stacks[two][0]], { file: 'a.mjs', line: 3, col: 3, def: 3 });
+  const own = analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => ids.map(r => Math.round(f.cost.find(c => c.root === r)!.us / 1000)));
+  assert.deepEqual(own.sort(), [[105, 40], [35, 100]]);
+});
+
 test('CPU time: every kind of code has a row, a chain is one row, and the parts add up to the samples', () => {
   const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
   const rec: Recording = {
