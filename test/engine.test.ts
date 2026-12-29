@@ -562,8 +562,8 @@ const cpu = (parts: [string, number][]) => {
   }
   return analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => f.title.replace(/.* in |\.$/g, ''));
 };
-test('findings: a function whose time splits comes before its parts, unless it is the whole program or one part is nearly all of it', () => {
-  assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw', 'a']);
+test('findings: a function whose time splits is the finding, not its parts, unless it is the whole program or one part is nearly all of it', () => {
+  assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw']); // the parts of `plan` are its evidence: as findings, they would count its time twice
   assert.deepEqual(cpu([['main plan x find', 280], ['main plan y find', 270], ['main plan y', 50], ['main draw', 400]]), ['find', 'draw']);
   // Two callers of one function: the cost is in that function, not half in each caller.
   assert.deepEqual(cpu([['main left solve', 500], ['main right solve', 500]]), ['solve']);

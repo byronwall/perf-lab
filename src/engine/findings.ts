@@ -63,7 +63,7 @@ const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
 /** A function on the path of a root with all that it calls. `deep`: the function in it that has most of the time. `callers`: when several parts of the program call it, their names. */
-type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[] };
+type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[]; /** The large functions inside it, which are no findings of their own. */ parts: { frame: Id; us: number }[] };
 type Group = { kind: Kind; key: string; /** Loop: for each root, each of its callbacks that ran late (by its run), and how long it waited behind this culprit. */ delays: Map<Id, Map<Id, Us>>; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us, Id][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; /** `total` by how it is known: measured, inferred, bound. */ kn: [Us, Us, Us]; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: up to 12, fewer for a large recording (about 1.2 million runs in all). */ replays?: number } = {}): Finding[] {
@@ -118,7 +118,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   };
   /** Own code on the path of one root, by the user's function that samples show. Each entry is a function with all that it calls.
    *  From the top of the stacks, go down while one function has most of the time. Where the time splits, the function that holds all
-   *  the parts is an entry, unless it is nearly the whole program or one part is nearly all of it, and so is each part. When the parts spend their time in one
+   *  the parts is an entry, with its parts under it, unless it is nearly the whole program or one part is nearly all of it. Then each part is an entry. When the parts spend their time in one
    *  function that they all call, that function is the entry in place of them.
    *  A helper that several functions call gives way to its caller. */
   const paths = new Map<string, Part>();
@@ -157,7 +157,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       if (h <= 0 || out.some(o => o.frame === frame[h])) return;
       const path: string[] = [];
       for (let k = h; k > 0 && path.length < 3; k = parent[k]) path.unshift(rec.frames[frame[k]].name);
-      out.push({ frame: frame[h], deep, us: all.get(frame[h])!, path: callers.length ? '' : path.join(' → '), callers });
+      out.push({ frame: frame[h], deep, us: all.get(frame[h])!, path: callers.length ? '' : path.join(' → '), callers, parts: [] });
     };
     /** The function in which most of the time of two or more of these parts is: the outermost one, and the parts that call it. */
     const shared = (parts: number[]): { v: number; us: number; from: number[] } | undefined => {
@@ -191,7 +191,20 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       add(h, frame[v]);
     };
     if (T > 0) walk(0, -1);
-    return out.sort((a, b) => b.us - a.us);
+    // Two findings share a fifth of their time at most, so that nobody adds the same time twice. A function with more of it inside a larger one is a part
+    // of that one. When it is nearly all of the larger one, it is the finding in place of it.
+    const both = new Map<string, number>(), listed = new Set(out.map(p => p.frame));
+    const down = (v: number, on: Id[]) => {
+      const f = frame[v], now = listed.has(f) && !on.includes(f) ? [...on, f] : on, self = incl[v] - kids[v].reduce((a, c) => a + incl[c], 0);
+      for (const a of now) for (const b of now) if (a !== b) both.set(`${a}|${b}`, (both.get(`${a}|${b}`) ?? 0) + self);
+      for (const c of kids[v]) down(c, now);
+    };
+    down(0, []);
+    const shares = (a: Part, b: Part) => both.get(`${a.frame}|${b.frame}`) ?? 0;
+    out.sort((a, b) => b.us - a.us);
+    const left = out.filter((p, i) => !out.slice(i + 1).some(q => shares(p, q) >= 0.8 * p.us)), top: Part[] = [];
+    for (const p of left) { const large = top.find(q => shares(q, p) > 0.2 * p.us); if (large) large.parts.push({ frame: p.frame, us: shares(large, p) }); else top.push(p); }
+    return top;
   };
   /** The sampled time of one function, with what it calls, on the path between two times. */
   const timeIn = (L: Ledger, fn: Id, from: Us, to: Us, guess = false): Us => {
@@ -485,7 +498,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
-          const { path, callers } = paths.get(`${ex}|${fr}`)!;
+          const { path, callers, parts } = paths.get(`${ex}|${fr}`)!;
+          for (const p of parts.slice(0, 3)) ev(`${ms(p.us)} of it is in ${frameText(rec, p.frame)}.`, { frame: p.frame });
           ev(callers.length ? `${callers.slice(0, 3).join(', ')}${callers.length > 3 ? ` and ${callers.length - 3} more` : ''} call it, directly or through others.` : path.includes('→') ? `The calls go ${path}.` : '');
           const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
           ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
