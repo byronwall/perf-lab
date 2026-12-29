@@ -2,6 +2,7 @@
 import { a, data, isOwn, later, S } from './data.ts';
 import type { Id } from '../../src/recording.ts';
 import { functionKey, type Weight } from '../../src/engine/cpu.ts';
+import { cpuStack } from '../../src/engine/hot.ts';
 import { offCpu } from '../../src/engine/graph.ts';
 export type { Weight };
 type Win = [number, number][];
@@ -29,10 +30,10 @@ export function weigh(win?: [number, number], thread?: Id): Map<Id, Weight> {
   });
   return out;
 }
-export const fnKey = (f: Id) => functionKey(data.rec.frames[f]);
+export const fnKey = (f: Id) => functionKey(data.rec.frames[data.callbacks?.[f] ?? f]);
 /** Time of each of the user's functions: its own code and the library code that it calls, but not the user's functions that it calls. */
 export function functions(ws: Map<Id, Weight>): (Weight & { f: Id })[] {
   const by = new Map<string, Weight & { f: Id }>();
-  for (const [s, w] of ws) { const f = (data.rec.stacks[s] ?? []).findLast(f => isOwn(data.rec.frames[f])); if (f !== undefined) { const k = fnKey(f), x = by.get(k); if (x) { x.all += w.all; x.own += w.own; x.dark += w.dark; x.other += w.other; x.cost += w.cost; } else by.set(k, { f, ...w }); } }
+  for (const [s, w] of ws) { const f = cpuStack(data.rec, s)?.findLast(f => isOwn(data.rec.frames[f])); if (f !== undefined) { const k = fnKey(f), x = by.get(k); if (x) { x.all += w.all; x.own += w.own; x.dark += w.dark; x.other += w.other; x.cost += w.cost; } else by.set(k, { f, ...w }); } }
   return [...by.values()];
 }

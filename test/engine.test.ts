@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { analyze, ledger, blocked, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
 import { cpuTable } from '../src/engine/cpu.ts';
-import { nameless } from '../src/page.ts';
+import { anonymousSite, nameless } from '../src/page.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
 
@@ -486,7 +486,9 @@ test('code that can be on the path is not called useless when the recording does
 test('a function with no name on a line of a bundle: no name, and no search that takes minutes', () => {
   const line = `${'x$1'.repeat(20_000)}${'e.a=function(t){return t.b?c:d},'.repeat(20_000)}`, t0 = performance.now(); // 700,000 letters
   assert.equal(nameless([line], 1), ''); assert.ok(performance.now() - t0 < 1000);
-  assert.equal(nameless(['list.map(x => {', '  use(x);', '});'], 2), 'callback of list.map');
+  const callbacks = ['list.map(async x => {', '  await use(x);', '  await next(x);', '});'];
+  const lines = [...callbacks, ...callbacks];
+  for (const line of [2, 3, 6, 7]) assert.deepEqual(anonymousSite(lines, line), { name: 'callback of list.map', line: line < 5 ? 1 : 5 });
   assert.equal(nameless([`${'f();'.repeat(1000)}list.map(x => {`, '  use(x);'], 2), 'use(x);'); // the line that opens it is too long: the text of its own line
 });
 
@@ -595,6 +597,14 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
     stacks: [[9, 1], [0, 1], [4, 1]], samples: [20, 30, 40, 10].map((us, i) => ({ thread: 0, t: 100 * i, us, stack: i === 3 ? -1 : i })) });
   const wrap = resumed.rows.find(r => r.name === 'wrap')!;
   assert.deepEqual([wrap.share, wrap.from, wrap.fromUs], [0.9, 'main (a.mjs:1)', 50]);
+  // The same label in another directory must not hide the caller. A recursive
+  // call can be the first line of the function even when it is deeper in the stack.
+  const nested = cpuTable({ ...rec, frames: [...rec.frames, { ...rec.frames[0], line: 6 }, f('main', '/other/a.mjs')],
+    stacks: [[9, 0, 1], [10, 4]], samples: rec.samples.slice(0, 2) });
+  const caller = nested.rows.find(r => r.name === 'wrap')!;
+  assert.deepEqual(nested.rows.filter(r => r.where === caller.from).map(r => [r.file, r.line, r.us]), [['/app/a.mjs', 1, 60]]);
+  assert.equal(caller.fromFrame, 0);
+  assert.equal(nested.rows.find(r => r.name === 'print')!.fromFrame, 10);
   const loader = analyze({ ...rec, frames: [f('strip', 'node:internal/modules/typescript', 'sys'), f('wasm-function[7]', 'wasm://wasm/123', 'sys')],
     stacks: [[0, 1]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }] }).hot();
   assert.equal(loader.loading, 60);
