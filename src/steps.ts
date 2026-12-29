@@ -28,7 +28,7 @@ export function steps(lanes: Lane[], net: Net[], o: {
   const key = (e: Ev) => `${e.tid} ${e.ts}`, flows = (ph: string) => { const m = new Map<string, Ev[]>(); for (const l of lanes) for (const e of l.all) if (e.ph === ph && e.name.startsWith(ASYNC)) { const k = key(e), q = m.get(k); if (q) q.push(e); else m.set(k, [e]); } return m; };
   const outs = flows('s'), ins = flows('f'), flow = (e: Ev) => `${e.tid} ${e.id}` /* two threads can use one id */, byFlow = new Map<string, Id>(), posts = new Map<string, Id>(), own = new Map<number, Id>(), installs = new Map<number, Ev>();
   const inputs: { node: Id; t: Us; at: Us; name: string; type: string; join: boolean }[] = [], notes: { what: string; t: Us; n: number; o: any }[] = [], jobs = new Map<number, { name: string; attrs?: Root['attrs'] }>();
-  const ended = new Set<Id>(); // turns of an interval that the page stopped
+  const stops: { t: Us; lane: number; turns: Id[] }[] = []; // each interval that the page stopped
   const heard: { lane: number; e: Ev }[] = [];
   type Cut = { t0: Us; t1: Us; /** -1: back to the step before. */ node: Id };
   const cuts: Cut[][] = lanes.map(() => []);
@@ -65,8 +65,8 @@ export function steps(lanes: Lane[], net: Net[], o: {
       }
     }
     // Chrome gives the delay of a timer, and the whole stack, with the number of the timer.
-    const removed = new Set(l.all.filter(e => e.name === 'TimerRemove').map(e => e.args?.data?.timerId));
-    let q = 0; for (const e of l.X) if (e.name === 'TimerFire') { while (q < cuts[lane].length && cuts[lane][q].t0 < ut(e.ts)) q++; const i = installs.get(e.args?.data?.timerId)?.args.data, c = cuts[lane][q]; if (i && c && c.t0 <= ut(e.ts + (e.dur ?? 0)) && c.node >= 0 && nodes[c.node].kind === 'timer') { if (nodes[c.node].type === 'setInterval' && removed.has(e.args.data.timerId)) ended.add(c.node); nodes[c.node].delay = Math.round(i.timeout * 1000); if (i.stackTrace) nodes[c.node].stack = o.stackOf(i.stackTrace); } }
+    const stopped = new Map(l.all.filter(e => e.name === 'TimerRemove').map(e => [e.args?.data?.timerId, { t: ut(e.ts), lane, turns: [] as Id[] }])); stops.push(...stopped.values());
+    let q = 0; for (const e of l.X) if (e.name === 'TimerFire') { while (q < cuts[lane].length && cuts[lane][q].t0 < ut(e.ts)) q++; const i = installs.get(e.args?.data?.timerId)?.args.data, c = cuts[lane][q]; if (i && c && c.t0 <= ut(e.ts + (e.dur ?? 0)) && c.node >= 0 && nodes[c.node].kind === 'timer') { if (nodes[c.node].type === 'setInterval') stopped.get(e.args.data.timerId)?.turns.push(c.node); nodes[c.node].delay = Math.round(i.timeout * 1000); if (i.stackTrace) nodes[c.node].stack = o.stackOf(i.stackTrace); } }
   });
 
   for (const { lane, e } of heard) { const node = posts.get(e.args?.data?.traceId); if (node !== undefined) cuts[lane].push({ t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)), node }); }
@@ -196,6 +196,11 @@ export function steps(lanes: Lane[], net: Net[], o: {
   for (const r of runs) { const R = nodes[r.node].root; if (R >= 0 && r.t0 > until[R]) goesOn(r.node); }
   // With a person at the page, nobody knows when it was quiet. A loop is then one whose next turn was due at the end.
   if (!o.still.length) {
+    const ended = new Set<Id>(); // turns of an interval that did its job and stopped itself. One that another action stopped was a loop until then.
+    for (const s of stops) if (s.turns.length) {
+      const r = at(s.t, s.lane), by = r < 0 ? -1 : runs[r].node, last = s.turns.at(-1)!; let c = by; while (c >= 0 && !s.turns.includes(c)) c = nodes[c].creator;
+      if (c >= 0) for (const n of s.turns) ended.add(n); else if (by >= 0 && nodes[by].root >= 0 && nodes[by].root !== nodes[last].root) goesOn(last);
+    }
     for (const r of runs) { const p = ended.has(r.node) ? undefined : firstRun.get(turnBefore(r.node)); if (p && r.t1 + 1.5 * (r.t0 - p.t0) + 50_000 >= o.end) goesOn(r.node); }
     for (const i of order) if (loop.has(nodes[runs[i].node].creator)) loop.add(runs[i].node); // with all that its turns did
   }

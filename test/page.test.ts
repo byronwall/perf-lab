@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromePath, visit } from '../src/browser.ts';
@@ -12,11 +12,17 @@ import { analyze, type Analysis } from '../src/engine/index.ts';
 
 const here = import.meta.dirname, out = mkdtempSync(join(tmpdir(), 'perfly-page-')); let server: Server, a: Analysis;
 const chrome = (() => { try { return !!chromePath(); } catch { return false; } })();
+// Pages that a person has open with --show. A click stops the slides, and the poll is never quiet.
+const SHOWN: Record<string, string> = {
+  '/slides': `<!doctype html><button id="a">Stop</button><p></p><script>let k = 0; const p = document.querySelector('p'), t = setInterval(() => p.textContent = 'slide ' + ++k, 300); document.querySelector('#a').onclick = () => clearInterval(t)</script>`,
+  '/countdown': `<!doctype html><button id="a">Go</button><p></p><script>document.querySelector('#a').onclick = () => { let k = 3; const t = setInterval(() => { if (--k) return; clearInterval(t); document.querySelector('p').textContent = 'go'; }, 200); }</script>`,
+  '/poll': `<!doctype html><p></p><script>const poll = async () => { await (await fetch('/find')).text(); setTimeout(poll, 300); }; poll()</script>`,
+};
 before(async () => {
   if (!chrome) return;
-  server = createServer((q, r) => { if (q.url === '/slow') setTimeout(() => r.end('[]'), 600); else if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(readFileSync(join(here, 'page/index.html'))); }).listen(0);
+  server = createServer((q, r) => { if (q.url === '/slow') setTimeout(() => r.end('[]'), 600); else if (q.url!.startsWith('/find')) setTimeout(() => r.end('[]'), 100); else r.writeHead(200, { 'content-type': 'text/html' }).end(SHOWN[q.url!] ?? readFileSync(join(here, 'page/index.html'))); }).listen(0);
   await new Promise(r => server.once('listening', r));
-  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #ask', 'answer yes', 'click #away', 'type .note => secret', 'click #later', 'click #stream'].map(step) });
+  await visit({ out, url: `http://localhost:${(server.address() as { port: number }).port}/`, steps: ['click text=Draw', 'click #once', 'type #find => ab', `upload #file => ${join(here, 'page/index.html')}`, 'click #store', 'click #press', 'click #check', 'click #several', 'click #flag', 'click #ask', 'answer yes', 'click #away', 'type .note => secret', 'click .frame', 'click #later', 'click #stream'].map(step) });
   a = analyze(load(out));
 });
 after(() => { server?.close(); rmSync(out, { recursive: true, force: true }); });
@@ -54,6 +60,7 @@ test('page: a loop of frames from the load is not a part of the load, and perfly
 test('page: jobs in the best order are no finding, and what a person types is not kept', { skip: !chrome && 'no Chrome' }, () => {
   assert.deepEqual(a.findings().filter(f => f.kind === 'workers').map(f => f.title), []);
   const names = a.rec.roots.map(r => r.name).filter(n => /in div|in s/.test(n)); assert.deepEqual([...new Set(names)], ['key press in div']);
+  assert.ok(a.rec.roots.some(r => r.name === 'click div'), 'the click on the box round the editor'); assert.ok(!a.rec.roots.some(r => /secret/.test(r.name)));
 });
 
 test('page: a question of the page gets a no until a step says yes, and a picture that the page made is no request', { skip: !chrome && 'no Chrome' }, () => {
@@ -64,4 +71,20 @@ test('page: a question of the page gets a no until a step says yes, and a pictur
 test('page: an image is not the cause of code that did not wait for it, and a key does not wait for the frame of the next key', { skip: !chrome && 'no Chrome' }, () => {
   const i = a.rec.roots.findIndex(r => r.name === 'click #stream'); assert.ok((a.ledger(i).totals.net ?? 0) < 20_000, JSON.stringify(a.ledger(i).totals));
   const keys = a.rec.roots.filter(r => r.name === 'key press in div'); for (const [i, k] of keys.slice(0, -1).entries()) assert.ok((a.rec.nodes[k.last].io?.done ?? 0) < keys[i + 1].t0, `key ${i} ends with a frame of the next key`);
+});
+
+/** Records with --show in a Chrome that has no window. Ctrl-C comes after 2 s, and then the clicks, for a test has no person. */
+async function shown(path: string, clicks: string[] = []) {
+  const dir = join(out, path.slice(1)), bin = join(out, 'chrome.sh'), was = process.env.CHROME; mkdirSync(dir);
+  writeFileSync(bin, `#!/bin/sh\nexec "${chromePath()}" --headless "$@"\n`, { mode: 0o755 }); process.env.CHROME = bin;
+  const ctrlC = setTimeout(() => process.emit('SIGINT', 'SIGINT'), 2000);
+  try { await visit({ out: dir, url: `http://localhost:${(server.address() as { port: number }).port}${path}`, steps: clicks.map(step), show: true }); } finally { clearTimeout(ctrlC); if (was === undefined) delete process.env.CHROME; else process.env.CHROME = was; }
+  return new Map(load(dir).roots.map(r => [r.name, (r.t1 - r.t0) / 1000]));
+}
+test('page: with --show, slides that a click stops are no part of the load, and a countdown is a part of its click', { skip: !chrome && 'no Chrome' }, async () => {
+  const slides = (await shown('/slides', ['click #a'])).get('load /slides')!; assert.ok(slides < 280, `the load took ${slides} ms, and the first slide comes after 300 ms`);
+  const count = (await shown('/countdown', ['click #a', 'wait #a'])).get('click #a')!; assert.ok(count >= 599, `the click took ${count} ms, planted 600 ms`);
+});
+test('page: with --show, Ctrl-C keeps the recording of a page that is never quiet', { skip: !chrome && 'no Chrome', timeout: 12_000 }, async () => {
+  assert.ok((await shown('/poll')).get('load /poll')! < 600);
 });

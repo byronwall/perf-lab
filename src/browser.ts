@@ -24,8 +24,9 @@ export function chromePath(show?: boolean) {
 export async function visit(v: Visit): Promise<void> {
   mkdirSync(v.out, { recursive: true });
   const dir = mkdtempSync(join(tmpdir(), 'perfly-chrome-')), size = (v.size ?? '1480x900').split('x').map(Number), env = { ...process.env }; delete env.NODE_OPTIONS;
-  const chrome = spawn(chromePath(v.show), [...(v.show ? [] : ['--headless']), '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'pipe'] });
-  const stop = () => { chrome.kill(); }; if (!v.show) for (const s of ['SIGINT', 'SIGTERM'] as const) process.on(s, stop); // else Chrome goes on after perfly. Each call to it then fails.
+  const chrome = spawn(chromePath(v.show), [...(v.show ? [] : ['--headless']), '--remote-debugging-port=0', `--user-data-dir=${dir}`, '--use-mock-keychain', '--password-store=basic', '--no-first-run', '--no-default-browser-check', `--window-size=${size}`, 'about:blank'], { env, stdio: ['ignore', 'ignore', 'pipe'], detached: v.show /* a terminal sends Ctrl-C to all of its group, and Chrome must stay until its trace is read */ });
+  // Without this, Chrome goes on after perfly. Each call to it then fails. With --show, the first Ctrl-C ends the recording and keeps it, also while the page loads.
+  let asked = false; const stop = (s: NodeJS.Signals) => { if (v.show && s === 'SIGINT' && !asked) asked = true; else chrome.kill(); }; const ends = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const; for (const s of ends) process.on(s, stop);
   try {
     const ws = await new Promise<string>((ok, no) => { let t = ''; chrome.stderr!.on('data', d => { const m = /ws:\/\/\S+/.exec(t += d); if (m) ok(m[0]); }); chrome.once('exit', () => no(new Error('Chrome did not start: ' + t.slice(-300)))); chrome.once('error', no); });
     const sock = new WebSocket(ws), wait = new Map<number, [(v: any) => void, (e: Error) => void, string | undefined]>(), on = new Map<string, (p: any, session?: string) => void>(); let n = 0;
@@ -37,7 +38,7 @@ export async function visit(v: Visit): Promise<void> {
     const by = `${(await send('Browser.getVersion')).product} ${size.join('x')}${v.show ? ' --show' : ''}${v.slow ? ` --slow ${v.slow}` : ''}`;
     const cdp = (m: string, p: object = {}) => send(m, p, sessionId), sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
     const js = async (expression: string) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(`in the page: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`); return r.result.value; };
-    const until = async (selector: string, hidden = false) => { for (const end = Date.now() + 30_000; !await js(hidden ? `!!document.querySelector(${JSON.stringify(selector)})` : `!!${seen(selector)}`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (Date.now() > end) throw new Error(`no ${hidden ? '' : 'visible '}element matched ${selector} in 30 s`); await sleep(30); } };
+    const until = async (selector: string, hidden = false) => { for (const end = Date.now() + 30_000; !await js(hidden ? `!!document.querySelector(${JSON.stringify(selector)})` : `!!${seen(selector)}`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (asked && !hidden && selector === v.ready) return; if (Date.now() > end) throw new Error(`no ${hidden ? '' : 'visible '}element matched ${selector} in 30 s`); await sleep(30); } };
 
     // No code of perfly runs in a worker. It is held before its first line only until Chrome follows its promises.
     const recorder = readFileSync(resolve(import.meta.dirname, '../record/browser.js'), 'utf8'), workers = new Set<string>();
@@ -80,12 +81,12 @@ export async function visit(v: Visit): Promise<void> {
     await cdp('HeapProfiler.startSampling', { samplingInterval: 32768, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
     await send('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['toplevel', 'devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink.user_timing', 'v8', 'loading', 'disabled-by-default-v8.cpu_profiler', 'disabled-by-default-v8.inspector', 'disabled-by-default-devtools.timeline.stack', '__metadata'], excludedCategories: ['*'] } });
     const nav = await cdp('Page.navigate', { url: v.url }); if (nav.errorText) throw new Error(`${v.url}: ${nav.errorText}`);
-    for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
+    for (const end = Date.now() + 30_000; !await js(`location.href!=='about:blank'&&document.readyState==='complete'`).catch(() => false);) { if (gone) throw new Error('Chrome was closed'); if (asked) break; if (Date.now() > end) throw new Error('the page did not load in 30 s'); await sleep(30); }
     if (v.ready) await until(v.ready);
-    await settle();
+    if (!v.show) await settle(); // a person says when it is done
 
     let taken: Taken | undefined;
-    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); let stop = false; process.once('SIGINT', () => stop = true); while (!stop && !gone) { await sleep(400); try { taken = await js('__perfly.take()'); } catch { if (gone) break; } } }
+    if (v.show) { console.error('Use the page. Close the window or press Ctrl-C when you are done.'); while (!asked && !gone) { await sleep(400); try { taken = await js('__perfly.take()'); } catch { if (gone) break; } } }
     for (const x of v.steps) {
       if (x.do === 'answer') { yes = x.at === 'yes'; continue; }
       try { if (x.do === 'upload') await until(x.at, true); else if (x.do !== 'press') await until(x.at); } catch (e) { console.error(`perfly: ${(e as Error).message}. The recording ends here.`); break; }
@@ -107,7 +108,7 @@ export async function visit(v: Visit): Promise<void> {
     })()]));
     for (const t of left.values()) if (/^(https?|file):/.test(t.url)) writeFileSync(join(v.out, `proc-page-${t.doc}.json`), JSON.stringify({ ...build(t, events, order, v.url, made, { quiets: v.show ? [] : quiets, restless, refused, names }), by, settings: {} }));
     if (!gone) void send('Browser.close').catch(() => {});
-  } finally { for (const s of ['SIGINT', 'SIGTERM']) process.off(s, stop); chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
+  } finally { for (const s of ends) process.off(s, stop); chrome.kill(); await new Promise(r => chrome.exitCode !== null || chrome.signalCode ? r(0) : chrome.once('exit', r)); rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); }
 }
 
 export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any, more: { /** When all was done after each action, since the Unix epoch. */ quiets: number[]; restless: number; /** How many questions of the page got a no. */ refused?: number; names?: Names } = { quiets: [], restless: 0 }): ProcessFile {
