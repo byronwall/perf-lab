@@ -566,6 +566,13 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   };
   const h = analyze(rec).hot();
   assert.deepEqual([h.sampled, h.gc, h.runtime], [105, 10, 0]);
+  // A sleeping native thread cannot dilute a one-microsecond callback from a recorder hook.
+  const mixed: Recording = { ...rec, threads: [...rec.threads, { name: 'worker', pid: 2, runtime: 'native', loop: false }],
+    stacks: [[7, 0, 8], [0], [6], [4]], samples: [
+      { thread: 0, t: 1, us: 1, stack: 0 }, { thread: 1, t: 20, us: 20, stack: 1 },
+      { thread: 1, t: 50, us: 30, stack: 2 }, { thread: 0, t: 60, us: 0, stack: 3 }] };
+  for (const cpu of [cpuTable(mixed), analyze(mixed).hot()]) assert.deepEqual([cpu.sampled, cpu.native], [1, 20]);
+  assert.deepEqual(cpuTable(mixed).rows.map(r => r.name), ['main', 'readFileSync']);
   const table = cpuTable(rec);
   assert.equal(table.sampled, h.sampled);
   assert.deepEqual(table.rows.map(r => [r.name, r.us, r.self]), [
