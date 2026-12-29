@@ -107,6 +107,10 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
 }
 
 /** The version of a file and the key of a command are numbers of one process. With its name they are one thing in the recording. */
-const only = (a: Span['attrs'], key: string): Span['attrs'] => a?.v === undefined && a?.key === undefined ? a : { ...a, ...(a.v === undefined ? { key: `${key}.${a.key}` } : { v: `${key}.${a.v}` }) };
+function only(a: Span['attrs'], key: string): Span['attrs'] {
+  if (a?.io === 'fs' && a.v !== undefined) return { ...a, v: `${key}.${a.v}` };
+  if (a?.io === 'child' && a.key !== undefined) return { ...a, key: `${key}.${a.key}` };
+  return a;
+}
 
 export function saveInfo(folder: string, info: RunInfo) { writeFileSync(join(folder, 'run.json'), JSON.stringify(info, null, 1) + '\n'); }
