@@ -565,10 +565,16 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   };
   const h = analyze(rec).hot();
   assert.deepEqual([h.sampled, h.gc, h.runtime], [105, 10, 0]);
-  const module = analyze({ ...rec, frames: [...rec.frames, f('wasm-function[7]', 'wasm://wasm/123', 'sys')],
-    stacks: [[0, 1, 2, 9], [8]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }, { thread: 0, t: 100, us: 40, stack: 1 }] }).hot();
-  assert.deepEqual(module.packs.map(x => [x.name, x.us]), [['WebAssembly', 60], ['runtime', 40]]);
-  assert.equal(start(module)?.where, 'wrap (a.mjs:1)');
+  for (const kind of ['own', 'sys'] as const) {
+    const module = analyze({ ...rec, frames: [...rec.frames, f('wasm-function[7]', 'wasm://wasm/123', kind)],
+      stacks: [[0, 1, 2, 9], [8]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }, { thread: 0, t: 100, us: 40, stack: 1 }] }).hot();
+    assert.deepEqual(module.packs.map(x => [x.name, x.us]), [['WebAssembly', 60], ['runtime', 40]]);
+    assert.equal(start(module)?.where, 'wrap (a.mjs:1)');
+  }
+  const loader = analyze({ ...rec, frames: [f('strip', 'node:internal/modules/typescript', 'sys'), f('wasm-function[7]', 'wasm://wasm/123', 'sys')],
+    stacks: [[0, 1]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }] }).hot();
+  assert.equal(loader.loading, 60);
+  assert.deepEqual(loader.self.map(s => [s.pack, s.us]), loader.packs.map(p => [p.name, p.us]));
   // main and wrap have the same 95, so they are one row with the name of the deeper one. scan has 60 of the 70 of parse, so they are one row too.
   assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us, r.pack]), [[0, 'wrap (a.mjs:1)', 95, ''], [1, 'scan (p.js:1)', 60, '@x/lib'], [1, 'print (a.mjs:1)', 25, '']]);
   assert.equal(start(h)?.where, 'scan (p.js:1)'); // the deepest row with half of the 105

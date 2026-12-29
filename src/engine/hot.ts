@@ -58,6 +58,8 @@ export function hot(g: Graph, only?: Where): Hot {
     const what = load.some(f => TYPE_FILES.test(f)) ? TYPES : load.some(f => REALM.test(f)) ? BUILTIN : '';
     if (load.some(f => LOADER.test(f) && !TYPE_FILES.test(f) && !REALM.test(f))) out.push(word(LOADING));
     if (what) out.push(word(what));
+    // A loader can run WebAssembly itself. Keep its leaf for exclusive time.
+    if (load.length && wasm(rec.frames[st.at(-1)!])) out.push(same(st.at(-1)!, py));
     return out;
   };
   const root: Tree = { at: NaN, us: 0, wasmUs: 0, self: 0, kids: new Map() }, own = new Map<number, { us: Us; from: Map<number, Us> }>(), packs = new Map<string, Us>();
@@ -76,7 +78,7 @@ export function hot(g: Graph, only?: Where): Hot {
     const key = `${s.stack}|${py}`; let path = seen.get(key); if (!path) seen.set(key, path = read(st, py));
     let n = root; n.us += us;
     for (const k of path) { let c = n.kids.get(k); if (!c) n.kids.set(k, c = { at: k, us: 0, wasmUs: 0, self: 0, kids: new Map() }); c.us += us; n = c; if (wasm(leaf)) n.wasmUs += us; }
-    n.self += us; if (n.at < 0 && n.at !== word(TOP)) loading += us;
+    n.self += us; if (path.some(i => i < 0 && i !== word(TOP))) loading += us;
     const e = own.get(n.at) ?? { us: 0, from: new Map() }, up = path.length > 1 ? path[path.length - 2] : NaN; e.us += us; own.set(n.at, e); e.from.set(up, (e.from.get(up) ?? 0) + us);
     packs.set(packOf(leaf), (packs.get(packOf(leaf)) ?? 0) + us);
   }
@@ -91,7 +93,7 @@ export function hot(g: Graph, only?: Where): Hot {
       let i = chain.findLastIndex(c => program(c.at)); if (i < 0) i = chain.length - 1;
       // Keep the application call above a WebAssembly bridge visible even when all its time goes through one wrapper.
       if (k.wasmUs > k.us / 2) {
-        const caller = chain.findLastIndex(c => c.at >= 0 && rec.frames[c.at].kind === 'own');
+        const caller = chain.findLastIndex(c => c.at >= 0 && rec.frames[c.at].kind === 'own' && !wasm(rec.frames[c.at]));
         if (caller >= 0) i = caller;
       }
       const n = chain[i]; for (let j = 0; j < i; j++) open([...chain[j].kids.values()].filter(c => c !== chain[j + 1]), above, into);
@@ -149,7 +151,7 @@ export function start(h: Hot): HotRow | undefined {
       const r = h.rows[j];
       if (r.depth >= depth) continue;
       depth = r.depth;
-      if (r.kind === 'own') return r;
+      if (r.kind === 'own' && !wasm(r)) return r;
     }
     return undefined;
   }
