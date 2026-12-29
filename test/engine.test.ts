@@ -564,6 +564,8 @@ const cpu = (parts: [string, number][]) => {
 };
 test('findings: a function whose time splits is the finding, not its parts, unless it is the whole program or one part is nearly all of it', () => {
   assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw']); // the parts of `plan` are its evidence: as findings, they would count its time twice
+  // Part of `common` is inside `plan`. The rest is a finding of its own, with only that time.
+  assert.deepEqual(cpu([['main plan common', 230], ['main plan parse', 400], ['main plan render', 310], ['main common', 550], ['main draw', 220]]), ['plan', 'common', 'draw']);
   assert.deepEqual(cpu([['main plan x find', 280], ['main plan y find', 270], ['main plan y', 50], ['main draw', 400]]), ['find', 'draw']);
   // Two callers of one function: the cost is in that function, not half in each caller.
   assert.deepEqual(cpu([['main left solve', 500], ['main right solve', 500]]), ['solve']);
