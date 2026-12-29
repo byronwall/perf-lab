@@ -30,10 +30,11 @@ const LOADING = "Node's loading of modules", TYPES = "Node's removal of types", 
 /** A chain is one row while the next function has this part of the time of its first one. */
 const TOGETHER = 0.85, MOST = 10, WHOLE = 0.9;
 
-export const packOf = (f: Frame): string => f.kind === 'own' ? '' : f.kind === 'sys' ? 'runtime' : (f.file.match(/.*(?:node_modules|site-packages)\/((?:@[^/]+\/)?[^/]+)\//)?.[1] ?? 'library');
+const wasm = (f: Pick<Frame, 'file'>) => f.file.startsWith('wasm://');
+export const packOf = (f: Frame): string => wasm(f) ? 'WebAssembly' : f.kind === 'own' ? '' : f.kind === 'sys' ? 'runtime' : (f.file.match(/.*(?:node_modules|site-packages)\/((?:@[^/]+\/)?[^/]+)\//)?.[1] ?? 'library');
 
 /** `at`: a frame, or -1 less the place in WORDS. */
-type Tree = { at: number; us: Us; self: Us; kids: Map<number, Tree> };
+type Tree = { at: number; us: Us; wasmUs: Us; self: Us; kids: Map<number, Tree> };
 const word = (w: string) => -1 - WORDS.indexOf(w);
 
 /** A stretch of time, such as the code of one request, and the threads in which to look. No threads: all. */
@@ -59,7 +60,7 @@ export function hot(g: Graph, only?: Where): Hot {
     if (what) out.push(word(what));
     return out;
   };
-  const root: Tree = { at: NaN, us: 0, self: 0, kids: new Map() }, own = new Map<number, { us: Us; from: Map<number, Us> }>(), packs = new Map<string, Us>();
+  const root: Tree = { at: NaN, us: 0, wasmUs: 0, self: 0, kids: new Map() }, own = new Map<number, { us: Us; from: Map<number, Us> }>(), packs = new Map<string, Us>();
   let sampled = 0, gc = 0, runtime = 0, loading = 0, native = 0;
   for (const s of rec.samples) {
     const us = !only ? s.us : only.threads && !only.threads.includes(s.thread) ? 0 : Math.min(s.t, only.t1) - Math.max(s.t - s.us, only.t0);
@@ -74,7 +75,7 @@ export function hot(g: Graph, only?: Where): Hot {
     if (leaf.name === '(garbage collector)') { gc += us; continue; }
     const key = `${s.stack}|${py}`; let path = seen.get(key); if (!path) seen.set(key, path = read(st, py));
     let n = root; n.us += us;
-    for (const k of path) { let c = n.kids.get(k); if (!c) n.kids.set(k, c = { at: k, us: 0, self: 0, kids: new Map() }); c.us += us; n = c; }
+    for (const k of path) { let c = n.kids.get(k); if (!c) n.kids.set(k, c = { at: k, us: 0, wasmUs: 0, self: 0, kids: new Map() }); c.us += us; n = c; if (wasm(leaf)) n.wasmUs += us; }
     n.self += us; if (n.at < 0 && n.at !== word(TOP)) loading += us;
     const e = own.get(n.at) ?? { us: 0, from: new Map() }, up = path.length > 1 ? path[path.length - 2] : NaN; e.us += us; own.set(n.at, e); e.from.set(up, (e.from.get(up) ?? 0) + us);
     packs.set(packOf(leaf), (packs.get(packOf(leaf)) ?? 0) + us);
@@ -88,6 +89,11 @@ export function hot(g: Graph, only?: Where): Hot {
       // The chain of calls in which the time stays together. The row has the deepest function of it that is not the runtime's, and only the time in that one. What the others of the chain call beside it gets rows next to it.
       const chain = [k]; for (let c = most(k); c && c.us >= TOGETHER * k.us; c = most(c)) chain.push(c);
       let i = chain.findLastIndex(c => program(c.at)); if (i < 0) i = chain.length - 1;
+      // Keep the application call above a WebAssembly bridge visible even when all its time goes through one wrapper.
+      if (k.wasmUs > k.us / 2) {
+        const caller = chain.findLastIndex(c => c.at >= 0 && rec.frames[c.at].kind === 'own');
+        if (caller >= 0) i = caller;
+      }
       const n = chain[i]; for (let j = 0; j < i; j++) open([...chain[j].kids.values()].filter(c => c !== chain[j + 1]), above, into);
       // A function that calls itself is one row: the row of its first call. What is under a later call is listed under that row.
       if (above.includes(n.at)) { open(n.kids.values(), above, into); continue; }
@@ -137,6 +143,16 @@ const splits = (h: Hot, i: number) => under(h, i).length > 0 && (h.rows[i].share
 /** The narrowest place that still has half of the CPU time: where to start reading. Absent when the time splits above it. */
 export function start(h: Hot): HotRow | undefined {
   let i = -1; for (let k: number | undefined; (k = under(h, i).find(k => h.rows[k].share >= 0.5)) !== undefined;) i = k;
+  if (i >= 0 && wasm(h.rows[i])) {
+    let depth = h.rows[i].depth;
+    for (let j = i - 1; j >= 0; j--) {
+      const r = h.rows[j];
+      if (r.depth >= depth) continue;
+      depth = r.depth;
+      if (r.kind === 'own') return r;
+    }
+    return undefined;
+  }
   return i < 0 || splits(h, i) ? undefined : h.rows[i];
 }
 /** With no place to start: the largest parts, at most three. */
