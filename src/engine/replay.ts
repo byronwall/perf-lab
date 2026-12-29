@@ -13,7 +13,8 @@ export type Change =
   /** Make it k times faster (k below 1: slower; Infinity: remove it). `node`: the wait of a timer or I/O node, the code of any other
    *  node. `code`: the code of a node, also of a timer or I/O node. `root`: all code of a root. `fn` (a frame id): the share of each
    *  run that samples put in the function. `resource`: how long each hold lasts. */
-  | { speed: { node?: Id; code?: Id; fn?: Id; root?: Id; resource?: Id }; k: number }
+  /** `but`: with `root` or `fn`, the steps of these timed calls (see `gone`) keep their speed: they are not code of the program. */
+  | { speed: { node?: Id; code?: Id; fn?: Id; root?: Id; resource?: Id; but?: Id[] }; k: number }
   /** Move it off its thread: the code takes the time it took, for all that waits for it, but its thread is free for other runs.
    *  This is "do it in a worker" or "use the asynchronous call". `root`: all code of a root. `code`: the code of a node. `fn`: the
    *  share of each run that samples put in the function. */
@@ -21,7 +22,12 @@ export type Change =
   /** A resource of `graph(rec).resources` gets room for n. */
   | { capacity: Id; n: number }
   /** Timers or I/O of one root that ran one after the other start together. Nothing measures that they are independent. */
-  | { parallel: Id[] };
+  | { parallel: Id[] }
+  /** Calls that the recorder timed (indexes into `rec.spans`, see `graph(rec).timed`) are not made. The answer is a range. At the
+   *  least, the waits inside each call go, and every step of the runtime for it still runs. At the most, those steps go too, with the
+   *  call's part of the run that made it (to when it gave control back). A fix that makes one call for all, or keeps the answers, lies between: the steps that go
+   *  are in part the recorder's own work, which a run with no recorder never had. */
+  | { gone: Id[] };
 export type Verdict = 'replay' | 'bound' | 'invalid';
 export type Outcome = {
   root: Id; was: Us;
@@ -102,7 +108,7 @@ type Plan = {
    *  branch. */
   races: Map<Id, [number, Id, Us][]>; /** Each group of reactions made side by side that did nothing: their runs, by start. */ side: Map<number, Int32Array>;
 };
-type Mods = { f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
+type Mods = { /** Runs whose tail goes with them. */ nt?: Uint8Array; f: Float64Array | null; wf: Float64Array | null; /** The share of each run that does not hold its thread. */ aw: Float64Array | null; cap: number[]; hf: number[]; /** Inferred locks and pools that no run waits for: 'all', or these. */ free?: 'all' | Set<Id> };
 type Sim = { start: Float64Array; end: Float64Array; rc: Float64Array; G: Float64Array; reqT: Float64Array; relT: Float64Array; el: Float64Array; softBy: Map<Id, Id>; /** Holds that took a resource with no room, because no node waits for them. */ over: Set<Id> };
 
 function csr(n: number, key: Int32Array | number[]): [Int32Array, Int32Array] {
@@ -458,7 +464,7 @@ function simulate(P: Plan, m: Mods, useSoft: boolean): Sim {
         if (busy[id] > now) break;
         if (!queue[id].a.length) { idle[id] = 1; break; }
         const r = queue[id].pop(), f = F(r), s = now, t1 = s + P.dur[r] * f;
-        const free = (m.aw ? s + P.dur[r] * f * (1 - m.aw[r]) : t1) + P.tail[r];
+        const free = (m.aw ? s + P.dur[r] * f * (1 - m.aw[r]) : t1) + (m.nt && m.nt[r] ? 0 : P.tail[r]);
         start[r] = s; end[r] = t1; busy[id] = free; push(free, 3, id);
         for (let i = P.depAt[r]; i < P.depAt[r + 1]; i++) { const d = P.dep[i]; if (!m.free || !freed(d)) cond(d, s + P.off[d] * f + P.wait[d] * WF(d), true, r); }
         for (let i = P.dep2At[r]; i < P.dep2At[r + 1]; i++) cond(P.dep2[i], s + P.off2[P.dep2[i]] * f, true, r);
@@ -550,12 +556,19 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
   function replay(changes: Change[]): Replay {
     const P = init(), m = none(), M = runs.length;
     let invalid: string | undefined, inferred = false, capacity = false;
-    const pooled = new Set<Id>();
+    const pooled = new Set<Id>(), gone = new Set<Id>();
     let roomy: Set<Id> | undefined, freeAll: Sim | undefined;
     const f = () => m.f ??= new Float64Array(M).fill(1), wf = () => m.wf ??= new Float64Array(M).fill(1);
     // The recorder's own work in a run is not the program's code, so it does not get faster.
     const quick = (r: Id, inv: number) => { const { thread, t0, t1 } = runs[r], own = rec.recorder.length && t1 > t0 ? 1 - recorderIn(rec, thread, t0, t1) / (t1 - t0) : 1; f()[r] *= 1 - own + own * inv; };
     const runsOf = (n: Id, each: (r: Id) => void) => { for (let j = g.nrAt[n]; j < g.nrAt[n + 1]; j++) each(g.nr[j]); };
+    /** How much of each run is inside these timed calls: the call's part of the run that made it, and the steps that the call made, each with the end of its call. */
+    const inCalls = (calls: Set<Id>) => {
+      const us = new Float64Array(M), steps: [Id, Us][] = [];
+      for (const s of calls) { const c = g.timed.get(s); if (c && c.run >= 0) us[c.run] += c.own; }
+      for (let n = 0; n < nodes.length; n++) { const s = g.callOf[n]; if (s >= 0 && calls.has(s)) { const e = rec.spans[s].t1; runsOf(n, r => { if (runs[r].t0 < e) { us[r] += Math.min(runs[r].t1, e) - runs[r].t0; steps.push([r, e]); } }); } }
+      return { us, steps };
+    };
     // No change takes time away from a request: each makes something faster, or gives room.
     const faster = changes.every(c => 'capacity' in c ? c.n >= (g.resources[c.capacity]?.capacity ?? Infinity) : 'speed' in c ? c.k >= 1 : true);
     for (const c of changes) {
@@ -575,6 +588,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         if (root >= 0 && roots[root].t1 >= 0 && ledgerOf(root).segs.some(s => (s.cause === 'lock' || s.cause === 'pool') && s.t1 > a && s.t0 < b)) pooled.add(root);
         continue;
       }
+      if ('gone' in c) { for (const s of c.gone) if (g.timed.has(s)) gone.add(s); else invalid = 'There is no such call.'; inferred = true; continue; }
       if ('away' in c) {
         const { root, code, fn } = c.away, aw = m.aw ??= new Float64Array(M);
         if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => aw[r] = 1); }
@@ -584,7 +598,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         inferred = true;
         continue;
       }
-      const { node, code, fn, root, resource } = c.speed, inv = 1 / c.k;
+      const { node, code, fn, root, resource, but } = c.speed, inv = 1 / c.k, kept = but?.length ? inCalls(new Set(but)) : undefined;
+      /** The part of a run that is not a step of a call in `but`. */
+      const own = (r: Id) => kept ? Math.max(0, 1 - kept.us[r] / Math.max(1, runs[r].t1 - runs[r].t0)) : 1;
       if (!(c.k > 0)) invalid = 'The speed factor must be above 0.';
       else if (node != null) { if (!nodes[node] || firstRun(g, node) < 0) invalid = 'This node never ran.'; else if (nodes[node].kind === 'timer' || nodes[node].kind === 'io') {
         runsOf(node, r => wf()[r] *= inv);
@@ -592,16 +608,26 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
         for (const k of new Set(P.answered.get(node) ?? [])) for (let i = g.rnAt[k]; i < g.rnAt[k + 1]; i++) runsOf(g.rn[i], r => { quick(r, inv); wf()[r] *= inv; });
       } else runsOf(node, r => quick(r, inv)); }
       else if (code != null) { if (!nodes[code]) invalid = 'There is no such node.'; else runsOf(code, r => quick(r, inv)); }
-      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => quick(r, inv)); }
-      else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) a[r] *= 1 - sh[r] + sh[r] * inv; inferred = true; } }
+      else if (root != null) { if (!roots[root]) invalid = 'There is no such root.'; else for (let i = g.rnAt[root]; i < g.rnAt[root + 1]; i++) runsOf(g.rn[i], r => { const o = own(r); if (o > 0) quick(r, 1 - o + o * inv); }); }
+      else if (fn != null) { if (!rec.samples.length || !rec.frames[fn]) invalid = 'There are no samples of this function.'; else { const sh = share(fn), a = f(); for (let r = 0; r < M; r++) if (sh[r]) { const x = sh[r] * own(r); a[r] *= 1 - x + x * inv; } inferred = true; } }
       else if (resource != null) { if (!g.resources[resource]) invalid = 'There is no such resource.'; else m.hf[resource] *= inv; }
+    }
+    // Calls that are gone. In `m`: the waits inside them take no time. In `all`: so do the runs that they caused, and their part of
+    // the run that made each.
+    let all: Mods | undefined;
+    if (gone.size && !invalid) {
+      const { us: less, steps } = inCalls(gone), nt = new Uint8Array(M), w = wf();
+      for (const [r, e] of steps) { w[r] = 0; if (runs[r].t1 <= e) nt[r] = 1; }
+      const f2 = m.f ? m.f.slice() : new Float64Array(M).fill(1);
+      for (let r = 0; r < M; r++) if (less[r] > 0) f2[r] *= Math.max(0, 1 - less[r] / (runs[r].t1 - runs[r].t0));
+      all = { ...m, f: f2, nt };
     }
     const A = invalid ? base! : simulate(P, m, true), B = invalid || (!A.softBy.size && !roomy) ? A : simulate(P, { ...m, free: roomy }, false);
     // For a root that uses a home-made lock or pool: the same with no wait for any of them. It may now take one with no wait.
     const free = () => freeAll ??= simulate(P, { ...m, free: 'all' }, false);
     // The same with each estimated I/O end taken as true: that callback was ready then, and waited in the queue of its loop.
     const early = (x: Mods): Mods => { const wf = x.wf ? x.wf.slice() : new Float64Array(M).fill(1); for (let r = 0; r < M; r++) if (P.slack[r] > 0) wf[r] *= (P.wait[r] - P.slack[r]) / P.wait[r]; return { ...x, wf }; };
-    let soonA: Sim | undefined;
+    let soonA: Sim | undefined, allSim: Sim | undefined;
     // When the first loser of a join starts now: the least start among the reactions of its group that ran after the join.
     const sufMin = new Map<number, Float64Array>();
     const firstLoser = (key: number, at: Us): number => {
@@ -636,6 +662,9 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       let est = false;
       if (P.slackRoots.has(i) && !invalid) { const [b0, a0] = soon(); if (!Number.isNaN(b0.el[i]) && !Number.isNaN(a0.el[i])) { const l = Math.max(0, was - (b0.el[i] - a0.el[i])); if (l < low - Math.max(EPS, 0.01 * (was - low))) { low = l; est = true; } } }
       if (took && !Number.isNaN(free().el[i])) low = Math.min(low, Math.max(0, was - (base!.el[i] - free().el[i])));
+      // Calls that are gone: the least time is with their runs gone too.
+      let calls = false;
+      if (all) { const el = (allSim ??= simulate(P, all, true)).el[i]; if (!Number.isNaN(el)) { const l = Math.max(0, was - (base!.el[i] - el)); if (l < low - Math.max(EPS, 0.01 * (was - low))) { low = l; calls = true; } } }
       // A race: the loser may now win, also when nothing on the path of this request moved.
       const endAt = A.start[P.r1[i]] + P.r1Off[i] * F(P.r1[i]);
       for (const [n, r] of P.losers.get(i) ?? []) {
@@ -685,6 +714,7 @@ export function replayer(rec: Recording, ledgerOf: (r: Id) => Ledger = r => ledg
       // Slower, where the change only made things faster: other requests now come first to a lock, a pool or the loop. The replay
       // takes one order of them. A real run may keep the old one.
       if (faster && now > was + Math.max(1000, 0.02 * was)) return out('bound', 'With this change, other requests come first to a lock, a pool or the loop, and this request waits longer. In a real run the order can stay as it was.', now, Math.min(low, was));
+      if (calls) return out('bound', 'The lower saving: only the waits inside the calls go. The higher: also the steps of the runtime for each call. Some of those steps are work of the recorder.', now, low);
       if (est) return out('bound', 'An I/O call on the path of this request has no recorded end. If it ended when the estimate says, its callback waited in the queue of the loop: the lower time. If it ended later: the higher.', now, low);
       if (took && low < now - EPS) return out('bound', 'This request now comes to a home-made lock or pool at another time. It may get it with no wait: the lower time. Or wait as before: the higher.', now, low);
       if (overflow) return out('bound', 'A hold that did not wait in the recording must wait now. No recorded node shows what that delays.', now, low);

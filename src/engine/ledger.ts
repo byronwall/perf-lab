@@ -2,7 +2,7 @@
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
 import { GUESS, type Recording, type Id, type Us, type Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, spot, type Graph, type Cause } from './graph.ts';
+import { inStep, inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, spot, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -166,7 +166,14 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       if (K.t1 > Math.max(a, lo) && K.t1 < t && K.t0 >= a - 1000 && nodes[node].io && (nodes[node].io!.kind === 'net' || nodes[node].io!.kind === 'child')) { onThread(K.t1, node, th, -1, 1); lo = t; break; }
     }
     const stall = lo < t ? pieces(g, th, Math.max(lo, a), t).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0) : 0;
-    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : g.ioHow[node] > 1 ? 'inferred' : 'measured', stall);
+    // Nothing says when a file call ended while its thread was busy. Where that thread ran the root's own code, and not the steps of a
+    // call, the time stays when the call is gone: it is time behind that code, at most.
+    if (stall && g.callOf[node] >= 0) for (const p of pieces(g, th, Math.max(lo, a), t).reverse()) if (p.kind === 1 && p.t1 - p.t0 >= DUST && nodes[runs[p.id].node].root === nodes[node].root && !inStep(g, runs[p.id].node, p.t0)) {
+      put(p.t1, waitCause(g, node), node, -1, own(node), 'bound', t - p.t1);
+      put(p.t0, 'self', node, th, own(runs[p.id].node), 'bound');
+    }
+    const rest = Math.min(stall, Math.max(0, t - Math.max(lo, a)));
+    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : g.ioHow[node] > 1 ? 'inferred' : 'measured', rest);
   };
   /** Adds [a, t] as a wait for hold h, split at each change of who had the resource. The culprit is the holder that lets go next. */
   const held = (a: Us, node: Id, h: Id) => {
