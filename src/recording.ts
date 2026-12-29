@@ -65,6 +65,8 @@ export type Root = {
   last: Id;
   failed: boolean;
   attrs: Record<string, string | number>;
+  /** In a page: how many requests it sent. Its waits do not say that, for two can wait for one request, and nobody waits for some. */
+  sent?: number;
   /** The root that caused this one from another process. */
   parent: Id;
 };
@@ -146,7 +148,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
  *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
 

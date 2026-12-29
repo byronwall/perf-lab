@@ -70,6 +70,7 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     for (const [k, t, n, pipe] of p.messages?.sent ?? []) (sent.get(k) ?? sent.set(k, []).get(k)!).push({ pid: p.pid, t: at(t), node: id('node', n), pipe });
     for (const [k, t, n] of p.messages?.got ?? []) got.push({ key: k, pid: p.pid, t: at(t), node: id('node', n) });
     for (const t of p.threads) out.threads.push(t);
+    for (const [ref, i] of Object.entries(p.refs ?? {})) rootAt.set(`${key}:${ref}`, i + o.root);
     p.roots.forEach((r, i) => { rootAt.set(`${key}:${i}`, i + o.root); if (r.kind === 'command') rootAt.set(`${key}:command`, i + o.root); if (p.parents[i]) wants.push([i + o.root, p.parents[i]]); out.roots.push({ ...r, t0: at(r.t0), t1: at(r.t1), first: id('node', r.first), last: id('node', r.last), parent: -1 }); });
     for (const n of p.nodes) out.nodes.push({ ...n, init: at(n.init), settled: at(n.settled), creator: id('node', n.creator), trigger: id('node', n.trigger), settler: id('node', n.settler), root: id('root', n.root), stack: id('stack', n.stack), ...(n.hold === undefined ? {} : { hold: id('hold', n.hold) }), ...(n.io?.done === undefined ? {} : { io: { ...n.io, done: at(n.io.done) } }) });
     for (const r of p.runs) out.runs.push({ ...r, node: id('node', r.node), thread: id('thread', r.thread), t0: at(r.t0), t1: at(r.t1) });
