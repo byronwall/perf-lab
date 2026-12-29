@@ -63,7 +63,7 @@ const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
 /** A function on the path of a root with all that it calls. `deep`: the function in it that has most of the time. `callers`: when several parts of the program call it, their names. */
-type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[]; /** Time of other listed functions inside it, which is its time here. */ parts: { frame: Id; us: number }[]; /** Its time inside others, which is not in `us`. */ inside: { frame: Id; us: number }[] };
+type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[]; /** Its time that it shares with other listed functions: they call it, or it calls them. */ parts: { frame: Id; us: number; calls: boolean }[]; /** Time that it shares with others and that is theirs, so not in `us`. `calls`: it calls the other one. */ inside: { frame: Id; us: number; calls: boolean }[] };
 type Group = { kind: Kind; key: string; /** Loop: for each root, each of its callbacks that ran late (by its run), and how long it waited behind this culprit. */ delays: Map<Id, Map<Id, Us>>; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us, Id][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; /** `total` by how it is known: measured, inferred, bound. */ kn: [Us, Us, Us]; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: up to 12, fewer for a large recording (about 1.2 million runs in all). */ replays?: number } = {}): Finding[] {
@@ -193,23 +193,37 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (T > 0) walk(0, -1);
     // No time is in two findings. Of the listed functions on a stack, the one with the most time has it, and the others are parts of that one there.
     // A function that is nearly all of a larger one is listed in place of it.
-    const on: [listed: Id[], us: Us][] = [], among = new Set(out.map(p => p.frame));
+    // All that is said of a finding comes from the stacks that it has, not from all stacks of its function.
+    type Stack = { fns: Id[]; us: Us };
+    const on: Stack[] = [], among = new Set(out.map(p => p.frame));
     const down = (v: number, above: Id[]) => {
-      const f = frame[v], now = among.has(f) && !above.includes(f) ? [...above, f] : above, self = incl[v] - kids[v].reduce((a, c) => a + incl[c], 0);
-      if (now.length && self > 0) on.push([now, self]);
-      for (const c of kids[v]) down(c, now);
+      const f = frame[v], fns = f < 0 || above.includes(f) ? above : [...above, f], us = incl[v] - kids[v].reduce((a, c) => a + incl[c], 0);
+      if (us > 0 && fns.some(x => among.has(x))) on.push({ fns, us });
+      for (const c of kids[v]) down(c, fns);
     };
     down(0, []); out.sort((a, b) => b.us - a.us);
-    const both = (a: Part, b: Part) => on.reduce((s, [l, us]) => l.includes(a.frame) && l.includes(b.frame) ? s + us : s, 0);
-    const top = out.filter((p, i) => !out.slice(i + 1).some(q => both(p, q) >= 0.8 * p.us));
-    for (const p of top) p.us = 0;
-    for (const [l, us] of on) {
-      const [first, ...rest] = top.filter(p => l.includes(p.frame)); if (!first) continue;
-      first.us += us;
-      for (const p of rest) { const x = first.parts.find(y => y.frame === p.frame); if (x) x.us += us; else first.parts.push({ frame: p.frame, us }); }
+    const both = (a: Part, b: Part) => on.reduce((s, x) => x.fns.includes(a.frame) && x.fns.includes(b.frame) ? s + x.us : s, 0);
+    const top = out.filter((p, i) => !out.slice(i + 1).some(q => both(p, q) >= 0.8 * p.us)), has = new Map(top.map(p => [p, [] as Stack[]]));
+    for (const x of on) { const p = top.find(p => x.fns.includes(p.frame)); if (p) has.get(p)!.push(x); }
+    for (const p of top) {
+      let l = has.get(p)!; p.us = l.reduce((s, x) => s + x.us, 0);
+      const others = new Map<string, { frame: Id; us: Us; calls: boolean }>(), before = (x: Stack) => x.fns.slice(0, x.fns.indexOf(p.frame) + 1);
+      for (const x of l) for (const q of top) if (q !== p && x.fns.includes(q.frame)) {
+        const calls = x.fns.indexOf(q.frame) < x.fns.indexOf(p.frame), k = `${q.frame}|${calls}`; (others.get(k) ?? others.set(k, { frame: q.frame, us: 0, calls }).get(k)!).us += x.us;
+      }
+      p.parts = [...others.values()].filter(x => x.us >= 0.05 * p.us).sort((a, b) => b.us - a.us);
+      p.callers = p.callers.filter(c => l.some(x => before(x).some(f => fnName(rec, f) === c)));
+      // How the calls come to it, and the function below it that has most of the time.
+      const ways = new Map<string, Us>(); for (const x of l) { const k = before(x).slice(-3).map(f => fnName(rec, f)).join(' → '); ways.set(k, (ways.get(k) ?? 0) + x.us); }
+      p.path = p.callers.length ? '' : [...ways].find(x => x[1] >= 0.8 * p.us)?.[0] ?? '';
+      p.deep = p.frame;
+      for (let d = 1; ; d++) {
+        const by = new Map<Id, Us>(); for (const x of l) { const f = x.fns[x.fns.indexOf(p.frame) + d]; if (f !== undefined) by.set(f, (by.get(f) ?? 0) + x.us); }
+        const most = [...by].find(x => x[1] >= 0.8 * p.us)?.[0]; if (most === undefined) break;
+        p.deep = most; l = l.filter(x => x.fns[x.fns.indexOf(p.frame) + d] === most);
+      }
     }
-    for (const p of top) p.parts = p.parts.filter(x => x.us >= 0.05 * p.us).sort((a, b) => b.us - a.us);
-    for (const p of top) p.inside = top.flatMap(q => q.parts.filter(x => x.frame === p.frame).map(x => ({ frame: q.frame, us: x.us })));
+    for (const p of top) p.inside = top.flatMap(q => q.parts.filter(x => x.frame === p.frame).map(x => ({ frame: q.frame, us: x.us, calls: x.calls })));
     return top.sort((a, b) => b.us - a.us);
   };
   /** The sampled time of one function, with what it calls, on the path between two times. */
@@ -505,8 +519,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
           const { path, callers, parts, inside } = paths.get(`${ex}|${fr}`)!;
-          for (const p of parts.slice(0, 3)) ev(`${ms(p.us)} of it is in ${frameText(rec, p.frame)}.`, { frame: p.frame });
-          for (const p of inside.slice(0, 2)) ev(`It has ${ms(p.us)} more inside ${fnName(rec, p.frame)}. That time is in the finding for ${fnName(rec, p.frame)}.`, { frame: p.frame });
+          for (const p of parts.filter(p => !p.calls).slice(0, 3)) ev(`${ms(p.us)} of it is in ${frameText(rec, p.frame)}.`, { frame: p.frame });
+          if (!callers.length && !path.includes('→')) for (const p of parts.filter(p => p.calls).slice(0, 3)) ev(`${ms(p.us)} of it is in calls from ${frameText(rec, p.frame)}.`, { frame: p.frame });
+          for (const p of inside.slice(0, 2)) ev(`${p.calls ? `It also calls ${fnName(rec, p.frame)}, for ${ms(p.us)}` : `It has ${ms(p.us)} more inside ${fnName(rec, p.frame)}`}. That time is in the finding for ${fnName(rec, p.frame)}.`, { frame: p.frame });
           ev(callers.length ? `${callers.slice(0, 3).join(', ')}${callers.length > 3 ? ` and ${callers.length - 3} more` : ''} call it, directly or through others.` : path.includes('→') ? `The calls go ${path}.` : '');
           const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
           ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);

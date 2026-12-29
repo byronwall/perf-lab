@@ -552,7 +552,7 @@ test('findings: a sample with no stack (only the frames of the recorder) counts 
 });
 
 /** One command whose samples have these stacks, by function name from the outside in, for so many ms each. */
-const cpu = (parts: [string, number][]) => {
+const evidence = (parts: [string, number][]) => {
   const total = parts.reduce((a, [, ms]) => a + ms, 0), b = builder(), r = b.root('job', 0, total), k = b.entry(r, 0), at = new Map<string, number>();
   b.run(k, 0, total); Object.assign(b.rec.roots[r], { kind: 'command', first: k, last: k });
   let t = 0;
@@ -560,12 +560,17 @@ const cpu = (parts: [string, number][]) => {
     const ids = stack.split(' ').map(n => at.get(n) ?? at.set(n, b.rec.frames.push({ name: n, file: 'a.mjs', line: at.size + 1, kind: 'own' }) - 1).get(n)!), s = b.rec.stacks.push(ids) - 1;
     for (const end = t + ms; t < end;) { t += 10; b.rec.samples.push({ thread: 0, t: t * 1000, us: 10_000, stack: s }); }
   }
-  return analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => f.title.replace(/.* in |\.$/g, ''));
+  return Object.fromEntries(analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => [f.title.replace(/.* in |\.$/g, ''), f.evidence.map(e => e.text).join(' ')]));
 };
+const cpu = (parts: [string, number][]) => Object.keys(evidence(parts));
 test('findings: a function whose time splits is the finding, not its parts, unless it is the whole program or one part is nearly all of it', () => {
   assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw']); // the parts of `plan` are its evidence: as findings, they would count its time twice
   // Part of `common` is inside `plan`. The rest is a finding of its own, with only that time.
   assert.deepEqual(cpu([['main plan common', 230], ['main plan parse', 400], ['main plan render', 310], ['main common', 550], ['main draw', 220]]), ['plan', 'common', 'draw']);
+  // Here `common` has all of its time, also what `plan` called. What is said of `plan` is only of its other time, which `second` called.
+  const said = evidence([['main plan common', 320], ['main second plan parse', 135], ['main second plan render', 125], ['main common', 470], ['main draw', 160]]);
+  assert.match(said.common, /320 ms of it is in calls from plan/); assert.doesNotMatch(said.common, /of it is in plan/);
+  assert.match(said.plan, /It also calls common, for 320 ms\./); assert.match(said.plan, /main → second → plan/); assert.doesNotMatch(said.plan, /Most of that/);
   assert.deepEqual(cpu([['main plan x find', 280], ['main plan y find', 270], ['main plan y', 50], ['main draw', 400]]), ['find', 'draw']);
   // Two callers of one function: the cost is in that function, not half in each caller.
   assert.deepEqual(cpu([['main left solve', 500], ['main right solve', 500]]), ['solve']);
