@@ -89,3 +89,18 @@ test('page: with --show, slides that a click stops are no part of the load, and 
 test('page: with --show, Ctrl-C keeps the recording of a page that is never quiet', { skip: !chrome && 'no Chrome', timeout: 12_000 }, async () => {
   assert.ok((await shown('/poll')).get('load /poll')! < 600);
 });
+
+test('streamed WebAssembly keeps its CPU samples separate from JavaScript', { skip: !chrome && 'no Chrome' }, async () => {
+  // A module with one exported loop, burn(n), delivered without a wasm:// URL.
+  const bytes = [0,97,115,109,1,0,0,0,1,5,1,96,1,127,0,3,2,1,0,7,8,1,4,98,117,114,110,0,0,10,16,1,14,0,3,64,32,0,65,1,107,34,0,13,0,11,11];
+  const data = 'data:application/wasm;base64,' + Buffer.from(bytes).toString('base64');
+  SHOWN['/module'] = `<script type="module">const {instance} = await WebAssembly.instantiateStreaming(fetch("${data}"));
+    function crunch() { instance.exports.burn(100000000) } crunch()</script>`;
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-wasm-'));
+  try {
+    await visit({ out: dir, url: `http://localhost:${(server.address() as { port: number }).port}/module`, steps: [] });
+    const rec = load(dir);
+    assert.ok(analyze(rec).hot().packs.some(p => p.name === 'WebAssembly' && p.us > 0));
+    assert.ok(rec.frames.every(f => !f.file.includes('base64,')));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
