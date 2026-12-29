@@ -38,7 +38,8 @@ function write(h, args) {
     if (types.isProxy(v)) return add(`P${id(v)};`);
     if (ArrayBuffer.isView(v) || types.isAnyArrayBuffer(v)) {
       const b = ArrayBuffer.isView(v) ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : Buffer.from(v); left -= b.length >> 3; if (left < 0) throw new Unreadable('its arguments are too large');
-      add(`B${Object.prototype.toString.call(v)}${b.length}:`); h.update(text); text = ''; return void h.update(b);
+      const kind = Object.getPrototypeOf(v), pooled = kind === Buffer.prototype && v.buffer.byteLength === Buffer.poolSize; // where a small Buffer is in the pool of Node is chance
+      add(`B${id(kind)}@${pooled ? '' : v.byteOffset}:${b.length}:`); h.update(text); text = ''; return void h.update(b);
     }
     const proto = Object.getPrototypeOf(v), plain = proto === Object.prototype || proto === null;
     if (Array.isArray(v) && proto === Array.prototype) add(`[${v.length}`);
@@ -90,10 +91,11 @@ function head(text, at) {
     if (text.slice(from, i).trim()) params.push(text.slice(from, i)); i++;
   } else { const m = /^[\w$]+/.exec(text.slice(i, i + 200)); if (!m) return; params = [m[0]]; i += m[0].length; }
   space(); const arrow = text.startsWith('=>', i); if (arrow) { i += 2; space(); }
-  if (text[i] === '{') { i++; space(); if (/^(?:[\w$]+\s*:\s*)?(?:while|do|for)\b/.test(text.slice(i, i + 100)) && !/^for\s*\([^;)]*;/.test(text.slice(i, i + 2000))) return { why: 'its code begins with a loop' }; } else if (!arrow) return;
+  if (text[i] === '{') { i++; space(); } else if (!arrow) return;
   if (!arrow) return { at: i, args: 'this, arguments' };
   // An arrow function has no `arguments`. A pattern such as `{ a, b }` is also an object with those parts.
   const names = params.map(p => p.trim()).map(p => /^(?:\.\.\.)?[\w$]+$/.test(p) ? p : /^([\w$]+)\s*=[^=>]/.exec(p)?.[1] ?? (/^[[{][^=]*$/.test(p) ? p : undefined));
+  if (params.some(p => /\]\s*:/.test(p))) return { why: 'a name in its parameters is computed, and to read it again would run code of the program' };
   return names.includes(undefined) ? { why: 'its parameters have default values in a pattern' } : { at: i, args: `undefined, [${names}]` };
 }
 
@@ -110,6 +112,9 @@ session.on('Debugger.scriptParsed', ({ params: s }) => {
       const { locations } = post('Debugger.getPossibleBreakpoints', { start: { scriptId: s.scriptId, lineNumber: l - 1, columnNumber: h.at - lines[l - 1] }, restrictToFunction: true });
       if (!locations.length) { kept[i].why = 'it has no place to count its calls'; return; }
       const { lineNumber, columnNumber } = locations[0];
+      // The first place where V8 can stop must be reached once in a call. In a loop, only the first value of `for (let i = 0; …)` is.
+      const at = lines[lineNumber] + columnNumber, before = text.slice(h.at, at), first = /^for\s*\((?:(?:let|var|const)\s+[\w$]+\s*=\s*)$/.test(before) || /^for\s*\(\s*$/.test(before.slice(before.search(/\bfor\b/))) && /^[\w$]+\s*=[^=]/.test(text.slice(at, at + 200));
+      if (!first && /\b(?:while|do|for)\b/.test(before)) { kept[i].why = 'its code begins with a loop'; return; }
       kept[i].points.push(post('Debugger.setBreakpoint', { location: { scriptId: s.scriptId, lineNumber, columnNumber }, condition: `globalThis[Symbol.for('perfly.repeats')](${i}, ${h.args})` }).breakpointId);
     } catch (e) { kept[i].why = e.message; }
   });
