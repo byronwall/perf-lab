@@ -42,14 +42,21 @@ export function packFiles(folder: string): { files: number; left: number; was: n
   return sum;
 }
 
-/** Joins the files of every process of one recording. Without `heaps`, it leaves out what the snapshots say. */
-export function load(folder: string, heaps = true): Recording {
+/** What each process wrote, with its name in the recording. */
+function read(folder: string): [string, ProcessFile][] {
   const files = filesOf(folder), text = (f: string): string => {
     try { const b = readFileSync(join(folder, f)); return (f.endsWith('.gz') ? gunzipSync(b) : b).toString(); } catch (e) { if (f.endsWith('.gz') || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return text(`${f}.gz`); } // packed since the folder was listed
   };
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
+  return files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]);
+}
+/** The processes as they were recorded, with places in the code that ran and not in its source. */
+export const processesOf = (folder: string): ProcessFile[] => read(folder).map(([, p]) => p);
+
+/** Joins the files of every process of one recording. Without `heaps`, it leaves out what the snapshots say. */
+export function load(folder: string, heaps = true): Recording {
+  const processes = read(folder);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const processes = files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]);
   nameFrames(folder, processes.map(([, p]) => p));
   const rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
   if (heaps) for (const [key, p] of processes) {
