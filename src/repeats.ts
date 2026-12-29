@@ -1,6 +1,6 @@
 /** Functions of the program that got the same arguments again. A recording has no arguments, so its command runs once more, with a count on the functions that took the most time. */
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ms } from './engine/index.ts';
@@ -8,7 +8,7 @@ import { load, processesOf } from './load.ts';
 import { placesOf, type Place } from './names.ts';
 import { quote, type Us } from './recording.ts';
 
-type Fn = { file: string; line: number; col: number; place: Place; /** Time in it and in what it calls, in the recording. */ us: number; };
+type Fn = { file: string; line: number; col: number; place: Place; /** Time in it and in what it calls, in the recording. */ us: number; /** When the last process that ran it ended. */ end: Us };
 /** A sample: its time, and the functions that it was in, the outermost first. */
 type In = [us: number, fns: Fn[]];
 export type Repeat = { name: string; file: string; line: number; calls: number; again: number; /** Calls whose arguments could not be compared. */ unread: number; us: number; /** The time of the repeats, if each call took the same time, without what the repeats of a function that calls it already have. */ repeatUs: number; /** The count ended early, so it is of the first calls only. */ stopped: boolean };
@@ -24,7 +24,7 @@ function heavy(dir: string): { fns: Fn[]; total: number; end: Us; samples: In[] 
     const on = new Set<Fn>(); total += s.us; samples.push([s.us, []]);
     for (const f of p.stacks[s.stack] ?? []) {
       const x = p.frames[f]; if (x.kind !== 'own' || x.def === undefined || x.col === undefined) continue;
-      const k = `${x.file}\t${x.line}\t${x.col}`, fn = by.get(k) ?? by.set(k, { file: x.file, line: x.line, col: x.col, place: place(x), us: 0 }).get(k)!;
+      const k = `${x.file}\t${x.line}\t${x.col}`, fn = by.get(k) ?? by.set(k, { file: x.file, line: x.line, col: x.col, place: place(x), us: 0, end: 0 }).get(k)!; fn.end = Math.max(fn.end, p.end);
       if (!on.has(fn)) { on.add(fn); fn.us += s.us; samples.at(-1)![1].push(fn); }
     }
   }
@@ -39,6 +39,9 @@ export async function repeats(dir: string, cmd: string[] | undefined, quiet: boo
     if (!again || dash < 0 || again.args[0] !== 'why' || again.args.slice(0, dash).some(a => /^--(drive|url|port|seconds)\b/.test(a))) throw new Error(`this runs a command that ends by itself. Give one that does the same work: perfly repeats ${quote(dir)} -- CMD...`);
     cmd = again.args.slice(dash + 1);
   }
+  // A function is found again by its line, so its file must be the one that was recorded.
+  const edited = [...new Set(fns.filter(f => statSync(f.file, { throwIfNoEntry: false })?.mtimeMs! * 1000 > f.end).map(f => f.file))];
+  if (edited.length) throw new Error(`${edited.map(f => f.split('/').at(-1)).join(', ')} changed after this recording, so its functions can be at other lines now. Record it again first: perfly why -- ${cmd.map(quote).join(' ')}`);
   const tmp = mkdtempSync(join(tmpdir(), 'perfly-repeats-')), ask = join(tmp, 'ask');
   try {
     writeFileSync(ask, JSON.stringify({ out: tmp, functions: fns.map(({ file, line, col, us }) => ({ file, line, col, most: us / SHORT })) }));

@@ -39,5 +39,8 @@ test('repeats: counts the calls with the same arguments, runs no code of the pro
     assert.ok(r.functions.reduce((s, f) => s + f.repeatUs, 0) <= r.total, 'no time is counted twice');
     assert.match(r.not.find(f => f.name === 'looped')!.why, /begins with a loop/);
     assert.equal(readFileSync(log, 'utf8'), '0 0 ', 'both runs did all the work, and nobody read the getter');
+    // After an edit, another function can be at the line of the recorded one.
+    writeFileSync(file, PROGRAM.replace('function plain', 'function other() {}\nfunction plain'));
+    assert.throws(() => run('repeats', rec), /program\.mjs changed after this recording/); assert.equal(readFileSync(log, 'utf8'), '0 0 ', 'it did not run');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
