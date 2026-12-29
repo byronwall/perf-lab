@@ -77,13 +77,13 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     out.resources.push(...p.resources);
     for (const h of p.holds) out.holds.push({ ...h, resource: id('resource', h.resource), root: id('root', h.root), stack: id('stack', h.stack), request: at(h.request), grant: at(h.grant), release: at(h.release) });
     for (const g of p.pauses) out.pauses.push({ ...g, before: g.before ?? -1, after: g.after ?? -1, thread: id('thread', g.thread), t0: at(g.t0), t1: at(g.t1) });
-    for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1), attrs: only(s.attrs, key), ...(s.stack === undefined ? {} : { stack: id('stack', s.stack) }) });
+    for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1), ...(s.t1 === p.end ? { atEnd: true } : {}), attrs: only(s.attrs, key), ...(s.stack === undefined ? {} : { stack: id('stack', s.stack) }) });
     for (const f of p.frames) out.frames.push(f);
     for (const s of p.stacks) out.stacks.push(s.map(f => f + o.frame));
     for (const s of p.samples) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
     for (const s of p.recorder ?? []) out.recorder.push({ ...s, thread: id('thread', s.thread), t: at(s.t) });
-    for (const m of p.memory) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
-    for (const x of p.allocs) out.allocs.push({ ...x, stack: id('stack', x.stack) });
+    for (const m of p.memory ?? []) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const x of p.allocs ?? []) out.allocs.push({ ...x, stack: id('stack', x.stack) });
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
@@ -107,6 +107,10 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
 }
 
 /** The version of a file and the key of a command are numbers of one process. With its name they are one thing in the recording. */
-const only = (a: Span['attrs'], key: string): Span['attrs'] => a?.v === undefined && a?.key === undefined ? a : { ...a, ...(a.v === undefined ? { key: `${key}.${a.key}` } : { v: `${key}.${a.v}` }) };
+function only(a: Span['attrs'], key: string): Span['attrs'] {
+  if (a?.io === 'fs' && a.v !== undefined) return { ...a, v: `${key}.${a.v}` };
+  if (a?.io === 'child' && a.key !== undefined) return { ...a, key: `${key}.${a.key}` };
+  return a;
+}
 
 export function saveInfo(folder: string, info: RunInfo) { writeFileSync(join(folder, 'run.json'), JSON.stringify(info, null, 1) + '\n'); }
