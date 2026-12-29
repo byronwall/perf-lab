@@ -2,7 +2,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromePath, visit } from '../src/browser.ts';
@@ -60,7 +60,8 @@ test('page: a loop of frames from the load is not a part of the load, and perfly
 test('page: jobs in the best order are no finding, and what a person types is not kept', { skip: !chrome && 'no Chrome' }, () => {
   assert.deepEqual(a.findings().filter(f => f.kind === 'workers').map(f => f.title), []);
   const names = a.rec.roots.map(r => r.name).filter(n => /in div|in s/.test(n)); assert.deepEqual([...new Set(names)], ['key press in div']);
-  assert.ok(a.rec.roots.some(r => r.name === 'click div'), 'the click on the box round the editor'); assert.ok(!a.rec.roots.some(r => /secret/.test(r.name)));
+  assert.ok(a.rec.roots.some(r => r.name === 'click div'), 'the click on the box round the editor'); for (const f of readdirSync(out).filter(f => f.endsWith('.json'))) assert.ok(!readFileSync(join(out, f), 'utf8').includes('secret'), `${f} has the text that was typed`);
+  for (const f of a.findings()) { const R = a.rec.roots[f.exemplar], took = R.t1 - R.t0; assert.ok(f.saving.worst <= took, `${f.title} saves ${f.saving.worst / 1000} ms of ${took / 1000}`); }
 });
 
 test('page: a question of the page gets a no until a step says yes, and a picture that the page made is no request', { skip: !chrome && 'no Chrome' }, () => {
