@@ -98,7 +98,7 @@ roots = []
 resources = []       # [name or None, site, fallback name, kind, capacity]
 open_holds = {}      # hold id -> [resource, entry]
 strings = {}         # type names
-ios = {}             # (kind, detail) -> id
+ios = {}             # (kind, detail, pid of the child) -> id
 stacks = {}          # (code id, instruction, ...) innermost first -> id
 SKIP, STOP = object(), object()
 codes = {}           # code id -> code, which keeps the id valid; SKIP for the recorder's own code, STOP where a stack ends
@@ -286,8 +286,9 @@ def text(s):
     return strings.setdefault(s, len(strings))  # a lost race only repeats an id, and dump() reads by id of the string kept
 
 
-def io_id(kind, detail):
-    key = (kind, detail)
+def io_id(kind, detail, pid=-1):
+    """`pid`: the child whose pipe is read. Reads of one child are one wait, not steps that could run together."""
+    key = (kind, detail, pid)
     i = ios.get(key)
     if i is None:
         with lock:
@@ -485,7 +486,7 @@ def waited(ts, t0, kind, type_, io=-1, settled=-1, settler=-1, settler_root=CMD,
             f = f.f_back
         attrs = {'blocks_loop': 1, 'site': f'{f.f_code.co_filename}:{f.f_lineno}'}
         if what:
-            attrs['kind'], attrs['detail'] = what
+            attrs['kind'], attrs['detail'] = what[:2]
         if hold >= 0:
             attrs['hold'] = hold
         spans.append((type_, root, ts.node, t0, t1, attrs))
@@ -523,7 +524,8 @@ def blocking(kind, type_, detail):
                 ts.hide = False
                 try:
                     if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
-                        n = waited(ts, t0, IO, type_, (kind, detail(a, k)))
+                        what = detail(a, k)  # a text, or a text and the pid of the child whose pipe this is
+                        n = waited(ts, t0, IO, type_, (kind, what) if isinstance(what, str) else (kind, *what))
                         if ts.got and n is not None:
                             ts.got[2] = n
                 except Exception as e:
@@ -1935,6 +1937,10 @@ def hook_subprocess(m):
                 if not sampling[0]:
                     start_sampler()
                 line, parts = command(a[0] if a else k['args'])
+                for f in (self.stdout, self.stderr):
+                    f = getattr(getattr(f, 'buffer', f), 'raw', f)
+                    if type(f).__name__ == 'Pipe':
+                        f.pid = self.pid
                 children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERFLY_OUT')))
             except Exception as e:
                 gap(f'{h}: {e!r}')
@@ -1945,6 +1951,32 @@ def hook_subprocess(m):
     patch(h, P, '__init__', init)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
+    attempt(h, hook_pipes, h, m, what)
+
+
+def hook_pipes(h, m, what):
+    """A read from the pipe of a child waits for the child. The file is C code that nobody can patch, so Popen opens a subclass of it."""
+    io = m.io
+    reads = blocking('child', 'subprocess', lambda a, k: (what(a, k), a[0].pid))
+
+    class Pipe(io.FileIO):
+        pid = -1
+        readinto = reads(io.FileIO.readinto)
+        read = reads(io.FileIO.read)
+        readall = reads(io.FileIO.readall)
+
+    class IO:
+        """The module io, as subprocess sees it."""
+        def __getattr__(self, name):
+            return getattr(io, name)
+
+        def open(self, file, mode='r', buffering=-1, *a, **k):
+            if mode != 'rb' or not isinstance(file, int) or a or k:
+                return io.open(file, mode, buffering, *a, **k)
+            raw = Pipe(file)
+            return raw if buffering == 0 else io.BufferedReader(raw, buffering if buffering > 1 else io.DEFAULT_BUFFER_SIZE)
+    m.io = IO()
+    patched.setdefault(h, []).append((m, 'io', io))
 
 
 # ---------------------------------------------------------------- network and databases
@@ -2674,8 +2706,10 @@ def write():
         o = {'kind': KINDS[r[KIND]], 'type': names.get(r[TYPE], ''), 'init': r[INIT], 'creator': at.get(r[CREATOR], -1), 'trigger': at.get(r[TRIGGER], -1),
              'root': root(r[ROOTCOL]), 'stack': stack_of(r[STACK]), 'settled': r[SETTLED], 'settler': at.get(r[SETTLER], -1), 'delay': r[DELAY]}
         if r[IOCOL] in io_names:
-            kind, detail = io_names[r[IOCOL]]
+            kind, detail, pid = io_names[r[IOCOL]]
             o['io'] = {'kind': kind, 'detail': detail}
+            if pid >= 0:
+                o['io']['child'] = pid
             if r[DONE] >= 0:
                 o['io']['done'] = r[DONE]
         if r[HOLD] in hold_at:
