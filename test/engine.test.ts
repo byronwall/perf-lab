@@ -563,6 +563,15 @@ const evidence = (parts: [string, number][]) => {
   return Object.fromEntries(analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => [f.title.replace(/.* in |\.$/g, ''), f.evidence.map(e => e.text).join(' ')]));
 };
 const cpu = (parts: [string, number][]) => Object.keys(evidence(parts));
+test('findings: a share that rests on few samples says so, and no samples is not called a missing CPU profile', () => {
+  const said = (n: number) => {
+    const b = builder(), r = b.root('job', 0, 100), k = b.entry(r, 0), st = b.frame('work'); b.run(k, 0, 100); Object.assign(b.rec.roots[r], { kind: 'command', first: k, last: k });
+    for (let i = 1; i <= n; i++) b.rec.samples.push({ thread: 0, t: ms(100 * i / n), us: ms(100 / n), stack: st });
+    const f = analyze(b.done()).findings().find(f => f.kind === 'own-code')!; return [...f.evidence.map(e => e.text), f.next].join(' ');
+  };
+  assert.match(said(0), /no samples of this code, too few to name a function/); assert.doesNotMatch(said(0), /Take a CPU profile/);
+  assert.match(said(4), /rests on 4 samples/); assert.doesNotMatch(said(100), /rests on/);
+});
 test('findings: work of no request that holds the loop for long is told, and is not called useless', () => {
   const said = (long: number, parts = 1) => {
     const b = builder(), n = b.entry(-1, 0), t = b.timer(-1, 0, 500, n), r = b.root('GET /', 100, 110), q = b.entry(r, 100);

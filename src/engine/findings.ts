@@ -63,7 +63,9 @@ const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
 /** A function on the path of a root with all that it calls. `deep`: the function in it that has most of the time. `callers`: when several parts of the program call it, their names. */
-type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[]; /** Its time that it shares with other listed functions: they call it, or it calls them. */ parts: { frame: Id; us: number; calls: boolean }[]; /** Time that it shares with others and that is theirs, so not in `us`. `calls`: it calls the other one. */ inside: { frame: Id; us: number; calls: boolean }[] };
+type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[]; /** Samples of the whole path: what the shares rest on. */ votes: number; /** Its time that it shares with other listed functions: they call it, or it calls them. */ parts: { frame: Id; us: number; calls: boolean }[]; /** Time that it shares with others and that is theirs, so not in `us`. `calls`: it calls the other one. */ inside: { frame: Id; us: number; calls: boolean }[] };
+/** With fewer samples than this, a share says little: at 9 samples, half can be a third or two thirds. */
+const FEW = 10;
 type Group = { kind: Kind; key: string; /** Loop: for each root, each of its callbacks that ran late (by its run), and how long it waited behind this culprit. */ delays: Map<Id, Map<Id, Us>>; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us, Id][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; /** `total` by how it is known: measured, inferred, bound. */ kn: [Us, Us, Us]; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: up to 12, fewer for a large recording (about 1.2 million runs in all). */ replays?: number } = {}): Finding[] {
@@ -124,7 +126,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   const paths = new Map<string, Part>();
   const byFunction = (L: Ledger): Part[] => {
     if (!samples.length) return [];
-    const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>();
+    const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>(); let votes = 0;
     for (const s of L.segs) {
       if ((s.cause !== 'run' && s.cause !== 'self') || s.via || s.thread < 0) continue;
       // Time behind the root's own callbacks is its code too. A segment that is the sum of many runs has only the part of them that the ledger gives it.
@@ -136,7 +138,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           if (offCpu(rec, samples[lo].stack)) continue;
           const us = part * (Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, t0));
           let v = 0;
-          incl[0] += us;
+          votes++; incl[0] += us;
           const st = rec.stacks[samples[lo].stack] ?? [];
           seen.clear();
           for (const x of st) if (rec.frames[x].kind === 'own' && !seen.has(g.fn[x])) { seen.add(g.fn[x]); all.set(g.fn[x], (all.get(g.fn[x]) ?? 0) + us); }
@@ -157,7 +159,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       if (h <= 0 || out.some(o => o.frame === frame[h])) return;
       const path: string[] = [];
       for (let k = h; k > 0 && path.length < 3; k = parent[k]) path.unshift(rec.frames[frame[k]].name);
-      out.push({ frame: frame[h], deep, us: all.get(frame[h])!, path: callers.length ? '' : path.join(' → '), callers, parts: [], inside: [] });
+      out.push({ frame: frame[h], deep, us: all.get(frame[h])!, path: callers.length ? '' : path.join(' → '), callers, votes, parts: [], inside: [] });
     };
     /** The function in which most of the time of two or more of these parts is: the outermost one, and the parts that call it. */
     const shared = (parts: number[]): { v: number; us: number; from: number[] } | undefined => {
@@ -539,10 +541,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
-          const { path, callers, parts, inside } = paths.get(`${ex}|${fr}`)!;
+          const { path, callers, votes, parts, inside } = paths.get(`${ex}|${fr}`)!;
           for (const p of parts.filter(p => !p.calls).slice(0, 3)) ev(`${ms(p.us)} of it is in ${frameText(rec, p.frame)}.`, { frame: p.frame });
           if (!callers.length && !path.includes('→')) for (const p of parts.filter(p => p.calls).slice(0, 3)) ev(`${ms(p.us)} of it is in calls from ${frameText(rec, p.frame)}.`, { frame: p.frame });
           for (const p of inside.slice(0, 2)) ev(`${p.calls ? `It also calls ${fnName(rec, p.frame)}, for ${ms(p.us)}` : `It has ${ms(p.us)} more inside ${fnName(rec, p.frame)}`}. That time is in the finding for ${fnName(rec, p.frame)}.`, { frame: p.frame });
+          ev(votes < FEW ? `This rests on ${plural(votes, 'sample')}, so the share is rough. Record more of the same work to be sure.` : '');
           ev(callers.length ? `${callers.slice(0, 3).join(', ')}${callers.length > 3 ? ` and ${callers.length - 3} more` : ''} call it, directly or through others.` : path.includes('→') ? `The calls go ${path}.` : '');
           const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
           ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
@@ -589,11 +592,14 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         if (at) ev(`Samples put ${Math.round(100 * at.share)}% of the CPU time ${of} in ${at.where}${at.pack ? `, in ${at.pack}` : ''}.`);
         else if (big.length) ev(`Samples split the CPU time ${of}: ${list(big)}.`);
         if (h.recorder && h.recorder >= 0.05 * h.sampled) ev(`perfly itself worked for ${ms(h.recorder)} ${whole ? of : 'in that stretch'}. That is not counted as own code.`);
+        // Samples that the stretch has: with none or a few, no function can be named.
+        const n0 = samples.filter(y => threads.includes(y.thread) && y.t > (whole ? 0 : a) && y.t <= (whole ? rec.meta.end : b)).length, few = n0 >= FEW ? 'No function of the program is in the samples of this code.' : `Record more of the same work, such as many times in one run. This one has ${n0 ? `only ${plural(n0, 'sample')}` : 'no samples'} of this code, too few to name a function.`;
+        if (n0 && n0 < FEW && (at || big.length)) ev(`This rests on ${plural(n0, 'sample')}, so the shares are rough. Record more of the same work to be sure.`);
         const narrow = fn && fn.us >= 0.5 * (b - a) ? `Make ${fnName(rec, fn.frame)} do less, or call it less often. CPU is the path here.` : '', first = at ?? big[0];
         // In Python a thread that waits for work is off the CPU too, so there only the stretch of own code counts.
         const python = rec.threads[s.thread].runtime === 'python', wait = blocked(g, s.thread, whole && !python ? 0 : a, whole && !python ? rec.meta.end : b);
         if (wait && wait.us >= 0.05 * top.us) ev(`The thread waited for ${ms(wait.us)} in ${wait.where}. That is in this time, and it is not CPU time.`);
-        f.next = wait && wait.us > (first?.us ?? fn?.us ?? 0) ? `Shorten the wait in ${wait.where}. The thread does no work there for ${ms(wait.us)}.` : !whole && narrow || (first ? advice(first) : narrow || 'Take a CPU profile of this request. CPU is the path here.');
+        f.next = wait && wait.us > (first?.us ?? fn?.us ?? 0) ? `Shorten the wait in ${wait.where}. The thread does no work there for ${ms(wait.us)}.` : !whole && narrow || (first ? advice(first) : narrow || few);
         break;
       }
       case 'serial-awaits': {
