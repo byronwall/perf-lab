@@ -117,4 +117,8 @@ test('memory: RAM that native code or WebAssembly takes is told, with the functi
   const x = run('function grow() { const m = new WebAssembly.Memory({ initial: 800 }); new Uint8Array(m.buffer).fill(1); kept.push(m); }')!; // 52 MB each
   assert.ok(x && x.grew > 200 && x.grew < 400 && x.buffers > 200, JSON.stringify(x)); assert.equal(x.by, 'grow');
   assert.equal(run('function grow() { kept.push(Array.from({ length: 5_000_000 }, (_, i) => i + 0.5)); }'), undefined); // 40 MB each, on the heap
+  // A worker grows its heap by 300 MB in one step, and can tell it only after the step. The main thread sees the RAM grow before.
+  const at = (thread: number, t: number, rss: number, held: number) => ({ thread, t, rss: rss * 1e6, heap: held * 1e6, held: held * 1e6, buffers: 0 }), thread = { name: '', pid: 1, runtime: 'node', loop: true };
+  const of = (last: number) => outside({ threads: [thread, thread], samples: [], stacks: [], frames: [], memory: [at(0, 0, 60, 10), at(1, 1, 70, 10), at(0, 2, 200, 10), at(0, 3, 360, 10), at(1, 4, 370, last), at(0, 5, 370, 10)] } as unknown as Recording);
+  assert.equal(of(310), undefined); assert.ok(of(10)!.grew > 250e6);
 });

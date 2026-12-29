@@ -138,7 +138,12 @@ export function outside(rec: Recording): { grew: number; buffers: number; frame:
   for (const m of [...rec.memory].sort((x, y) => x.t - y.t)) if (m.held !== undefined && m.rss >= 0) (pids.get(rec.threads[m.thread].pid) ?? pids.set(rec.threads[m.thread].pid, []).get(rec.threads[m.thread].pid)!).push(m);
   for (const l of pids.values()) {
     const heap = new Map<Id, number>(), more = new Map<Id, number>(), sum = (m: Map<Id, number>) => [...m.values()].reduce((a, b) => a + b, 0);
-    const at = l.map(m => { heap.set(m.thread, m.held!); more.set(m.thread, m.buffers); return { m, out: m.rss - sum(heap), buffers: sum(more) }; });
+    // A thread that runs one long step tells its heap only after it, and the RAM of the process has that heap before. A reading of another
+    // thread in that time says nothing, so only times at which the heap of each thread is known count.
+    const unsure = l.map(() => false), last = new Map<Id, number>();
+    l.forEach((m, i) => { const k = last.get(m.thread); if (Math.abs(m.held! - (k === undefined ? 0 : l[k].held!)) > 20e6) unsure.fill(true, (k ?? -1) + 1, i); last.set(m.thread, i); });
+    const at = l.map((m, i) => { heap.set(m.thread, m.held!); more.set(m.thread, m.buffers); return { m, out: m.rss - sum(heap), buffers: sum(more), known: !unsure[i] }; }).filter(x => x.known);
+    if (!at.length) continue;
     const top = at.reduce((a, b) => b.out > a.out ? b : a), grew = top.out - at[0].out;
     if (grew < 100e6 || grew < 0.4 * top.m.rss || grew <= (best?.grew ?? 0)) continue;
     // Each rise is of the innermost function that, with what it calls, has nearly all samples since the reading before: a step can do more than one thing.

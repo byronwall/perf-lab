@@ -564,13 +564,16 @@ const evidence = (parts: [string, number][]) => {
 };
 const cpu = (parts: [string, number][]) => Object.keys(evidence(parts));
 test('findings: work of no request that holds the loop for long is told, and is not called useless', () => {
-  const said = (long: number) => {
+  const said = (long: number, parts = 1) => {
     const b = builder(), n = b.entry(-1, 0), t = b.timer(-1, 0, 500, n), r = b.root('GET /', 100, 110), q = b.entry(r, 100);
     b.run(n, 0, 1); b.run(q, 100, 110); b.run(t, 500, 500 + long); Object.assign(b.rec.roots[r], { first: q, last: q });
-    b.rec.samples.push({ thread: 0, t: ms(110), us: ms(10), stack: b.frame('answer') }, { thread: 0, t: ms(500 + long), us: ms(long), stack: b.frame('rebuild') });
+    b.rec.samples.push({ thread: 0, t: ms(110), us: ms(10), stack: b.frame('answer') });
+    const rebuild = b.rec.stacks[b.frame('rebuild')][0], helper = (i: number) => b.rec.stacks[b.frame(`helper${i}`)][0];
+    for (let i = 1; i <= parts; i++) b.rec.samples.push({ thread: 0, t: ms(500 + long * i / parts), us: ms(long / parts), stack: b.rec.stacks.push(parts > 1 ? [rebuild, helper(i)] : [rebuild]) - 1 });
     return analyze(b.done()).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
   };
   assert.deepEqual(said(300), ['rebuild held the event loop for 300 ms, and no recorded request waited for it.']);
+  assert.deepEqual(said(300, 3), said(300)); // also when it is divided among functions, none of them long
   assert.match(said(20)[0], /^Do not optimize rebuild/);
 });
 test('findings: a function whose time splits is the finding, not its parts, unless it is the whole program or one part is nearly all of it', () => {

@@ -865,19 +865,42 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   else for (const r of runs) add(r.thread, spot(g, stackOf(g, r.node))?.frame ?? -1, r.t0, r.t1);
   let best = -1;
   for (const [fn, us] of total) if (us >= 0.05 * all && us >= 5000 && on.get(fn)! <= 0.02 * us && (best < 0 || us > total.get(best)!)) best = fn;
-  if (best < 0 || !n) return undefined;
-  const us = total.get(best)!, name = fnName(rec, best);
+  if (!n) return undefined;
   // Work of no request, such as a timer, holds the loop of a server. No recorded request came in that time. One that does waits for it.
-  const free = (r: Id) => r < 0 || rec.roots[r].kind === 'command', held = new Map<Id, Us>(); for (const s of samples) if (rec.threads[s.thread].loop && !offCpu(rec, s.stack) && rec.stacks[s.stack]?.some(f => g.fn[f] === g.fn[best])) { let lo = g.trAt[s.thread], hi = g.trAt[s.thread + 1]; while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].t1 < s.t) lo = m + 1; else hi = m; } if (lo < g.trAt[s.thread + 1] && runs[lo].t0 <= s.t && free(nodes[runs[lo].node].root)) held.set(lo, (held.get(lo) ?? 0) + s.us); }
-  const long = [...held].sort((a, b) => b[1] - a[1])[0], block = long && rec.roots.some(r => r.kind !== 'command') ? runs[long[0]].t1 - runs[long[0]].t0 : 0;
-  if (block >= 50_000 && long[1] >= 0.5 * block) return {
-    id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: block, inferred: 0, bound: 0 }, roots: [], exemplar: -1, at: [runs[long[0]].t0, runs[long[0]].t1], cost: [], weight: block / 10,
-    title: `${name} held the event loop for ${ms(block)}, and no recorded request waited for it.`,
-    evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU in all, ${Math.round(100 * us / all)}% of it.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'request')}, so no recorded request is slower for it.` }],
-    known: 'measured', how: 'The recorder timed the longest run. Samples name its function.', minor: false,
-    saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: `0 ms for the recorded requests. One that comes in that time waits up to ${ms(block)}.` },
-    limits: 'How often a request comes in that time is not known.', next: `Divide ${name} into short parts, or move it to a worker thread.`,
-  };
+  // Code that loads the program before its first request is not that: the server does not listen yet.
+  const first = Math.min(...rec.roots.filter(r => r.kind !== 'command').map(r => r.t0)), starts = (r: typeof runs[0]) => nodes[r.node].kind === 'entry' || nodes[r.node].kind === 'reaction' && r.t1 <= first;
+  let long = -1;
+  if (rec.roots.some(r => r.kind !== 'command')) runs.forEach((r, i) => {
+    const d = r.t1 - r.t0, root = nodes[r.node].root;
+    if (d < 50_000 || long >= 0 && d <= runs[long].t1 - runs[long].t0 || !rec.threads[r.thread].loop || root >= 0 && rec.roots[root].kind !== 'command' || starts(r)) return;
+    if (wins[r.thread].reduce((s, w) => s + Math.max(0, Math.min(w[1], r.t1) - Math.max(w[0], r.t0)), 0) <= 0.02 * d) long = i;
+  });
+  if (long >= 0) {
+    // From the start of the run, go down while one function has most of it. A helper that several functions call gives way to its caller.
+    const r = runs[long], block = r.t1 - r.t0, path: Id[] = [];
+    let l = samples.filter(s => s.thread === r.thread && s.t > r.t0 && s.t - s.us < r.t1 && !offCpu(rec, s.stack)).map(s => ({ us: s.us, fns: [...new Set((rec.stacks[s.stack] ?? []).filter(f => rec.frames[f].kind === 'own').map(f => g.fn[f]))] }));
+    const sum = l.reduce((s, x) => s + x.us, 0);
+    for (;;) {
+      const by = new Map<Id, number>(); for (const x of l) if (path.length < x.fns.length) by.set(x.fns[path.length], (by.get(x.fns[path.length]) ?? 0) + x.us);
+      const most = [...by].find(x => x[1] >= 0.8 * sum)?.[0]; if (most === undefined) break;
+      l = l.filter(x => x.fns[path.length] === most); path.push(most);
+    }
+    while (path.length > 1 && (g.callers.get(path.at(-1)!)?.size ?? 0) >= 2) path.pop();
+    const fn = path.at(-1);
+    if (fn !== undefined) {
+      const name = fnName(rec, fn), cpu = samples.reduce((s, x) => s + (!offCpu(rec, x.stack) && rec.stacks[x.stack]?.some(f => g.fn[f] === fn) ? x.us : 0), 0);
+      return {
+        id: '', key: `off-path-cpu|${frameKey(rec, fn)}`, kind: 'off-path-cpu', certain: { measured: block, inferred: 0, bound: 0 }, roots: [], exemplar: -1, at: [r.t0, r.t1], cost: [], weight: block / 10,
+        title: `${name} held the event loop for ${ms(block)}, and no recorded request waited for it.`,
+        evidence: [{ text: `${frameText(rec, fn)} and the code that it calls used ${ms(cpu)} of CPU in all, ${Math.round(100 * cpu / all)}% of it.`, frame: fn }],
+        known: 'measured', how: 'The recorder timed the longest run of no request. Samples name its function.', minor: false,
+        saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: `0 ms for the recorded requests. One that comes in that time waits up to ${ms(block)}.` },
+        limits: 'How often a request comes in that time is not known.', next: `Divide ${name} into short parts, or move it to a worker thread.`,
+      };
+    }
+  }
+  if (best < 0) return undefined;
+  const us = total.get(best)!, name = fnName(rec, best);
   return {
     id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: samples.length ? 0 : total.get(best)!, inferred: samples.length ? total.get(best)! : 0, bound: 0 }, roots: [], exemplar: -1, at: [0, 0], cost: [], weight: 0,
     title: `Do not optimize ${name}. It is ${Math.round(100 * us / all)}% of CPU and on no critical path.`,
