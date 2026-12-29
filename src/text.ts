@@ -1,10 +1,22 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
-import type { Recording } from './recording.ts';
+import type { cpuTable } from './engine/cpu.ts';
+import type { Recording, Us } from './recording.ts';
 import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
+
+export function cpuText({ sampled, native, rows }: ReturnType<typeof cpuTable>) {
+  const ms = (us: Us) => (us / 1000).toFixed(3).padStart(12);
+  const lines = [`Sampled CPU: ${(sampled / 1000).toFixed(3)} ms. Inclusive times overlap. Each stack counts once per function.`];
+  if (native) lines.push('Native thread samples can include waits and are excluded.');
+  if (!rows.length) lines.push('No sampled functions.');
+  else lines.push('   Share  Inclusive ms      Self ms      Wasm ms  Function  ←  Top caller');
+  for (const r of rows) lines.push([(100 * r.share).toFixed(2).padStart(7) + '%', ms(r.us), ms(r.self), ms(r.wasmUs),
+    r.where + (r.from ? '  ←  ' + r.from : '')].join('  '));
+  return lines.join('\n');
+}
 
 /** The causes of a set of totals, largest first, such as `timer 81%, own code 12%`. */
 function mix(totals: Record<string, number>, most = 3) {

@@ -2,7 +2,7 @@
  *  `whole` names only the user's functions, so a program that works in a library got no line at all.
  *  Each number is a sum of samples. Nothing here says what a change saves. */
 import { fnName, frameText, offCpu, recorderIn, type Graph } from './graph.ts';
-import type { Frame, Id, Us } from '../recording.ts';
+import type { Frame, Id, Recording, Us } from '../recording.ts';
 
 export type HotRow = {
   /** How far below the first row. A row is under the nearest row above it with a smaller depth. */ depth: number;
@@ -30,12 +30,22 @@ const LOADING = "Node's loading of modules", TYPES = "Node's removal of types", 
 /** A chain is one row while the next function has this part of the time of its first one. */
 const TOGETHER = 0.85, MOST = 10, WHOLE = 0.9;
 
-const wasm = (f: Pick<Frame, 'file'>) => f.file.startsWith('wasm://');
+export const wasm = (f: Pick<Frame, 'file'>) => f.file.startsWith('wasm://');
 export const packOf = (f: Frame): string => wasm(f) ? 'WebAssembly' : f.kind === 'own' ? '' : f.kind === 'sys' ? 'runtime' : (f.file.match(/.*(?:node_modules|site-packages)\/((?:@[^/]+\/)?[^/]+)\//)?.[1] ?? 'library');
 
 /** `at`: a frame, or -1 less the place in WORDS. */
 type Tree = { at: number; us: Us; wasmUs: Us; self: Us; kids: Map<number, Tree> };
 const word = (w: string) => -1 - WORDS.indexOf(w);
+
+/** A blocked thread and the recorder's own work do not consume program CPU.
+ * Keep the program's callback when a recorder hook passes the call on to it. */
+export function cpuStack(rec: Recording, stack: Id): Id[] | undefined {
+  if (offCpu(rec, stack)) return;
+  const all = rec.stacks[stack] ?? [], hook = (i: Id) => RECORDER.test(rec.frames[i].file);
+  const cut = all.findLastIndex(hook);
+  if (cut < 0) return all;
+  if (all.slice(cut + 1).some(i => rec.frames[i].kind !== 'sys')) return all.filter(i => !hook(i));
+}
 
 /** A stretch of time, such as the code of one request, and the threads in which to look. No threads: all. */
 export type Where = { threads?: Id[]; t0: Us; t1: Us };
@@ -66,12 +76,10 @@ export function hot(g: Graph, only?: Where): Hot {
   let sampled = 0, gc = 0, runtime = 0, loading = 0, native = 0;
   for (const s of rec.samples) {
     const us = !only ? s.us : only.threads && !only.threads.includes(s.thread) ? 0 : Math.min(s.t, only.t1) - Math.max(s.t - s.us, only.t0);
-    if (us <= 0 || offCpu(rec, s.stack)) continue;
-    if (isNative[s.thread]) { native += us; continue; }
-    const all = rec.stacks[s.stack] ?? [], cut = all.findLastIndex(i => RECORDER.test(file(i)));
-    // The recorder's own work: no code of the program is above its frame.
-    if (cut >= 0 && !all.slice(cut + 1).some(i => !sys(i))) continue;
-    const st = cut < 0 ? all : all.filter(i => !RECORDER.test(file(i))), leaf = rec.frames[st[st.length - 1]], py = python[s.thread];
+    if (us <= 0) continue;
+    if (isNative[s.thread]) { if (!offCpu(rec, s.stack)) native += us; continue; }
+    const st = cpuStack(rec, s.stack); if (!st) continue;
+    const leaf = rec.frames[st[st.length - 1]], py = python[s.thread];
     sampled += us;
     if (!leaf || leaf.name === '(program)') { runtime += us; continue; }
     if (leaf.name === '(garbage collector)') { gc += us; continue; }

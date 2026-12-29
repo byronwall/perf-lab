@@ -5,6 +5,7 @@ import { rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { load, packFiles } from './load.ts';
+import { cpuTable } from './engine/cpu.ts';
 import { spanGroups } from './spans.ts';
 import { size } from './memory.ts';
 import { quote } from './recording.ts';
@@ -15,7 +16,7 @@ import { analyze } from './engine/index.ts';
 import { hasPage, writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compare, compareText } from './compare.ts';
-import { heapText, overview, root, slow } from './text.ts';
+import { cpuText, heapText, overview, root, slow } from './text.ts';
 import { draw } from './picture.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
@@ -42,6 +43,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. Add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
+  perfly cpu DIR [--json]               Lists all sampled functions by inclusive CPU time, with self time, WebAssembly time and top caller.
   perfly spans DIR [ATTR...] [--json]    Counts recorded spans and sums their durations by name and optional attributes.
   perfly root DIR N                     Prints where the time of request N went, step by step.
   perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
@@ -132,6 +134,10 @@ try {
     await report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
+  else if (verb === 'cpu' && pos[0]) {
+    const table = cpuTable(load(pos[0]));
+    say(o.json ? JSON.stringify(table, null, 1) : cpuText(table));
+  }
   else if (verb === 'spans' && pos[0]) {
     const groups = spanGroups(load(pos[0]).spans, pos.slice(1));
     if (o.json) say(JSON.stringify(groups, null, 1));

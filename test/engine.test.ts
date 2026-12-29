@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { analyze, ledger, blocked, cohort, hot, parts, start, type Seg, type Change } from '../src/engine/index.ts';
 import { builder, oracle, ms } from './build.ts';
+import { cpuTable } from '../src/engine/cpu.ts';
 import { nameless } from '../src/page.ts';
 import { simulate, world, rng, type World, type Step, type Path } from './gen.ts';
 import type { Recording } from '../src/recording.ts';
@@ -565,16 +566,28 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
   };
   const h = analyze(rec).hot();
   assert.deepEqual([h.sampled, h.gc, h.runtime], [105, 10, 0]);
+  const table = cpuTable(rec);
+  assert.equal(table.sampled, h.sampled);
+  assert.deepEqual(table.rows.map(r => [r.name, r.us, r.self]), [
+    ['main', 95, 0], ['wrap', 95, 0], ['parse', 70, 10], ['scan', 60, 60], ['print', 25, 25], ['(garbage collector)', 10, 10]]);
+  assert.equal(table.rows.find(r => r.name === 'print')!.from, 'wrap (a.mjs:1)');
   for (const kind of ['own', 'sys'] as const) {
     const module = analyze({ ...rec, frames: [...rec.frames, f('wasm-function[7]', 'wasm://wasm/123', kind)],
       stacks: [[0, 1, 2, 9], [8]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }, { thread: 0, t: 100, us: 40, stack: 1 }] }).hot();
     assert.deepEqual(module.packs.map(x => [x.name, x.us]), [['WebAssembly', 60], ['runtime', 40]]);
     assert.equal(start(module)?.where, 'wrap (a.mjs:1)');
   }
-  const split = analyze({ ...rec, frames: [...rec.frames, f('a', 'wasm://one', 'sys'), f('b', 'wasm://one', 'sys')],
+  const splitRec = { ...rec, frames: [...rec.frames, f('a', 'wasm://one', 'sys'), f('b', 'wasm://one', 'sys')],
     stacks: [[0, 1, 2, 9], [0, 1, 2, 10], [8]], samples: [{ thread: 0, t: 30, us: 30, stack: 0 },
-      { thread: 0, t: 60, us: 30, stack: 1 }, { thread: 0, t: 100, us: 40, stack: 2 }] }).hot();
+      { thread: 0, t: 60, us: 30, stack: 1 }, { thread: 0, t: 100, us: 40, stack: 2 }] };
+  const split = analyze(splitRec).hot();
+  assert.equal(cpuTable(splitRec).rows.find(r => r.name === 'wrap')!.wasmUs, 60);
   assert.equal(start(split)?.where, 'wrap (a.mjs:1)');
+  // Across awaits the same named caller appears on two lines. A sample with no stack still contributes to the denominator.
+  const resumed = cpuTable({ ...rec, frames: [...rec.frames, { ...rec.frames[0], line: 6 }],
+    stacks: [[9, 1], [0, 1], [4, 1]], samples: [20, 30, 40, 10].map((us, i) => ({ thread: 0, t: 100 * i, us, stack: i === 3 ? -1 : i })) });
+  const wrap = resumed.rows.find(r => r.name === 'wrap')!;
+  assert.deepEqual([wrap.share, wrap.from, wrap.fromUs], [0.9, 'main (a.mjs:1)', 50]);
   const loader = analyze({ ...rec, frames: [f('strip', 'node:internal/modules/typescript', 'sys'), f('wasm-function[7]', 'wasm://wasm/123', 'sys')],
     stacks: [[0, 1]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }] }).hot();
   assert.equal(loader.loading, 60);
@@ -593,6 +606,7 @@ test('CPU time: in Python two top-level loops are two places, and a generator ex
   const b = builder(); b.rec.threads[0].runtime = 'python'; b.rec.frames.push(f('<module>', 4), f('<module>', 5), f('<genexpr>', 7, 7), f('<genexpr>', 8, 7), f('<genexpr>', 9, 7), f('<module>', 7)); b.rec.stacks.push([0], [1], [5, 2], [5, 3], [5, 4]);
   b.rec.samples.push(...[15, 55, 10, 10, 10].map((us, i) => ({ thread: 0, t: 100 * (i + 1), us, stack: i })));
   const h = analyze(b.rec).hot();
+  assert.deepEqual(cpuTable(b.rec).rows.map(r => [r.line, r.us]), [[5, 55], [7, 30], [7, 30], [4, 15]]);
   assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us]), [[0, '<module> (a.py:5)', 55], [0, '<genexpr> (a.py:7)', 30], [0, '<module> (a.py:4)', 15]]);
   assert.equal(start(h)?.where, '<module> (a.py:5)');
 });
@@ -618,6 +632,9 @@ test('CPU time: work of Node has words, a function with two callers in one chain
   };
   const h = analyze(rec).hot();
   assert.deepEqual([h.sampled, h.loading, h.recorder], [200, 58, 50]);
+  const { rows } = cpuTable(rec);
+  assert.equal(rows.find(r => r.name === 'walk')!.us, 90); // The inner walk is on the same stack.
+  assert.deepEqual(rows.filter(r => r.name === '(anonymous)').map(r => r.us), [102, 40]);
   assert.deepEqual(h.rows.map(r => [r.depth, r.where, r.us]), [
     [0, 'the top-level code of modules', 142], [1, 'walk (a.mjs:1)', 90], [2, 'hit (a.mjs:1)', 60], [2, 'evaluate (a.mjs:1)', 30], [1, 'the function at b.mjs:1', 40],
     [0, "Node's loading of modules", 58], [1, "Node's removal of types", 28]]);
