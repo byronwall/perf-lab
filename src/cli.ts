@@ -5,6 +5,7 @@ import { rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { parseArgs } from 'node:util';
 import { load, packFiles } from './load.ts';
+import { spanGroups } from './spans.ts';
 import { size } from './memory.ts';
 import { quote } from './recording.ts';
 import { shown, step } from './drive.ts';
@@ -41,6 +42,7 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly explain DIR [--all] [--json]   Prints the findings of a recording again.
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. Add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
+  perfly spans DIR [ATTR...] [--json]    Counts recorded spans and sums their durations by name and optional attributes.
   perfly root DIR N                     Prints where the time of request N went, step by step.
   perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
   perfly compare BEFORE AFTER           Prints what was measured in both: calls, times and load of each kind of request, and what else was not the same.
@@ -130,6 +132,15 @@ try {
     await report(out);
   } else if (verb === 'explain' && pos[0]) explain(pos[0]);
   else if (verb === 'page' && pos[0]) { const file = writePage(pos[0], undefined, o.before); say(file); if (o.open) openFile(file); }
+  else if (verb === 'spans' && pos[0]) {
+    const groups = spanGroups(load(pos[0]).spans, pos.slice(1));
+    if (o.json) say(JSON.stringify(groups, null, 1));
+    else {
+      say('Completed   Open   Sum (µs)   Span and attributes (overlapping times add up)');
+      for (const g of groups) say([String(g.count).padStart(9), String(g.open).padStart(5), String(g.us).padStart(10),
+        JSON.stringify(g.name), ...Object.entries(g.attrs).map(([k, v]) => k + '=' + JSON.stringify(v))].join('  '));
+    }
+  }
   else if (verb === 'root' && pos[1]) say(root(analyze(load(pos[0])), +pos[1]));
   else if (verb === 'slow' && pos[1]) { const a = analyze(load(pos[0])), name = pos.slice(1).join(' '), text = slow(a, name); say(o.json ? JSON.stringify({ ...a.cohort(name), left: a.left(name) }, null, 1) : text); }
   else if (verb === 'compare' && (dash < 0 ? pos.length === 2 : pos.length && rest.length > dash + 1)) {
