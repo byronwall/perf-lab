@@ -82,8 +82,8 @@ export function merge(files: [string, ProcessFile][], info: RunInfo): Recording 
     for (const s of p.stacks) out.stacks.push(s.map(f => f + o.frame));
     for (const s of p.samples) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
     for (const s of p.recorder ?? []) out.recorder.push({ ...s, thread: id('thread', s.thread), t: at(s.t) });
-    for (const m of p.memory) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
-    for (const x of p.allocs) out.allocs.push({ ...x, stack: id('stack', x.stack) });
+    for (const m of p.memory ?? []) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const x of p.allocs ?? []) out.allocs.push({ ...x, stack: id('stack', x.stack) });
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);

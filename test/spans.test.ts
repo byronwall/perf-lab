@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spanGroups } from '../src/spans.ts';
@@ -20,6 +21,13 @@ test('the CLI keeps SDK keys and versions as supplied', () => {
     cli('why', '--out', out, '--', process.execPath, '--input-type=module', '-e',
       'import {span} from "./sdk/js/index.js"; span("probe",{key:"A",v:1},()=>{}); span("probe",{key:"A"},()=>{}); span("pending",()=>new Promise(()=>{}));');
     const groups = JSON.parse(cli('spans', out, 'key', '--json')).filter((g: { name: string }) => g.name === 'probe');
+    // Earlier recorders wrote spans before they collected memory or allocations.
+    const file = join(out, readdirSync(out).find(f => /^proc-.*\.json\.gz$/.test(f))!);
+    const old = JSON.parse(gunzipSync(readFileSync(file)).toString());
+    delete old.memory;
+    delete old.allocs;
+    writeFileSync(file, gzipSync(JSON.stringify(old)));
+    assert.deepEqual(JSON.parse(cli('spans', out, 'key', '--json')).filter((g: { name: string }) => g.name === 'probe'), groups);
     assert.equal(groups.length, 1);
     assert.equal(groups[0].count, 2);
     assert.deepEqual(groups[0].attrs, { key: 'A' });
