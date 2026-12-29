@@ -136,8 +136,8 @@ try {
     const groups = spanGroups(load(pos[0]).spans, pos.slice(1));
     if (o.json) say(JSON.stringify(groups, null, 1));
     else {
-      say('Completed   Open   Sum (µs)   Span and attributes (overlapping times add up)');
-      for (const g of groups) say([String(g.count).padStart(9), String(g.open).padStart(5), String(g.us).padStart(10),
+      say('Completed  Incomplete   Sum (µs)   Span and attributes (overlapping times add up)');
+      for (const g of groups) say([String(g.count).padStart(9), String(g.incomplete).padStart(10), String(g.us).padStart(10),
         JSON.stringify(g.name), ...Object.entries(g.attrs).map(([k, v]) => k + '=' + JSON.stringify(v))].join('  '));
     }
   }

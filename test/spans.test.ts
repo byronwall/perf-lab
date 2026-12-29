@@ -10,7 +10,7 @@ test('spans distinguish zero, text and missing attributes and exclude unfinished
   const span = { name: 'lookup', node: 0, parent: -1, root: 0, t0: 10, t1: 20 };
   const rows = spanGroups([{ ...span, attrs: { hit: 0 } }, { ...span, attrs: { hit: 0 }, t1: -1 },
     { ...span, attrs: { hit: '0' }, t1: 13 }, { ...span, attrs: {}, t1: 12 }], ['hit']);
-  assert.deepEqual(rows.map(g => [g.attrs.hit, g.count, g.open, g.us]), [[0, 1, 1, 10], ['0', 1, 0, 3], [null, 1, 0, 2]]);
+  assert.deepEqual(rows.map(g => [g.attrs.hit, g.count, g.incomplete, g.us]), [[0, 1, 1, 10], ['0', 1, 0, 3], [null, 1, 0, 2]]);
 });
 
 test('the CLI keeps SDK keys and versions as supplied', () => {
@@ -18,11 +18,13 @@ test('the CLI keeps SDK keys and versions as supplied', () => {
   const cli = (...args: string[]) => execFileSync(process.execPath, ['bin.js', ...args], { encoding: 'utf8' });
   try {
     cli('why', '--out', out, '--', process.execPath, '--input-type=module', '-e',
-      'import {span} from "./sdk/js/index.js"; span("probe",{key:"A",v:1},()=>{}); span("probe",{key:"A"},()=>{});');
+      'import {span} from "./sdk/js/index.js"; span("probe",{key:"A",v:1},()=>{}); span("probe",{key:"A"},()=>{}); span("pending",()=>new Promise(()=>{}));');
     const groups = JSON.parse(cli('spans', out, 'key', '--json')).filter((g: { name: string }) => g.name === 'probe');
     assert.equal(groups.length, 1);
     assert.equal(groups[0].count, 2);
     assert.deepEqual(groups[0].attrs, { key: 'A' });
+    const pending = JSON.parse(cli('spans', out, '--json')).find((g: { name: string }) => g.name === 'pending');
+    assert.deepEqual([pending.count, pending.incomplete, pending.us], [0, 1, 0]);
     assert.match(cli('spans', out, 'v'), /"probe"  v=1/);
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
