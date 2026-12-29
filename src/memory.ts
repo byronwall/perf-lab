@@ -140,8 +140,9 @@ export function outside(rec: Recording): { grew: number; buffers: number; frame:
     const heap = new Map<Id, number>(), more = new Map<Id, number>(), sum = (m: Map<Id, number>) => [...m.values()].reduce((a, b) => a + b, 0);
     // A thread that runs one long step tells its heap only after it, and the RAM of the process has that heap before. A reading of another
     // thread in that time says nothing, so only times at which the heap of each thread is known count.
-    const unsure = l.map(() => false), last = new Map<Id, number>();
-    l.forEach((m, i) => { const k = last.get(m.thread); if (Math.abs(m.held! - (k === undefined ? 0 : l[k].held!)) > 20e6) unsure.fill(true, (k ?? -1) + 1, i); last.set(m.thread, i); });
+    // Before a worker began, it had none.
+    const unsure = l.map(() => false), last = new Map<Id, number>(), pid = rec.threads[l[0].thread].pid, born = rec.nodes.filter(n => n.type === 'WORKER' && rec.threads[rec.runs.find(r => r.node === n.creator)?.thread ?? -1]?.pid === pid).map(n => n.init).sort((a, b) => a - b);
+    l.forEach((m, i) => { const k = last.get(m.thread); if (Math.abs(m.held! - (k === undefined ? 0 : l[k].held!)) > 20e6) { const nth = /^worker (\d+)$/.exec(rec.threads[m.thread].name)?.[1], t = k === undefined && nth ? born[+nth - 1] ?? 0 : 0; unsure.fill(true, k === undefined ? l.findIndex(x => x.t >= t) : k + 1, i); } last.set(m.thread, i); });
     const at = l.map((m, i) => { heap.set(m.thread, m.held!); more.set(m.thread, m.buffers); return { m, out: m.rss - sum(heap), buffers: sum(more), known: !unsure[i] }; }).filter(x => x.known);
     if (!at.length) continue;
     const top = at.reduce((a, b) => b.out > a.out ? b : a), grew = top.out - at[0].out;
