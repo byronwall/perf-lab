@@ -563,6 +563,16 @@ const evidence = (parts: [string, number][]) => {
   return Object.fromEntries(analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => [f.title.replace(/.* in |\.$/g, ''), f.evidence.map(e => e.text).join(' ')]));
 };
 const cpu = (parts: [string, number][]) => Object.keys(evidence(parts));
+test('findings: work of no request that holds the loop for long is told, and is not called useless', () => {
+  const said = (long: number) => {
+    const b = builder(), n = b.entry(-1, 0), t = b.timer(-1, 0, 500, n), r = b.root('GET /', 100, 110), q = b.entry(r, 100);
+    b.run(n, 0, 1); b.run(q, 100, 110); b.run(t, 500, 500 + long); Object.assign(b.rec.roots[r], { first: q, last: q });
+    b.rec.samples.push({ thread: 0, t: ms(110), us: ms(10), stack: b.frame('answer') }, { thread: 0, t: ms(500 + long), us: ms(long), stack: b.frame('rebuild') });
+    return analyze(b.done()).findings().filter(f => f.kind === 'off-path-cpu').map(f => f.title);
+  };
+  assert.deepEqual(said(300), ['rebuild held the event loop for 300 ms, and no recorded request waited for it.']);
+  assert.match(said(20)[0], /^Do not optimize rebuild/);
+});
 test('findings: a function whose time splits is the finding, not its parts, unless it is the whole program or one part is nearly all of it', () => {
   assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw']); // the parts of `plan` are its evidence: as findings, they would count its time twice
   // Part of `common` is inside `plan`. The rest is a finding of its own, with only that time.

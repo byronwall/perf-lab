@@ -867,12 +867,23 @@ function offPath(g: Graph, ledgers: Ledger[]): Finding | undefined {
   for (const [fn, us] of total) if (us >= 0.05 * all && us >= 5000 && on.get(fn)! <= 0.02 * us && (best < 0 || us > total.get(best)!)) best = fn;
   if (best < 0 || !n) return undefined;
   const us = total.get(best)!, name = fnName(rec, best);
+  // Work of no request, such as a timer, holds the loop of a server. No recorded request came in that time. One that does waits for it.
+  const free = (r: Id) => r < 0 || rec.roots[r].kind === 'command', held = new Map<Id, Us>(); for (const s of samples) if (rec.threads[s.thread].loop && !offCpu(rec, s.stack) && rec.stacks[s.stack]?.some(f => g.fn[f] === g.fn[best])) { let lo = g.trAt[s.thread], hi = g.trAt[s.thread + 1]; while (lo < hi) { const m = (lo + hi) >> 1; if (runs[m].t1 < s.t) lo = m + 1; else hi = m; } if (lo < g.trAt[s.thread + 1] && runs[lo].t0 <= s.t && free(nodes[runs[lo].node].root)) held.set(lo, (held.get(lo) ?? 0) + s.us); }
+  const long = [...held].sort((a, b) => b[1] - a[1])[0], block = long && rec.roots.some(r => r.kind !== 'command') ? runs[long[0]].t1 - runs[long[0]].t0 : 0;
+  if (block >= 50_000 && long[1] >= 0.5 * block) return {
+    id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: block, inferred: 0, bound: 0 }, roots: [], exemplar: -1, at: [runs[long[0]].t0, runs[long[0]].t1], cost: [], weight: block / 10,
+    title: `${name} held the event loop for ${ms(block)}, and no recorded request waited for it.`,
+    evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU in all, ${Math.round(100 * us / all)}% of it.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'request')}, so no recorded request is slower for it.` }],
+    known: 'measured', how: 'The recorder timed the longest run. Samples name its function.', minor: false,
+    saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: `0 ms for the recorded requests. One that comes in that time waits up to ${ms(block)}.` },
+    limits: 'How often a request comes in that time is not known.', next: `Divide ${name} into short parts, or move it to a worker thread.`,
+  };
   return {
     id: '', key: `off-path-cpu|${frameKey(rec, best)}`, kind: 'off-path-cpu', certain: { measured: samples.length ? 0 : total.get(best)!, inferred: samples.length ? total.get(best)! : 0, bound: 0 }, roots: [], exemplar: -1, at: [0, 0], cost: [], weight: 0,
     title: `Do not optimize ${name}. It is ${Math.round(100 * us / all)}% of CPU and on no critical path.`,
     evidence: [{ text: `${frameText(rec, best)} used ${ms(us)} of CPU.`, frame: best }, { text: `${ms(on.get(best)!)} of that is on the path of any of ${plural(n, 'request')}.` }],
     known: samples.length ? 'inferred' : 'measured', how: samples.length ? 'Samples are joined to the runs of each ledger.' : 'Runs are joined to each ledger.', minor: false,
     saving: { us: 0, worst: 0, verdict: 'replay', replayed: false, text: '0 ms for every recorded request, at any speed-up.' },
-    limits: 'No request waits for this code.', next: 'None. Ignore its rank in the flame graph.',
+    limits: 'No recorded request waits for this code.', next: 'None, if the time of requests is what matters. Ignore its rank in the flame graph.',
   };
 }

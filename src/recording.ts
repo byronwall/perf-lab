@@ -120,7 +120,7 @@ export type Frame = { name: string; file: string; line: number; kind: 'own' | 'l
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
 /** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
-export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
+export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number; /** What V8 took from the system for that heap, also where no object is now. */ held?: number };
 export type Alloc = { stack: Id; bytes: number };
 
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
