@@ -4,7 +4,7 @@ import { NEW_MEMORY, TO_RECORD, type Id, type Us, type Known } from '../recordin
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, handed, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
-import { advice, blocked, hot, parts, start, type Where } from './hot.ts';
+import { WHOLE, advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
 
@@ -62,6 +62,8 @@ export const RUNTIME = /^[A-Z0-9_]+$|^Timeout$|^Immediate$/;
 const WAITS = new Set<Cause>(['timer', 'net', 'fs', 'db', 'dns', 'child', 'io', 'threadpool']);
 const plural = (n: number, word: string) => `${n.toLocaleString('en-US')} ${word}${n === 1 ? '' : 's'}`;
 
+/** A function on the path of a root with all that it calls. `deep`: the function in it that has most of the time. `callers`: when several parts of the program call it, their names. */
+type Part = { frame: Id; deep: Id; us: number; path: string; callers: string[] };
 type Group = { kind: Kind; key: string; /** Loop: for each root, each of its callbacks that ran late (by its run), and how long it waited behind this culprit. */ delays: Map<Id, Map<Id, Us>>; /** Loop: each wait of each root, as thread, start, end. */ wins: Map<Id, [Id, Us, Us, Id][]>; /** Steps: the root that answered each, or -1. */ ans: Map<Id, Id[]>; codes: Set<Id>; per: Map<Id, { us: number; seg: Seg }>; /** `total` by how it is known: measured, inferred, bound. */ kn: [Us, Us, Us]; total: number; set: Set<Id>; nodes: Map<Id, Id[]>; doing: Map<Cause, number>; num: Map<Id, number[]>; /** For each waiting root: the time behind each other root. */ who: Map<Id, Map<Id, number>> };
 
 export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => Replay, opts: { /** How many findings get a replay. Default: up to 12, fewer for a large recording (about 1.2 million runs in all). */ replays?: number } = {}): Finding[] {
@@ -115,45 +117,78 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     return best;
   };
   /** Own code on the path of one root, by the user's function that samples show. Each entry is a function with all that it calls.
-   *  From the top of the stacks, go down while one function has most of the time. Where the time splits, each part is an entry.
+   *  From the top of the stacks, go down while one function has most of the time. Where the time splits, the function that holds all
+   *  the parts is an entry, unless it is nearly the whole program or one part is nearly all of it, and so is each part. When the parts spend their time in one
+   *  function that they all call, that function is the entry in place of them.
    *  A helper that several functions call gives way to its caller. */
-  const paths = new Map<string, string>();
-  const byFunction = (L: Ledger): { frame: Id; deep: Id; us: number; path: string }[] => {
+  const paths = new Map<string, Part>();
+  const byFunction = (L: Ledger): Part[] => {
     if (!samples.length) return [];
     const frame = [-1], parent: number[] = [-1], incl = [0], kids: number[][] = [[]], at = new Map<string, number>(), all = new Map<Id, number>(), seen = new Set<Id>();
     for (const s of L.segs) {
-      if (s.cause !== 'run' || s.via || s.thread < 0) continue;
-      const end = s.t1 + (s.ours ?? 0); let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
-      while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= s.t0) lo = m + 1; else hi = m; }
-      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < end; lo++) {
-        if (offCpu(rec, samples[lo].stack)) continue;
-        const us = Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, s.t0);
-        let v = 0;
-        incl[0] += us;
-        const st = rec.stacks[samples[lo].stack] ?? [];
-        seen.clear();
-        for (const x of st) if (rec.frames[x].kind === 'own' && !seen.has(g.fn[x])) { seen.add(g.fn[x]); all.set(g.fn[x], (all.get(g.fn[x]) ?? 0) + us); }
-        for (const x of st) {
-          const f = g.fn[x];
-          if (rec.frames[x].kind !== 'own' || frame[v] === f) continue;
-          const k = `${v}|${f}`;
-          let c = at.get(k);
-          if (c === undefined) { c = frame.push(f) - 1; parent.push(v); incl.push(0); kids.push([]); kids[v].push(c); at.set(k, c); }
-          incl[c] += us; v = c;
+      if ((s.cause !== 'run' && s.cause !== 'self') || s.via || s.thread < 0) continue;
+      // Time behind the root's own callbacks is its code too. A segment that is the sum of many runs has only the part of them that the ledger gives it.
+      const wins = s.span ? ranIn(g, s.thread, s.by.root, ...s.span) : [{ t0: s.t0, t1: s.t1 + (s.ours ?? 0) }], ran = wins.reduce((a, w) => a + w.t1 - w.t0, 0), part = s.span && ran ? Math.min(1, (s.t1 - s.t0) / ran) : 1;
+      for (const { t0, t1: end } of wins) {
+        let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
+        while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= t0) lo = m + 1; else hi = m; }
+        for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < end; lo++) {
+          if (offCpu(rec, samples[lo].stack)) continue;
+          const us = part * (Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, t0));
+          let v = 0;
+          incl[0] += us;
+          const st = rec.stacks[samples[lo].stack] ?? [];
+          seen.clear();
+          for (const x of st) if (rec.frames[x].kind === 'own' && !seen.has(g.fn[x])) { seen.add(g.fn[x]); all.set(g.fn[x], (all.get(g.fn[x]) ?? 0) + us); }
+          for (const x of st) {
+            const f = g.fn[x];
+            if (rec.frames[x].kind !== 'own' || frame[v] === f) continue;
+            const k = `${v}|${f}`;
+            let c = at.get(k);
+            if (c === undefined) { c = frame.push(f) - 1; parent.push(v); incl.push(0); kids.push([]); kids[v].push(c); at.set(k, c); }
+            incl[c] += us; v = c;
+          }
         }
       }
     }
-    const T = incl[0], out: { frame: Id; deep: Id; us: number; path: string }[] = [], scale = 1; // sampled time only: time with no sample is not shared out
-    const walk = (v: number, head: number) => {
-      const dom = kids[v].find(c => incl[c] >= 0.8 * incl[v]), sig = kids[v].filter(c => incl[c] >= 0.05 * T);
-      if (dom !== undefined) return walk(dom, head);
-      if (sig.length >= 2 && sig.reduce((a, c) => a + incl[c], 0) >= 0.6 * incl[v]) { for (const c of sig) walk(c, c); return; }
-      let h = head >= 0 ? head : v;
-      while (head < 0 && parent[h] > 0 && (g.callers.get(frame[h])?.size ?? 0) >= 2) h = parent[h];
+    const T = incl[0], out: Part[] = []; // sampled time only: time with no sample is not shared out
+    /** Adds the function at h. Its time is all of the function, from any caller. */
+    const add = (h: number, deep: Id, callers: string[] = []) => {
       if (h <= 0 || out.some(o => o.frame === frame[h])) return;
       const path: string[] = [];
       for (let k = h; k > 0 && path.length < 3; k = parent[k]) path.unshift(rec.frames[frame[k]].name);
-      out.push({ frame: frame[h], deep: frame[v], us: all.get(frame[h])! * scale, path: path.join(' → ') }); // all of the function, from any caller
+      out.push({ frame: frame[h], deep, us: all.get(frame[h])!, path: callers.length ? '' : path.join(' → '), callers });
+    };
+    /** The function in which most of the time of two or more of these parts is: the outermost one, and the parts that call it. */
+    const shared = (parts: number[]): { v: number; us: number; from: number[] } | undefined => {
+      const by = new Map<Id, { v: number; us: number; from: number[] }>();
+      for (const p of parts) {
+        const open = (v: number, above: Set<Id>) => {
+          for (const c of kids[v]) {
+            const f = frame[c], x = by.get(f) ?? by.set(f, { v: c, us: 0, from: [] }).get(f)!;
+            if (!above.has(f)) { x.us += incl[c]; if (!x.from.includes(p)) x.from.push(p); if (incl[c] > incl[x.v]) x.v = c; }
+            open(c, new Set(above).add(f));
+          }
+        };
+        open(p, new Set([frame[p]]));
+      }
+      const sum = parts.reduce((a, c) => a + incl[c], 0);
+      let best: { v: number; us: number; from: number[] } | undefined;
+      for (const x of by.values()) if (x.from.length >= 2 && x.us >= 0.8 * sum && (!best || x.us > best.us)) best = x;
+      return best;
+    };
+    const walk = (v: number, head: number) => {
+      const dom = kids[v].find(c => incl[c] >= 0.8 * incl[v]), sig = kids[v].filter(c => incl[c] >= 0.05 * T);
+      if (dom !== undefined) return walk(dom, head);
+      if (sig.length >= 2 && sig.reduce((a, c) => a + incl[c], 0) >= 0.6 * incl[v]) {
+        const h = head >= 0 ? head : v, one = shared(sig);
+        if (h > 0 && incl[h] < WHOLE * T && (one?.us ?? Math.max(...sig.map(c => incl[c]))) < 0.8 * incl[h]) add(h, frame[v]);
+        if (one) add(one.v, frame[one.v], one.from.map(c => fnName(rec, frame[c]))); else for (const c of sig) walk(c, c);
+        return;
+      }
+      let h = head >= 0 ? head : v;
+      while (head < 0 && parent[h] > 0 && (g.callers.get(frame[h])?.size ?? 0) >= 2) h = parent[h];
+      add(h, frame[v]);
     };
     if (T > 0) walk(0, -1);
     return out.sort((a, b) => b.us - a.us);
@@ -255,7 +290,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const ownAll = Math.max(1, ownKn[0] + ownKn[1] + ownKn[2]);
     if (longest && ownUs >= 2000 && ownUs >= 0.25 * E) {
       const fns = byFunction(L).filter(f => f.us >= Math.max(2000, 0.05 * E)).slice(0, 3);
-      for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, [0, f.us * (ownKn[0] + ownKn[1]) / ownAll, f.us * ownKn[2] / ownAll]); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f.path); }
+      for (const f of fns) { const x = hit('own-code', `${name}|${frameKey(rec, f.frame)}`, i, longest, [0, f.us * (ownKn[0] + ownKn[1]) / ownAll, f.us * ownKn[2] / ownAll]); x.num.set(i, [f.frame, f.deep, ownUs]); paths.set(`${i}|${f.frame}`, f); }
       if (!fns.length) hit('own-code', name, i, longest, [ownUs * ownKn[0] / ownAll, ownUs * ownKn[1] / ownAll, ownUs * ownKn[2] / ownAll]);
     }
 
@@ -450,8 +485,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.title = `${name} spends ${ms(top.us)} of ${ms(E)} in ${fname}.`;
           ev(`${frameText(rec, fr)} and the code that it calls are ${Math.round(100 * top.us / ownUs)}% of the own code on the path.`, { root: ex, frame: fr });
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
-          const path = paths.get(`${ex}|${fr}`) ?? '';
-          ev(path.includes('→') ? `The calls go ${path}.` : '');
+          const { path, callers } = paths.get(`${ex}|${fr}`)!;
+          ev(callers.length ? `${callers.slice(0, 3).join(', ')}${callers.length > 3 ? ` and ${callers.length - 3} more` : ''} call it, directly or through others.` : path.includes('→') ? `The calls go ${path}.` : '');
           const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
           ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
           ev(n > 1 ? `${plural(n, 'request')} spend ${ms(x.total)} there in all.` : '');
@@ -604,7 +639,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     }
     // Nothing says that this code or call can be faster, so the saving is given for each 10%. It ranks as if half could go.
     if (tenth.has(f)) { f.saving.us = x.total / 10; f.saving.worst = top.us / 10; }
-    f.weight = tenth.has(f) ? x.total / 2 : f.saving.us;
+    f.weight = tenth.has(f) || x.kind === 'gc' ? x.total / 2 : f.saving.us; // no fix takes all of the code or all of the pauses away: they rank by the same part
     const up = roots[ex].parent ?? -1;
     if (up >= 0 && x.kind !== 'unknown' && byRoot.get(up)?.segs.some(y => y.inside === ex)) ev(`${label(up)} waited for this request.`, { root: up });
     // The number is a sum over all the requests. It is as well known as its weakest part that is over 1% of it.

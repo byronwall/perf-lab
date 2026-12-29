@@ -551,6 +551,24 @@ test('findings: a sample with no stack (only the frames of the recorder) counts 
   assert.ok(f && f.saving.us > 0);
 });
 
+/** One command whose samples have these stacks, by function name from the outside in, for so many ms each. */
+const cpu = (parts: [string, number][]) => {
+  const total = parts.reduce((a, [, ms]) => a + ms, 0), b = builder(), r = b.root('job', 0, total), k = b.entry(r, 0), at = new Map<string, number>();
+  b.run(k, 0, total); Object.assign(b.rec.roots[r], { kind: 'command', first: k, last: k });
+  let t = 0;
+  for (const [stack, ms] of parts) {
+    const ids = stack.split(' ').map(n => at.get(n) ?? at.set(n, b.rec.frames.push({ name: n, file: 'a.mjs', line: at.size + 1, kind: 'own' }) - 1).get(n)!), s = b.rec.stacks.push(ids) - 1;
+    for (const end = t + ms; t < end;) { t += 10; b.rec.samples.push({ thread: 0, t: t * 1000, us: 10_000, stack: s }); }
+  }
+  return analyze(b.done()).findings().filter(f => f.kind === 'own-code').map(f => f.title.replace(/.* in |\.$/g, ''));
+};
+test('findings: a function whose time splits comes before its parts, unless it is the whole program or one part is nearly all of it', () => {
+  assert.deepEqual(cpu([['main plan a', 220], ['main plan b', 200], ['main plan c', 180], ['main draw', 400]]), ['plan', 'draw', 'a']);
+  assert.deepEqual(cpu([['main plan x find', 280], ['main plan y find', 270], ['main plan y', 50], ['main draw', 400]]), ['find', 'draw']);
+  // Two callers of one function: the cost is in that function, not half in each caller.
+  assert.deepEqual(cpu([['main left solve', 500], ['main right solve', 500]]), ['solve']);
+});
+
 test('CPU time: every kind of code has a row, a chain is one row, and the parts add up to the samples', () => {
   const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
   const rec: Recording = {
