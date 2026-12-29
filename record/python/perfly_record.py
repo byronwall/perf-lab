@@ -287,7 +287,7 @@ def text(s):
 
 
 def io_id(kind, detail, pid=-1):
-    """`pid`: the child whose pipe is read. Reads of one child are one wait, not steps that could run together."""
+    """`pid`: the child of a wait. All waits for one child, for its end or for its next output, are one wait, not steps that could run together."""
     key = (kind, detail, pid)
     i = ios.get(key)
     if i is None:
@@ -524,7 +524,7 @@ def blocking(kind, type_, detail):
                 ts.hide = False
                 try:
                     if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
-                        what = detail(a, k)  # a text, or a text and the pid of the child whose pipe this is
+                        what = detail(a, k)  # a text, or a text and the pid of the child that it waits for
                         n = waited(ts, t0, IO, type_, (kind, what) if isinstance(what, str) else (kind, *what))
                         if ts.got and n is not None:
                             ts.got[2] = n
@@ -1947,7 +1947,7 @@ def hook_subprocess(m):
         return __init__
 
     def what(a, k):
-        return children.get(a[0].pid, ('a child process',))[0]
+        return children.get(a[0].pid, ('a child process',))[0], a[0].pid
     patch(h, P, '__init__', init)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
@@ -1957,7 +1957,7 @@ def hook_subprocess(m):
 def hook_pipes(h, m, what):
     """A read from the pipe of a child waits for the child. The file is C code that nobody can patch, so Popen opens a subclass of it."""
     io = m.io
-    reads = blocking('child', 'subprocess', lambda a, k: (what(a, k), a[0].pid))
+    reads = blocking('child', 'subprocess', what)
 
     class Pipe(io.FileIO):
         pid = -1

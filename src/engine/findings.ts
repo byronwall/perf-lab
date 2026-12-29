@@ -290,7 +290,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (L.open || E <= 0 || server(i)) continue;
     let longest: Seg | undefined;
     const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us] }>(), pipes = new Map<number, { us: number; kn: Kn; seg: Seg; nodes: Set<Id> }>();
-    /** One node for all the reads of one child. */
+    /** One node for all the waits for one child. */
     const one = (n: Id): Id => { const c = nodes[n]?.io?.child, m = c === undefined ? undefined : pipes.get(c); return m ? m.nodes.values().next().value! : n; };
     for (const s of L.segs) {
       if (s.cause === 'process') continue; // a message from another process: see `workers`
@@ -319,7 +319,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       else if (s.cause === 'run' && s.root === i) { if (!longest || s.t1 - s.t0 > longest.t1 - longest.t0) longest = s; }
       else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) {
         const c = nodes[s.node]?.io?.child;
-        if (c !== undefined) { // reads from the pipe of one child: one wait for that child, in parts
+        if (c !== undefined) { // waits for the output or the end of one child: one wait for that child, in parts
           const d = s.t1 - s.t0, m = pipes.get(c) ?? pipes.set(c, { us: 0, kn: [0, 0, 0], seg: s, nodes: new Set() }).get(c)!;
           m.us += d; m.kn[KN[s.known]] += d; m.nodes.add(s.node); if (d > m.seg.t1 - m.seg.t0) m.seg = s;
         }
@@ -655,9 +655,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       }
       case 'slow-wait': {
         const node = x.nodes.get(ex)![0], pipe = nodes[node].io?.child !== undefined, reads = x.nodes.get(ex)!.length;
-        f.title = s.cause === 'timer' ? `${name} sleeps ${ms(top.us)} of ${ms(E)}${where(node) ? ` in ${where(node)}` : ''}.` : `${name} waits ${ms(top.us)} of ${ms(E)} ${native(s) && s.cause === 'io' ? `in ${where(node) || 'one place'}` : `for one ${pipe ? 'child process to answer' : call(s)}`}.`;
+        f.title = s.cause === 'timer' ? `${name} sleeps ${ms(top.us)} of ${ms(E)}${where(node) ? ` in ${where(node)}` : ''}.` : `${name} waits ${ms(top.us)} of ${ms(E)} ${native(s) && s.cause === 'io' ? `in ${where(node) || 'one place'}` : `for one ${pipe ? 'child process' : call(s)}`}.`;
         const at = where(node), said = what(node);
-        ev(s.cause === 'timer' ? 'No code runs in a sleep.' : pipe ? `It reads the output of ${what(node)}. It waited in ${plural(reads, 'read')}.` : native(s) && said.startsWith('waits') ? `${at || 'A thread'} ${said}.` : `The call is ${said}.${native(s) && at && at !== said ? ` It comes from ${at}.` : ''}`, { root: ex, node, t0: s.t0, t1: s.t1 });
+        ev(s.cause === 'timer' ? 'No code runs in a sleep.' : pipe ? `The child is ${what(node)}.${reads > 1 ? ` It waited for it in ${reads} calls.` : ''}` : native(s) && said.startsWith('waits') ? `${at || 'A thread'} ${said}.` : `The call is ${said}.${native(s) && at && at !== said ? ` It comes from ${at}.` : ''}`, { root: ex, node, t0: s.t0, t1: s.t1 });
         ev(s.stall >= 0.01 * top.us ? `Up to ${ms(s.stall)} of it may be time in a busy loop's queue.` : '');
         ev(s.cause === 'net' ? 'No recorded process answered this call, so what it did inside is not known. Record the server with it to see.' : '');
         ev(n > 1 ? `${plural(n, 'request')} waited ${ms(x.total)} in all.` : '');

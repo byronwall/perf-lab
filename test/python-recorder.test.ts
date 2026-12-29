@@ -258,6 +258,9 @@ p.stdin.close(); p.wait()
   assert.equal(one.first.kind, 'slow-wait', one.first.title); // not "start its four answers together"
   const four = run(`for i in range(4): print(subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(.1); print(1)'], stdout=P).stdout.read())
 `);
+  // Its first output, then its end: still one child.
+  const end = run(`p = subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(.12); print(1, flush=True); time.sleep(.22)'], stdout=P); print(p.stdout.readline(), p.wait())\n`);
+  assert.equal(end.first.kind, 'slow-wait', end.first.title);
   assert.equal(four.first.kind, 'serial-awaits', four.first.title);
   assert.ok(four.child > 0.8 && four.first.saving.us > 200_000, `${four.child} ${four.first.saving.us}`);
 });
