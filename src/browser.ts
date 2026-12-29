@@ -126,7 +126,12 @@ export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any
   const laneOf = new Map(lanes.map((l, i) => [l.tid, i]));
   const frames: Frame[] = [], stacks: Id[][] = [], fid = new Map<string, Id>(), sid = new Map<string, Id>(), here = new URL(url).origin;
   const place = placer(more.names);
-  const frame = (name0: string, file0: string, line0: number, col: number, kind?: Frame['kind']) => { const { name, file, line } = place(name0, file0, line0, col), f = file.replace(here, '').replace(/\?.*$/, '') || '', g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: kind ?? (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension|rolldown\/runtime|vite\/(preload|modulepreload)|^webpack\//.test(file) ? 'lib' : 'own') }) - 1); return i; };
+  const frame = (name0: string, file0: string, line0: number, col: number, codeType?: string) => {
+    const { name, file, line } = place(name0, file0, line0, col);
+    // Streaming gives Chrome a resource URL. Keep the code type after removing data URLs and query strings.
+    const path = file.replace(here, '').replace(/\?.*$/, '') || '';
+    const f = codeType === 'wasm' && !path.startsWith('wasm://') ? 'wasm://' + (path || 'module') : path;
+    const g = f.endsWith('/') ? `${f}(page)` : f, k = `${name}\t${g}\t${line}`; let i = fid.get(k); if (i === undefined) fid.set(k, i = frames.push({ name: name || '(anonymous)', file: g, line, kind: (!file ? 'sys' : /node_modules|\/deps\/|^chrome-extension|rolldown\/runtime|vite\/(preload|modulepreload)|^webpack\//.test(file) ? 'lib' : 'own') }) - 1); return i; };
   const stackOf = (l: Id[]) => { const k = l.join(); let s = sid.get(k); if (s === undefined) sid.set(k, s = stacks.push(l) - 1); return s; };
   const drew = lanes.map(l => l.X.filter(e => RENDER[e.name] !== undefined || e.name === 'MajorGC' || e.name === 'MinorGC').map(e => ({ name: e.name, t0: ut(e.ts), t1: ut(e.ts + (e.dur ?? 0)), before: e.args?.usedHeapSizeBefore as number | undefined, after: e.args?.usedHeapSizeAfter as number | undefined }))), kinds = drew[0];
   const { nodes, runs, roots, spans, refs, loose, others } = steps(lanes, net, { doc: p.doc, page: p.url, start, end: us(p.end), ut, us, still: more.quiets.map(ms => Math.round(ms * 1000)).filter(t => t >= start), loaded: us(p.loaded),
@@ -134,7 +139,7 @@ export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any
 
   const samples: ProcessFile['samples'] = [], drawn = kinds.filter(e => RENDER[e.name]);
   // The functions, from the trace: it has them also for a worker that was stopped, and for a page that a link replaced.
-  const tree = new Map<number, Map<number, { f: { functionName: string; url?: string; lineNumber?: number; columnNumber?: number }; up?: number; stack?: Id }>>(), marks = new Map<number, { t: number; id: number }[]>(), begun = new Map<number, number>(), of = new Map<string | number, number>(); // a sampler has a thread of its own, so the id says whose samples they are
+  const tree = new Map<number, Map<number, { f: { functionName: string; codeType?: string; url?: string; lineNumber?: number; columnNumber?: number }; up?: number; stack?: Id }>>(), marks = new Map<number, { t: number; id: number }[]>(), begun = new Map<number, number>(), of = new Map<string | number, number>(); // a sampler has a thread of its own, so the id says whose samples they are
   for (const e of events.filter(e => e.pid === mark.pid && (e.name === 'Profile' || e.name === 'ProfileChunk')).sort((a, b) => +(b.name === 'Profile') - +(a.name === 'Profile') || a.ts - b.ts)) {
     const d = e.args?.data; if (e.name === 'Profile') of.set(e.id!, e.tid); const lane = of.get(e.id!)!; if (!laneOf.has(lane)) continue;
     if (e.name === 'Profile') { begun.set(lane, d.startTime); tree.set(lane, new Map()); marks.set(lane, []); continue; }
@@ -144,7 +149,7 @@ export function build(p: Taken, events: Ev[], net: Net[], url: string, made: any
   }
   for (const [tid, M] of marks) {
     const T = tree.get(tid)!, thread = laneOf.get(tid)!; M.sort((a, b) => a.t - b.t);
-    const way = (id: number): Id => { const n = T.get(id); if (!n) return -1; if (n.stack !== undefined) return n.stack; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = T.get(q)?.up) { const f = T.get(q)?.f; if (f && f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url ?? '', (f.lineNumber ?? -1) + 1, (f.columnNumber ?? -1) + 1)); } return n.stack = stackOf(l); };
+    const way = (id: number): Id => { const n = T.get(id); if (!n) return -1; if (n.stack !== undefined) return n.stack; const l: Id[] = []; for (let q: number | undefined = id; q !== undefined; q = T.get(q)?.up) { const f = T.get(q)?.f; if (f && f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url ?? '', (f.lineNumber ?? -1) + 1, (f.columnNumber ?? -1) + 1, f.codeType)); } return n.stack = stackOf(l); };
     let d = 0; M.forEach(({ t, id }, i) => {
       const next = M[i + 1]?.t ?? t + 250, end = ut(next), f = T.get(id)?.f.functionName; if (next <= t || !during(end)) return;
       while (!thread && d < drawn.length && drawn[d].t1 < ut(t)) d++; const draws = !thread && drawn[d]?.t0 < end && /^\((program|idle)\)$/.test(f ?? ''); // the profiler does not know what the browser draws

@@ -571,6 +571,10 @@ test('CPU time: every kind of code has a row, a chain is one row, and the parts 
     assert.deepEqual(module.packs.map(x => [x.name, x.us]), [['WebAssembly', 60], ['runtime', 40]]);
     assert.equal(start(module)?.where, 'wrap (a.mjs:1)');
   }
+  const split = analyze({ ...rec, frames: [...rec.frames, f('a', 'wasm://one', 'sys'), f('b', 'wasm://one', 'sys')],
+    stacks: [[0, 1, 2, 9], [0, 1, 2, 10], [8]], samples: [{ thread: 0, t: 30, us: 30, stack: 0 },
+      { thread: 0, t: 60, us: 30, stack: 1 }, { thread: 0, t: 100, us: 40, stack: 2 }] }).hot();
+  assert.equal(start(split)?.where, 'wrap (a.mjs:1)');
   const loader = analyze({ ...rec, frames: [f('strip', 'node:internal/modules/typescript', 'sys'), f('wasm-function[7]', 'wasm://wasm/123', 'sys')],
     stacks: [[0, 1]], samples: [{ thread: 0, t: 60, us: 60, stack: 0 }] }).hot();
   assert.equal(loader.loading, 60);

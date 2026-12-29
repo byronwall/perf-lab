@@ -8,7 +8,7 @@ export type HotRow = {
   /** How far below the first row. A row is under the nearest row above it with a smaller depth. */ depth: number;
   /** Such as `checkSourceFile (_tsc.js:88612)`, or words for work of Node itself, such as LOADING. */ where: string; /** The function. -1 for words. */ frame: Id; file: string; line: number; kind: Frame['kind'];
   /** The package of a library, 'runtime' for Node or Python itself, '' for the user's code. */ pack: string;
-  /** The time in this function and in what it calls. */ us: Us; share: number; /** The part in the function alone. */ self: Us;
+  /** The time in this function and in what it calls. */ us: Us; wasmUs: Us; share: number; /** The part in the function alone. */ self: Us;
 };
 export type HotSelf = { where: string; frame: Id; file: string; line: number; pack: string; us: Us; share: number; /** The caller with the most of that time. '' when it has none. */ from: string };
 export type Hot = {
@@ -84,7 +84,7 @@ export function hot(g: Graph, only?: Where): Hot {
   }
   const place = (at: number) => { const f = rec.frames[at]; return at < 0 ? { where: WORDS[-1 - at], frame: -1, file: '', line: 0, kind: 'sys' as const, pack: 'runtime' } : { where: /^\(?anonymous\)?$|^$/.test(f.name) ? fnName(rec, at) : frameText(rec, at), frame: at, file: f.file, line: f.line, kind: f.kind, pack: packOf(f) }; };
   const program = (at: number) => at >= 0 && !sys(at), most = (n: Tree) => { let m: Tree | undefined; for (const c of n.kids.values()) if (!m || c.us > m.us) m = c; return m; };
-  type Row = { at: number; us: Us; self: Us; under: Tree[] };
+  type Row = { at: number; us: Us; wasmUs: Us; self: Us; under: Tree[] };
   /** The rows for these parts of the tree. No time is in two of them. */
   const open = (list: Iterable<Tree>, above: number[], into = new Map<number, Row>()) => {
     for (const k of list) {
@@ -99,14 +99,14 @@ export function hot(g: Graph, only?: Where): Hot {
       const n = chain[i]; for (let j = 0; j < i; j++) open([...chain[j].kids.values()].filter(c => c !== chain[j + 1]), above, into);
       // A function that calls itself is one row: the row of its first call. What is under a later call is listed under that row.
       if (above.includes(n.at)) { open(n.kids.values(), above, into); continue; }
-      const r = into.get(n.at); if (r) { r.us += n.us; r.self += n.self; r.under.push(...n.kids.values()); } else into.set(n.at, { at: n.at, us: n.us, self: n.self, under: [...n.kids.values()] });
+      const r = into.get(n.at); if (r) { r.us += n.us; r.wasmUs += n.wasmUs; r.self += n.self; r.under.push(...n.kids.values()); } else into.set(n.at, { at: n.at, us: n.us, wasmUs: n.wasmUs, self: n.self, under: [...n.kids.values()] });
     }
     return into;
   };
   const rows = (floor: number): HotRow[] => {
     const l: HotRow[] = [];
     const walk = (list: Iterable<Tree>, depth: number, above: number[]) => {
-      for (const r of [...open(list, above).values()].filter(r => r.us >= floor * sampled).sort((a, b) => b.us - a.us)) { l.push({ depth, ...place(r.at), us: r.us, share: r.us / sampled, self: r.self }); walk(r.under, depth + 1, [...above, r.at]); }
+      for (const r of [...open(list, above).values()].filter(r => r.us >= floor * sampled).sort((a, b) => b.us - a.us)) { l.push({ depth, ...place(r.at), us: r.us, wasmUs: r.wasmUs, share: r.us / sampled, self: r.self }); walk(r.under, depth + 1, [...above, r.at]); }
     };
     walk(root.kids.values(), 0, []); return l;
   };
@@ -145,7 +145,8 @@ const splits = (h: Hot, i: number) => under(h, i).length > 0 && (h.rows[i].share
 /** The narrowest place that still has half of the CPU time: where to start reading. Absent when the time splits above it. */
 export function start(h: Hot): HotRow | undefined {
   let i = -1; for (let k: number | undefined; (k = under(h, i).find(k => h.rows[k].share >= 0.5)) !== undefined;) i = k;
-  if (i >= 0 && wasm(h.rows[i])) {
+  // The bridge can have half the samples even when no single module function does.
+  if (i >= 0 && (wasm(h.rows[i]) || (h.rows[i].kind === 'lib' && h.rows[i].wasmUs > h.rows[i].us / 2))) {
     let depth = h.rows[i].depth;
     for (let j = i - 1; j >= 0; j--) {
       const r = h.rows[j];
@@ -153,7 +154,7 @@ export function start(h: Hot): HotRow | undefined {
       depth = r.depth;
       if (r.kind === 'own' && !wasm(r)) return r;
     }
-    return undefined;
+    if (wasm(h.rows[i])) return undefined;
   }
   return i < 0 || splits(h, i) ? undefined : h.rows[i];
 }
