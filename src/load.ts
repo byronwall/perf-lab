@@ -1,12 +1,14 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
+import { isNames, nameFrames } from './names.ts';
 import type { Again, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
 export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
 
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
+  if (isNames(folder, f)) return true;
   if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^proc-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json\.gz(\.part)?$|^busy-\d+$/.test(f)) return false;
   let fd; const b = Buffer.alloc(1024);
   try {
@@ -47,7 +49,9 @@ export function load(folder: string, heaps = true): Recording {
   };
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const processes = files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]), rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
+  const processes = files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]);
+  nameFrames(folder, processes.map(([, p]) => p));
+  const rec = merge(processes, info), zero = Math.min(...processes.map(([, p]) => p.start));
   if (heaps) for (const [key, p] of processes) {
     const file = join(folder, `heap-${key}.json`); if (!existsSync(file)) continue;
     const h: HeapFile = JSON.parse(readFileSync(file, 'utf8'));

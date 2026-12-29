@@ -438,15 +438,16 @@ function compact(nodes, runs, roots, spans) {
 function build(end, last) {
   const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], recorder = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url, folder = u => new URL(u, home).href.replace('file://', ''), OURS = folder('.'), SDK = folder('../sdk/'), mine = f => frames[f].file.startsWith(OURS);
-  const frame = (name, file, line) => {
-    file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}`; let f = frameIds.get(k);
-    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perfly\/sdk\//.test(file) || file.startsWith(SDK) ? 'lib' : 'own' }) - 1; frameIds.set(k, f); }
+  // `begins`: this is the place where the function begins, and not a line of it that made a call. Two functions of a bundle can have one name.
+  const frame = (name, file, line, col, begins = false) => {
+    file = file.replace(/^file:\/\//, ''); const k = `${name}\t${file}\t${line}\t${col}\t${begins}`; let f = frameIds.get(k);
+    if (f === undefined) { f = frames.push({ name: name || '(anonymous)', file, line, kind: !file || /^node:|^native|^wasm:/.test(file) ? 'sys' : /node_modules|perfly\/sdk\//.test(file) || file.startsWith(SDK) ? 'lib' : 'own', ...(col > 0 && file ? { col } : {}), ...(begins && name && file ? { def: line } : {}) }) - 1; frameIds.set(k, f); }
     return f;
   };
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
   const parsed = i => {
     if (i < 0) return -1; const t = textOf(errors[i]); if (text.has(t)) return text.get(t);
-    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(?:async )?(.+?):(\d+):\d+\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4])); }
+    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(?:async )?(.+?):(\d+):(\d+)\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4], +m[5])); }
     const s = l.length ? stackOf(l) : -1; text.set(t, s); return s;
   };
   const make = (kind, type, t, creator, root, io) => nodes.push({ kind, type, init: us(t), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...(io ? { io: { kind: io, detail: '' } } : {}) }) - 1;
@@ -535,7 +536,7 @@ function build(end, last) {
     const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
     // A sample is the recorder's own work when its innermost frame of the recorder is no wrapper and no code of the program is above it. All other samples
     // stay, without the recorder's frames. The profiler has no frame for a statement of SQLite: its time is in `perflyQuery` itself.
-    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1)); }
+    const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)); }
       const i = l.findLastIndex(f => mine(f) || frames[f].file === 'node:internal/async_hooks'), above = l.slice(i + 1), at = i >= 0 && mine(l[i]) ? frames[l[i]].name : '', passes = above.some(f => frames[f].kind !== 'sys') || at === 'perflyQuery' || at === 'perflyCall' && above.length > 0, waits = at === 'perflyWait';
       const s = i < 0 ? stackOf(l) : passes ? stackOf(l.filter(f => !mine(f))) : waits ? stackOf([...l.filter(f => !mine(f)), frame('(off CPU)', '', 0)]) : -1; memo.set(id, s); return s; };
     const last = us(end); // the profiler goes on while the recording is made, and that is no time of the program
@@ -551,7 +552,7 @@ function build(end, last) {
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that a wrapper passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
     walk(allocated.head, []);
   });
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
