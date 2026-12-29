@@ -8,6 +8,7 @@ import { at, go } from './state.ts';
 import { hidden, loose, model, moments, sampled, whole } from './request.ts';
 import { near } from './near.ts';
 import { CAUSE_OF, doIt, toFix } from './fix.ts';
+import { inclusive } from '../../src/engine/cpu.ts';
 import { fnKey, functions, weigh } from './weights.ts';
 import { CauseTable, Code, Dot, Head, hideTip, Place, RootLink, Some, tip } from './ui.tsx';
 import { allocator, freed, madeIn, seesAllocs } from './memory.tsx';
@@ -52,16 +53,23 @@ export function BlockInfo(p: { i: Id; /** A step of a command: its time, absolut
     <Show when={f().length}><Head t="What would fix it" /><For each={f().slice(0, 4)}>{f => <button class="row fline" onClick={() => toFix(f)}><Dot c={CAUSE_OF[f.kind]} /><span>{doIt(f)}</span></button>}</For></Show>
   </>;
 }
-const weights = () => weigh(S.scope().range);
+const weights = later(() => weigh(S.scope().range));
 /** The user's functions, by what they cost others. The table, the inspector and the overview use these same numbers. */
 const table = later(() => functions(weights()));
+const totals = later(() => inclusive(data.rec, weights()).by);
 const itself = (f: Id) => { const k = fnKey(f); return table().find(x => fnKey(x.f) === k); };
 /** Objects are sampled over the whole recording, with no times. */
 const Made = (p: { f: Id }) => <Show when={seesAllocs() && isOwn(data.rec.frames[p.f]) && allocator(p.f)}>{x => <p><b class="num">{size(x().bytes)}</b> of new objects over the whole recording, {pct(x().share)} of all.</p>}</Show>;
 /** The inspector for a function. */
 export function FrameInfo(p: { f: Id }) {
-  const ws = createMemo(weights), fr = () => data.rec.frames[p.f];
-  const mine = createMemo(() => { if (p.f < 0) return undefined; const k = fnKey(p.f); let all = 0, own = 0, dark = 0, cost = 0, self = 0; const up = new Map<Id, number>(), down = new Map<Id, number>(); for (const [s, w] of ws()) { const st = data.rec.stacks[s] ?? [], i = st.findIndex(f => fnKey(f) === k); if (i < 0) continue; all += w.all; own += w.own; dark += w.dark; cost += w.cost; if (fnKey(st[st.length - 1]) === k) self += w.all; if (i > 0) up.set(st[i - 1], (up.get(st[i - 1]) ?? 0) + w.all); if (i < st.length - 1) down.set(st[i + 1], (down.get(st[i + 1]) ?? 0) + w.all); } const sort = (m: Map<Id, number>) => [...m].sort((x, y) => y[1] - x[1]); return { all, own, dark, cost, self, me: itself(p.f), up: sort(up), down: sort(down) }; });
+  const fr = () => data.rec.frames[p.f];
+  const mine = createMemo(() => {
+    if (p.f < 0) return;
+    const row = totals().get(fnKey(p.f));
+    const sort = (m?: Map<Id, number>) => [...(m ?? [])].sort((x, y) => y[1] - x[1]);
+    return { all: row?.all ?? 0, own: row?.own ?? 0, dark: row?.dark ?? 0, cost: row?.cost ?? 0,
+      me: itself(p.f), up: sort(row?.up), down: sort(row?.down) };
+  });
   const steps = createMemo(() => { if (p.f < 0) return 0; const k = fnKey(p.f), has = data.rec.stacks.map(s => s.some(f => fnKey(f) === k)); let n = 0; for (const x of data.rec.nodes) if (x.stack >= 0 && has[x.stack] && x.root >= 0) n++; return n; });
   const why = createMemo(() => p.f < 0 ? [] : data.findings.filter(f => f.evidence.some(e => e.frame !== undefined && e.frame >= 0 && fnKey(e.frame) === fnKey(p.f))));
   return <Show when={p.f >= 0 && mine()}>{m => <>

@@ -1,8 +1,10 @@
 /** CPU samples as time of functions, and who waited while they ran. */
 import { a, data, isOwn, later, S } from './data.ts';
 import type { Id } from '../../src/recording.ts';
-
-export type Weight = { /** All CPU. */ all: number; /** On the path of the request that ran it. */ own: number; /** Where it can be on a path, and the recording does not know it. */ dark: number; /** While another request was ready and waited. */ other: number; /** How long the others waited in that time, all of them added up. */ cost: number };
+import { functionKey, type Weight } from '../../src/engine/cpu.ts';
+import { cpuStack } from '../../src/engine/hot.ts';
+import { offCpu } from '../../src/engine/graph.ts';
+export type { Weight };
 type Win = [number, number][];
 const joined = (w: Win): Win => { w.sort((x, y) => x[0] - y[0]); const out: Win = []; for (const x of w) { const l = out[out.length - 1]; if (l && x[0] <= l[1]) l[1] = Math.max(l[1], x[1]); else out.push([x[0], x[1]]); } return out; };
 /** For each sample: how much of it was on the path of its own request, and how much of it made another request wait. */
@@ -17,23 +19,21 @@ const delaying = later(() => {
   samples.forEach((s, i) => { out.own[i] = over(O[s.thread], p, s.thread, s.t - s.us, s.t); out.other[i] = over(X[s.thread], q, s.thread, s.t - s.us, s.t); out.dark[i] = over(U[s.thread], u, s.thread, s.t - s.us, s.t); out.cost[i] = upTo[s.thread](s.t) - upTo[s.thread](s.t - s.us); });
   return out;
 });
-/** A sample of a thread that slept is not CPU. */
-const offCpu = (stack: Id) => { const s = data.rec.stacks[stack]; return !!s?.length && data.rec.frames[s[s.length - 1]].name === '(off CPU)'; };
 /** Weights by stack, for the samples in a window on some threads. */
 export function weigh(win?: [number, number], thread?: Id): Map<Id, Weight> {
   const d = delaying(), out = new Map<Id, Weight>();
   data.rec.samples.forEach((s, i) => {
-    if (offCpu(s.stack)) return;
+    if (s.us <= 0 || data.rec.threads[s.thread].runtime === 'native' || offCpu(data.rec, s.stack)) return;
     if (thread !== undefined && s.thread !== thread) return;
     const t0 = s.t - s.us, k = win ? Math.max(0, Math.min(s.t, win[1]) - Math.max(t0, win[0])) / (s.us || 1) : 1; if (!k) return;
     const w = out.get(s.stack) ?? { all: 0, own: 0, dark: 0, other: 0, cost: 0 }; w.all += s.us * k; w.own += d.own[i] * k; w.dark += d.dark[i] * k; w.other += d.other[i] * k; w.cost += d.cost[i] * k; out.set(s.stack, w);
   });
   return out;
 }
-export const fnKey = (f: Id) => { const x = data.rec.frames[f]; const n = data.names[f]; return n ? `${n}|${x.file}` : x.name === '(anonymous)' ? `${x.name}|${x.file}|${x.line}` : `${x.name}|${x.file}`; };
+export const fnKey = (f: Id) => functionKey(data.rec.frames[data.callbacks?.[f] ?? f]);
 /** Time of each of the user's functions: its own code and the library code that it calls, but not the user's functions that it calls. */
 export function functions(ws: Map<Id, Weight>): (Weight & { f: Id })[] {
   const by = new Map<string, Weight & { f: Id }>();
-  for (const [s, w] of ws) { const f = (data.rec.stacks[s] ?? []).findLast(f => isOwn(data.rec.frames[f])); if (f !== undefined) { const k = fnKey(f), x = by.get(k); if (x) { x.all += w.all; x.own += w.own; x.dark += w.dark; x.other += w.other; x.cost += w.cost; } else by.set(k, { f, ...w }); } }
+  for (const [s, w] of ws) { const f = cpuStack(data.rec, s)?.findLast(f => isOwn(data.rec.frames[f])); if (f !== undefined) { const k = fnKey(f), x = by.get(k); if (x) { x.all += w.all; x.own += w.own; x.dark += w.dark; x.other += w.other; x.cost += w.cost; } else by.set(k, { f, ...w }); } }
   return [...by.values()];
 }

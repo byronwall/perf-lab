@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { analyze, site, spot, stackOf, type Analysis } from './engine/index.ts';
+import { functionKey } from './engine/cpu.ts';
 import { compare } from './compare.ts';
 import { load } from './load.ts';
 import type { PageData, Source } from '../page/src/shape.ts';
@@ -43,30 +44,47 @@ const LONG = 1000;
 /** What to call a function with no name: what it is given to, or the name it is kept under. A frame is on a line inside the function or
  *  on the line where it starts, so this looks up from there to the line that opens it. With neither: the text of the line. A line that is too long to search gives no name. */
 export function nameless(text: string[], line: number): string {
+  return anonymousSite(text, line).name;
+}
+export function anonymousSite(text: string[], line: number) {
   const inset = (t: string) => t.length - t.trimStart().length, opens = /(?:=>|\bfunction\b[^{]*\)|\blambda\b[^:]*:)/;
   let deep = Infinity;
   for (let n = line - 1; n >= Math.max(0, line - 400); n--) {
     const t = text[n] ?? ''; if (!t.trim() || (n < line - 1 && inset(t) >= deep)) continue;
     deep = Math.min(deep, inset(t));
-    const long = t.length > LONG; if (long && n === line - 1) return '';
+    const long = t.length > LONG; if (long && n === line - 1) return { name: '', line };
     if ((!long && !opens.test(t)) || (n < line - 1 && !/[{(\[,]\s*(?:\/\/.*)?$/.test(t.slice(-LONG)))) continue;
     if (long) break;
     const head = t.slice(0, t.search(/(?:async\s*)?(?:function\b|lambda\b|\([^()]*\)(?:\s*:\s*[\w<>[\] |]+)?\s*=>|[\w$]+\s*=>)(?!.*(?:=>|\bfunction\b|\blambda\b))/)).trimEnd();
     const given = /([\w$.]+)(?:<[^<>]*>)?\((['"`][^'"`]{1,30}['"`])?[^()]*$/.exec(head), kept = /([\w$.]+)\s*(?::[^=]+)?[=:]\s*$/.exec(head);
-    if (kept) return kept[1]; if (given) return `callback of ${given[1]}${given[2] ? `(${given[2]})` : ''}`;
+    if (kept) return { name: kept[1], line: n + 1 };
+    if (given) return { name: `callback of ${given[1]}${given[2] ? `(${given[2]})` : ''}`, line: n + 1 };
     break;
   }
-  if (line === 1) return 'top level';
-  const own = (text[line - 1] ?? '').trim(); return own.length > 44 ? `${own.slice(0, 43)}…` : own;
+  if (line === 1) return { name: 'top level', line };
+  const own = (text[line - 1] ?? '').trim(); return { name: own.length > 44 ? `${own.slice(0, 43)}…` : own, line };
 }
-function names({ rec }: Analysis): Record<number, string> {
+function names({ rec }: Analysis) {
+  // A timer can point inside a callback. Link only unsampled sites to a recorded
+  // opening line. Two callbacks with the same inferred name stay separate.
+  const callbacks: Record<number, number> = {}, sampled = new Map<string, number>();
+  const stacks = new Set(rec.samples.map(s => s.stack));
+  for (const stack of stacks) for (const i of rec.stacks[stack] ?? []) {
+    const f = rec.frames[i];
+    if (f.kind === 'own' && f.name === '(anonymous)') sampled.set(functionKey(f), i);
+  }
   const files = new Map<string, string[]>(), out: Record<number, string> = {};
   rec.frames.forEach((f, i) => {
     if (f.kind !== 'own' || !/^$|(^|\.)[(<]?(anonymous|module|lambda)[)>]?$/.test(f.name) || !isAbsolute(f.file) || f.line < 1) return;
     let t = files.get(f.file); if (!t) { t = []; try { if (statSync(f.file).mtimeMs <= Date.parse(rec.meta.date) + 1000) t = readFileSync(f.file, 'utf8').split('\n'); } catch {} files.set(f.file, t); }
-    const name = nameless(t, f.line); if (name) out[i] = name;
+    const { name, line } = anonymousSite(t, f.line);
+    if (name) out[i] = name;
+    if (f.name === '(anonymous)' && line !== f.line && !sampled.has(functionKey(f))) {
+      const opening = sampled.get(functionKey({ ...f, line }));
+      if (opening !== undefined) callbacks[i] = opening;
+    }
   });
-  return out;
+  return { names: out, callbacks };
 }
 
 /** Files of the user's code that changed after the recording began: their lines are not the lines that ran. */
@@ -90,7 +108,7 @@ const about = (a: Analysis, dir: string) => `${a.rec.meta.title}, ${a.rec.meta.d
 /** A recording and all that the page needs beside it, packed. */
 function payload(a: Analysis, dir: string, compare: PageData['compare']): string {
   const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
-  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), names: names(a), dir: resolve(dir), changed: changed(a), compare } satisfies Record<keyof PageData, unknown>;
+  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), ...names(a), dir: resolve(dir), changed: changed(a), compare } satisfies Record<keyof PageData, unknown>;
   // JSON has no Infinity. A change with k = Infinity removes the thing.
   return gzipSync(JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v)).toString('base64');
 }
