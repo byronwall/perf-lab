@@ -27,7 +27,7 @@
      X <time> <thread id>                      a thread ended
      K <time> <thread id> <key, hex> <kind>    this thread woke another one, or asked for one. See `Wake-ups`
      Q <time> <thread id>                      this thread ends the program
-     S <time> <until> <thread id> <cpu us> <waits 0|1> <x0, hex> <x1, hex> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
+     S <time> <until> <thread id> <cpu us>/<of that in the kernel> <waits 0|1> <x0, hex> <x1, hex> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
                                                x0, x1: those registers. In a call that waits, one of them says for what. In pthread_join x1 is an address in the pthread
                                                of the thread that it waits for
                                                until: the last tick that found the thread with the same stack and no more CPU
@@ -207,8 +207,8 @@ static int python_stack(uint64_t tid, int is_only, int *ids) {
 }
 
 /* ---- One tick ---- */
-static struct { uint64_t tid, cpu, stack; char *until; int seen; } last[MAX_THREADS];
-static struct { uint64_t time, tid, cpu, arg0, arg; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
+static struct { uint64_t tid, cpu, kernel, stack; char *until; int seen; } last[MAX_THREADS];
+static struct { uint64_t time, tid, cpu, kernel, arg0, arg; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
 
 /* The slot of each thread of this tick, or -1. The slots of threads that are gone are free before a new thread takes one: two ticks together can
    have more threads than the table. */
@@ -273,6 +273,7 @@ static int tick(void) {
                     __typeof__(hit[0]) *h = &hit[hits++];
                     h->time = now(); h->tid = id.thread_id; h->waits = waits; h->arg0 = s.__x[0]; h->arg = s.__x[1];
                     h->cpu = (uint64_t)(b.user_time.seconds + b.system_time.seconds) * 1000000 + b.user_time.microseconds + b.system_time.microseconds;
+                    h->kernel = (uint64_t)b.system_time.seconds * 1000000 + b.system_time.microseconds;
                     h->native = 0;
                     h->pcs[h->native++] = arm_thread_state64_get_pc(s);
                     uint64_t lr = arm_thread_state64_get_lr(s) & 0x7fffffffffff, fp = arm_thread_state64_get_fp(s), sp = arm_thread_state64_get_sp(s);
@@ -314,20 +315,20 @@ static int tick(void) {
     for (int i = 0; i < hits; i++) {
         int at = slot[i];
         if (at < 0) { skipped = 1; continue; }
-        uint64_t cpu = hit[i].cpu - last[at].cpu, stack = 14695981039346656037ull;
+        uint64_t cpu = hit[i].cpu - last[at].cpu, kernel = hit[i].kernel - last[at].kernel, stack = 14695981039346656037ull;
         for (int k = 0; k < hit[i].native; k++) stack = (stack ^ hit[i].pcs[k]) * 1099511628211ull;
         for (int k = 0; k < hit[i].py; k++) stack = (stack ^ (uint64_t)hit[i].ids[k]) * 1099511628211ull;
         stack = (stack ^ (uint64_t)hit[i].waits) * 1099511628211ull;
         stack = (stack ^ hit[i].arg0) * 1099511628211ull;
         stack = (stack ^ hit[i].arg) * 1099511628211ull;
-        last[at].cpu = hit[i].cpu;
+        last[at].cpu = hit[i].cpu; last[at].kernel = hit[i].kernel;
         char until[24];
         snprintf(until, sizeof until, "%020llu", hit[i].time);
         /* A thread that still waits gives no new line, only a new time in its last one. So a long wait takes no space. */
         if (!cpu && last[at].until && last[at].stack == stack) { memcpy(last[at].until, until, 20); continue; }
         int head = snprintf(line, sizeof line, "S %llu ", hit[i].time);
         used = (size_t)head;
-        PUT("%s %llu %llu %d %llx %llx ", until, hit[i].tid, cpu, hit[i].waits, hit[i].arg0, hit[i].arg);
+        PUT("%s %llu %llu/%llu %d %llx %llx ", until, hit[i].tid, cpu, kernel, hit[i].waits, hit[i].arg0, hit[i].arg);
         for (int k = 0; k < hit[i].native; k++) PUT(k ? ",%llx" : "%llx", hit[i].pcs[k]);
         PUT("|");
         for (int k = 0; k < hit[i].py; k++) if (hit[i].ids[k]) PUT(k ? ",%d" : "%d", hit[i].ids[k]); else PUT(k ? ",-" : "-");

@@ -1,6 +1,6 @@
 /** Ranked findings over the whole recording. Each one says what happened, how it is known, what a fix would save and what then
  *  limits the saving. The same finding in many roots is one finding. */
-import { TO_RECORD, type Id, type Us, type Known } from '../recording.ts';
+import { NEW_MEMORY, TO_RECORD, type Id, type Us, type Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, handed, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
@@ -460,6 +460,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
           f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
+          const mem = rec.frames.findIndex(f => f.name === NEW_MEMORY), paged = mem < 0 ? 0 : timeIn(byRoot.get(ex)!, mem, byRoot.get(ex)!.t0, byRoot.get(ex)!.t1);
+          if (paged >= 0.3 * top.us) {
+            ev(`For about ${ms(paged)} of its path the kernel worked and the program made no call to it. That is mostly page faults: the first touch of new memory.`);
+            f.next = `Use the same memory again in ${fname} in place of new memory each time, or touch less of it.`;
+          }
           // The walk came to this code through a thread of a native pool whose work no record ties to one thread. Then it is the likely cause, and not a known one.
           const L = byRoot.get(ex)!, at = L.segs.findLast(g => g.guess)?.t1 ?? -1;
           const by = at < 0 ? 0 : Math.min(top.us, timeIn(L, fr, L.t0, L.t1, true)), sure = top.us - by;

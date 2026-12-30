@@ -52,6 +52,12 @@ test('each tick of a timer after dispatch_main is an event, and a tick that star
   for (const k of ['a', 'b', 'c']) assert.doesNotMatch(why(`net-${k}`, [bin, 'net']).p.stdout, /^ticks .*network [1-9]/m);
 });
 
+test('the first touch of new memory is named, and small system calls are not taken for it', { skip: !mac }, () => {
+  const bin = build('memory');
+  assert.match(why('new', [bin, 'new']).p.stdout, /^F1 .* in fill\.[^]*page faults[^]*Next +Use the same memory again in fill/m);
+  const calls = why('calls', [bin, 'calls']).p; assert.equal(calls.status, 0); assert.doesNotMatch(calls.stdout, /page faults/);
+});
+
 test('the recorder changes nothing in a program that closes every descriptor and takes SIGTERM with sigwait', { skip: !mac }, () => {
   const data = join(dir, 'daemon.dat'), r = why('daemon', [build('daemon'), data]);
   assert.equal(r.p.status, 0, r.p.stderr);

@@ -13,7 +13,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, ren
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { wrote } from './load.ts';
-import { GUESS, TO_RECORD, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample, type Us } from './recording.ts';
+import { GUESS, NEW_MEMORY, TO_RECORD, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample, type Us } from './recording.ts';
 
 const NATIVE = resolve(import.meta.dirname, '../record/native'), SAMPLER = /\/native-sampler-\w+\.dylib$/;
 
@@ -59,7 +59,7 @@ export async function nativeEnv(out: string): Promise<Sampler | { failed: string
     end: () => { k.stdin!.end(); return ended; } };
 }
 
-type Raw = { t: number; cpu: number; waits: boolean; pcs: number[]; /** The registers x0 and x1, and when they were first seen so. */ x0: number; x1: number; since: number; /** The first sample of a wait that a thread can end. */ part?: boolean;
+type Raw = { t: number; cpu: number; /** The part of `cpu` in the kernel. */ kernel?: number; waits: boolean; pcs: number[]; /** The registers x0 and x1, and when they were first seen so. */ x0: number; x1: number; since: number; /** The first sample of a wait that a thread can end. */ part?: boolean;
   /** What it waits for. Set before the threads are read as chains. */ w?: Wait;
   /** No sample: the thread ran at this time, because it did something that another thread went on after. */ ran?: true };
 /** Thread `tid` woke another one at `t`, or asked for one. For the kinds, see `Wake-ups` in the sampler. */
@@ -126,7 +126,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     if (c === 'S') {
       const [, t, until, tid, cpu, waits, x0, x1, rest] = l.split(' '); if (!rest) continue;
       let pcs = known.get(rest); if (!pcs) known.set(rest, pcs = rest.split('|')[0].split(',').map((x, k) => { const v = Number(BigInt('0x' + x) & 0x7fffffffffffn); return k ? v - 1 : v; }));
-      const list = byThread.get(tid) ?? byThread.set(tid, []).get(tid)!; const s = { waits: waits === '1', pcs, x0: parseInt(x0, 16), x1: parseInt(x1, 16), since: +t }; list.push({ ...s, t: +t, cpu: +cpu });
+      const list = byThread.get(tid) ?? byThread.set(tid, []).get(tid)!; const s = { waits: waits === '1', pcs, x0: parseInt(x0, 16), x1: parseInt(x1, 16), since: +t }; const [all, kernel] = cpu.split('/'); list.push({ ...s, t: +t, cpu: +all, kernel: +(kernel ?? 0) });
       if (+until > +t) list.push({ ...s, t: +until, cpu: 0 });
     } else if (c === 'P') { const p = l.split(' '); startNs = +p[1]; pid = +p[2]; prog = p.slice(4).join(' '); }
     else if (c === 'E') { const p = l.split(' '); offset = +p[2] - +p[1] / 1000; }
@@ -164,7 +164,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   }
   const frames: Frame[] = [], frameId = new Map<string, Id>(), stacks: Id[][] = [], stackId = new Map<string, Id>();
   const frame = (name: string, file: string, line: number, kind: Frame['kind']) => { const k = `${name}\t${file}\t${line}`; let i = frameId.get(k); if (i === undefined) frameId.set(k, i = frames.push({ name, file, line, kind }) - 1); return i; };
-  const stackOf = (pcs: number[]) => {
+  const stackOf = (pcs: number[], memory = false) => {
     const out: Id[] = [];
     for (let k = Math.min(pcs.length, 80) - 1; k >= 0; k--) { // outermost first
       const a = pcs[k], b = imageOf(a), path = b ? images.get(b)! : '', n = named.get(a);
@@ -173,6 +173,7 @@ function convert(text: Text, from: From): ProcessFile | string {
         : frame(`0x${(a - b).toString(16)}`, basename(path), 0, path === main ? 'own' : 'lib'); // no symbols: stripped
       if (f >= 0 && out.at(-1) !== f) out.push(f);
     }
+    if (memory) out.push(frame(NEW_MEMORY, '', 0, 'sys'));
     const key = out.join(); let s = stackId.get(key); if (s === undefined) stackId.set(key, s = stacks.push(out) - 1); return s;
   };
   const waitOf = (s: Raw): Wait | undefined => {
@@ -301,7 +302,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     for (const s of list) {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
-      if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
+      if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack: !w && s.kernel! > 0.5 * s.cpu && basename(images.get(imageOf(s.pcs[0])) ?? '') !== 'libsystem_kernel.dylib' ? stackOf(s.pcs, true) : stack });
       if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (open.up) open.again = true; open.up = s.cpu > 0; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part, loop: th === 0 && keyOf(s) === 'main queue' }; } }
       else close(s.t);
       prev = s.t;

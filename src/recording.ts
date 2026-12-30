@@ -77,6 +77,8 @@ export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'oth
 export const GUESS = 'the path before it is a guess [inferred]';
 /** In a gap: what comes after it, up to the last sentence, is what the person can do to see more. */
 export const TO_RECORD = 'To see inside: ';
+/** The innermost frame of a native sample in which the kernel worked for the thread and the thread made no call to it: mostly the first touch of new memory. */
+export const NEW_MEMORY = 'new memory: the kernel gives the page';
 
 /** One async step: a thing that is created, may wait, and then runs. */
 export type Node = {
