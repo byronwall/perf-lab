@@ -367,12 +367,16 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'with no `timers`, one that repeats keeps only its runs');
   // The child reads from 100 to 330, and its end is the step 1 at 340. The program ends at 400.
   const step = (x: object) => ({ ...timer, kind: 'reaction', init: E + 340, creator: 1, ...x }), every = { ...timer, creator: -1 }, exit = step({ kind: 'io', init: E + 10, creator: -1 });
-  const stopped = (turns: number[], by: number, at: number, more: object[] = [], also: [number, number][] = []) => ends({ nodes: [every, exit, ...more], runs: [...turns.map(t => [0, t]), [1, 340], ...also].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })), timers: { last: 1, ended: [[0, E + at, by]], open: [], child: [[1, 2]], asked: [] } });
+  const stopped = (turns: number[], by: number, at: number, more: object[] = [], also: [number, number][] = [], timers = {}) => ends({ ppid: undefined, nodes: [every, exit, ...more], runs: [...turns.map(t => [0, t]), [1, 340], ...also].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })), timers: { last: 1, ended: [[0, E + at, by]], open: [], child: [[1, 2]], asked: [], ...timers } });
   assert.equal(stopped([150, 250, 350, 390], 0, 390), 400, 'it ended itself, later than the child');
   assert.equal(stopped([150, 250], 0, 250), 320, 'it ended itself while the child read: only the 80 after that go out');
   assert.equal(stopped([150, 250], 1, 340), 170, 'the end of the child ended it');
   assert.equal(stopped([150, 250], 3, 341, [step({ kind: 'io', init: E + 5, creator: -1, settled: E + 60 }), step({ trigger: 2 })]), 170, 'the same after an await of what was done before');
   assert.equal(stopped([150, 250], 1, 340, [{ ...every, init: E + 150, creator: 0 }], [[2, 185]]), 170, 'and a timer that its turn set');
+  assert.equal(stopped([150, 250], 0, 0, [], [], { ended: [], open: [0] }), 170, 'it still repeated when the end of the child ended the program');
+  const port = { ...exit, type: 'MESSAGEPORT' }, thread = { child: [] };
+  assert.equal(stopped([150, 250], 2, 345, [port], [[2, 345]], thread), 170, 'in a thread that did not start the child, a message can say that the child ended');
+  assert.equal(stopped([150, 250, 350, 390], 0, 390, [port], [], thread), 400, 'and there too, one that ended itself keeps its time');
   const timeout = { ...every, kind: 'io', type: 'Event', stack: 0, io: { kind: 'other', detail: 'a wait that ended with a timeout' } }, woken = (by: number, at: number) => ends({ frames: [{ name: 'f', file: 'a.py', line: 1, kind: 'own' }], stacks: [[0]], runs: [[0, 250], [1, 340], [3, at]].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })),
     nodes: [timeout, exit, step({ init: E + 250, creator: 0, settled: E + at, settler: by }), { ...timeout, kind: 'reaction', io: undefined, init: E + 250, creator: 0, trigger: 2 }], timers: { last: 1, ended: [], open: [], child: [[1, 2]], asked: [] } });
   assert.equal(woken(0, 300), 320, 'a loop of timeouts that something else of the program woke keeps its timeouts'); assert.equal(woken(1, 340), 170, 'one that the end of the child woke does not');
