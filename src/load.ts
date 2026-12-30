@@ -74,7 +74,7 @@ type Part = [number, number]; // from, to
 /** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
  *  the times of the parent, and of the parent's parent. A part of it in which the parent or a process below it ran code or had a request open is
  *  time of the program, and stays. So does the time of its own timers: see `ownTimers`. A recording from before `timers` does not say which those are.
- *  There, and in a thread of Node that did not start the child, a timer that began before and ran one time counts as its own, and one that repeats does not. */
+ *  There, a timer that began before and ran one time counts as its own, and one that repeats does not. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
   const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), keys = new Set(files.map(([key]) => key)), parent = new Map(files.map(([key, p]) => [key, keys.has(`${p.ppid}`) ? `${p.ppid}` : undefined]));
   const main = (key: string) => key.replace(/^(\d+)-\d+$/, '$1'); // a worker thread is a part of its process
@@ -86,7 +86,7 @@ function without(files: [string, ProcessFile][], took: Map<string, number>) { //
   if (waits.size) for (const [key, p] of files) {
     const mine = [...p.runs, ...p.roots.filter(r => r.kind !== 'command')].filter(x => x.t1 > from).map((x): Part => [x.t0, x.t1]);
     const its = waits.get(main(key)), of = pids.get(main(key)) ?? new Set();
-    if (its && p.timers && (p.ppid !== undefined || p.timers.child.some(([, pid]) => of.has(pid)))) {
+    if (its && p.timers) {
       const own = ownTimers(p, p.timers, of, its); mine.push(...own.parts);
       if (own.unsure) unsure.push(`Whether a timer of process ${key} waited for its Python child is not known: it ended at its first turn after the child. It counts as one that waited. If it did not, it took up to ${Math.round(Math.max(...its.map(([a, b]) => b - a)) / 1000)} ms longer than it says here.`);
     } else if (its) {
@@ -111,29 +111,49 @@ function without(files: [string, ProcessFile][], took: Map<string, number>) { //
  *  turn after the child. It can have looked in a way that no recorder sees, such as a variable, or its work was done just then. It counts as one that looks. */
 function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, pids: Set<number>, waits: Part[]) {
   const from = Math.min(...waits.map(w => w[0])), site = (s: Id) => { const l = p.stacks[s] ?? []; return l.findLast(f => p.frames[f].kind === 'own') ?? l.at(-1); };
-  const isTimer = (x: Node) => x.kind === 'timer' || x.io?.detail === 'a wait that ended with a timeout';
-  const childs = new Set(child.filter(([, pid]) => pid < 0 || pids.has(pid)).map(([n]) => n)), saw = new Map<Id, number>();
-  /** The step that led to this one, and when. */
-  const why = (x: Node): [Id, number] => { const s = p.nodes[x.trigger]; return s && s.settled >= 0 ? [s.settler, s.settled] : [x.creator, x.init]; };
-  /** The steps that led to what step `n` did at `t`, back to when the first child began to read. */
-  function* causes([n, t]: [Id, number]) { for (const seen = new Set<Id>(); n >= 0 && t >= from && !seen.has(n); [n, t] = why(p.nodes[n])) { seen.add(n); yield [n, t]; } }
-  const byChild = (of: [Id, number]) => { for (const [k, t] of causes(of)) if (childs.has(k) || (saw.get(k) ?? Infinity) <= t) return true; return false; };
-  const looked = new Set<Id>(); // the turns of a loop that asked before, and then found the child gone
-  for (const [n, t, pid, before, u] of asked) if (pids.has(pid) && u >= 0) for (const [k] of causes([n, t])) if (isTimer(p.nodes[k])) { if (u >= from || p.nodes[k].creator === before) { looked.add(k); saw.set(n, t); } break; }
-  // `own`: 2 is the program's own, 1 looks for the end of the child, 0 went on only until the child ended.
-  const turns = new Map<Id, number[]>(), stops = new Map(ended.map(([n, t, by]): [Id, [Id, number]] => [n, [by, t]])), still = new Set(open), next = new Map<Id, Id[]>(), later = new Set<Id>(), own = new Map<Id, number>(), parts: Part[] = [];
+  const isTimer = (x: Node) => x.kind === 'timer' || x.io?.detail === 'a wait that ended with a timeout', turns = new Map<Id, number[]>();
   for (const r of p.runs) if (r.t0 > from && isTimer(p.nodes[r.node])) { const l = turns.get(r.node); if (l) l.push(r.t0); else turns.set(r.node, [r.t0]); }
-  const same = (x: Node, y: Node | undefined) => !!y && isTimer(y) && y.type === x.type && x.stack >= 0 && site(y.stack) === site(x.stack);
-  p.nodes.forEach((x, i) => { if (x.stack >= 0 && x.init >= from) for (const [k] of causes([x.creator, x.init])) if (same(x, p.nodes[k])) { const l = next.get(k); later.add(i); if (l) l.push(i); else next.set(k, [i]); break; } });
-  const ends = p.runs.filter(r => r.t0 > from && childs.has(r.node)).map(r => r.t0); if (!ends.length) ends.push(...waits.map(w => w[1]));
-  let unsure = false;
+  // Another thread of Node started the child. What tells this one that the child has ended is a message, which can be a step with no known cause, or its own end.
+  const childs = new Set(child.filter(([, pid]) => pid < 0 || pids.has(pid)).map(([n]) => n)), far = p.ppid === undefined && !childs.size, saw = new Map<Id, number>();
+  if (far) p.nodes.forEach((x, i) => { if (/^(MESSAGEPORT|WORKER)$/.test(x.type) || x.kind === 'entry' && x.init >= from) childs.add(i); });
+  type Cause = { timer: Id; child: boolean }; // the last timer before it, and whether the end of a child is before it: both only since the first child began to read
+  const none: Cause = { timer: -1, child: false }, known = new Map<Id, Cause>();
+  /** What led to that which step `n` did at `t`. */
+  const cause = (n: Id, t: number): Cause => {
+    const path: Id[] = []; let out: Cause | undefined;
+    while (!out) {
+      if (n < 0 || t < from) out = none; else if (childs.has(n) || (saw.get(n) ?? Infinity) <= t) out = { timer: -1, child: true };
+      else if (known.has(n)) out = isTimer(p.nodes[n]) ? { timer: n, child: known.get(n)!.child } : known.get(n)!;
+      else { known.set(n, none); path.push(n); const x = p.nodes[n], s = p.nodes[x.trigger]; [n, t] = s && s.settled >= x.init ? [s.settler, s.settled] : [x.creator, x.init]; } // `none`: a step that led to itself
+    }
+    for (const n of path.reverse()) { known.set(n, out); if (isTimer(p.nodes[n])) out = { timer: n, child: out.child }; }
+    return out;
+  };
+  const made = (i: Id) => { const x = p.nodes[i]; return cause(x.creator, x.init); };
+  // A loop that asks whether the child is there does so once in each turn. All its timers since the last "yes" found the child gone.
+  const looked = new Set<Id>(); for (const [n, t, pid, , u] of asked) if (pids.has(pid) && u >= 0) {
+    const l: Id[] = []; for (let k = cause(n, t).timer; k >= 0 && p.nodes[k].init >= u; k = made(k).timer) l.push(k);
+    if (l.length && new Set(l.map(k => site(p.nodes[k].stack))).size === l.length) { l.forEach(k => looked.add(k)); saw.set(n, t); }
+  }
+  known.clear(); // they did not know of `saw`
+  const same = (x: Node, y: Node | undefined) => !!y && isTimer(y) && y.type === x.type && x.stack >= 0 && site(y.stack) === site(x.stack), types = new Set([...turns.keys()].map(k => p.nodes[k].type));
+  const stops = new Map(ended.map(([n, t, by]): [Id, [Id, number]] => [n, [by, t]])), still = new Set(open), next = new Map<Id, Id[]>(), later = new Set<Id>();
+  p.nodes.forEach((x, i) => { if (x.stack < 0 || x.init < from || !types.has(x.type)) return; for (let k = made(i).timer; k >= 0; k = made(k).timer) if (same(x, p.nodes[k])) { const l = next.get(k); later.add(i); if (l) l.push(i); else next.set(k, [i]); break; } });
+  const ends = far ? [] : p.runs.filter(r => r.t0 > from && childs.has(r.node)).map(r => r.t0); if (!ends.length) ends.push(...waits.map(w => w[1]));
+  // `own`: 2 is the program's own, 1 looks for the end of the child, 0 went on only until the child ended.
+  const own = new Map<Id, number>(), parts: Part[] = []; let unsure = false;
   for (let i = p.nodes.length - 1; i >= 0; i--) { // what comes next in a loop first
     const x = p.nodes[i], ran = turns.get(i), then = next.get(i), stop = stops.get(i); if (!isTimer(x) || !ran && x.init < from) continue;
-    const went = !ran || still.has(i) && (p.ppid === undefined || same(x, p.nodes[x.creator])); // a thread of Python can go on with something else
-    let is = byChild([x.creator, x.init]) ? 0 : then && !stop ? Math.max(...then.map(k => own.get(k) ?? (byChild(why(p.nodes[k])) ? 0 : 2))) : (stop ? byChild(stop) : went && byChild([last, p.end])) ? 0 : 2;
-    const end = ran?.at(-1) ?? 0, before = ran?.at(-2) ?? (later.has(i) ? x.init : 0), itself = stop ? stop[1] >= end && stop[1] - end < 1000 : !then && !went;
-    if (is === 2 && looked.has(i)) is = 1; else if (is === 2 && itself && before > from && ends.some(e => before < e && end > e)) { is = 1; unsure = true; }
-    own.set(i, is); if (ran && (is === 2 || is === 1 && x.init < from)) parts.push([x.init, is === 2 ? end : ran[0]]);
+    const went = !ran || still.has(i) && (p.ppid === undefined || same(x, p.nodes[x.creator])), by = stop && cause(...stop); // a thread of Python can go on with something else
+    let is = by ? by.child ? 0 : 2 : then ? Math.max(...then.map(k => own.get(k) ?? (cause(k, Infinity).child ? 0 : 2))) : went && (far || cause(last, p.end).child) ? 0 : 2;
+    if (is === 2 && looked.has(i)) is = 1;
+    const end = ran?.at(-1) ?? 0, before = ran?.at(-2) ?? (later.has(i) ? x.init : 0);
+    if (is === 2 && (by ? by.timer === i : !then && !went) && before > from && ends.some(e => before < e && end > e)) { is = 1; unsure = true; }
+    own.set(i, is);
+  }
+  for (const [i, is] of [...own].reverse()) { // one that another timer set in its turn is there only as long as that one
+    const x = p.nodes[i], ran = turns.get(i), { timer, child } = made(i), now = child ? 0 : Math.min(is, own.get(timer) ?? 2); own.set(i, now);
+    if (ran && (now === 2 || now === 1 && x.init < from)) parts.push([x.init, now === 2 ? ran.at(-1)! : ran[0]]);
   }
   return { parts, unsure };
 }

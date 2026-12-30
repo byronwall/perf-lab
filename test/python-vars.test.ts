@@ -364,7 +364,16 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   };
   const timer = { kind: 'timer', name: 'setTimeout', init: E + 50, trigger: -1, root: -1, stack: -1, resource: -1, settled: -1, settler: -1 };
   assert.equal(ends({}), 170); assert.equal(ends({ nodes: [timer], runs: [{ node: 0, thread: 0, t0: E + 350, t1: E + 360 }] }), 400);
-  assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'one that repeats keeps only its runs');
+  assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'with no `timers`, one that repeats keeps only its runs');
+  // The child reads from 100 to 330, and its end is the step 1 at 340. The program ends at 400.
+  const step = (x: object) => ({ ...timer, kind: 'reaction', init: E + 340, creator: 1, ...x }), every = { ...timer, creator: -1 }, exit = step({ kind: 'io', init: E + 10, creator: -1 });
+  const stopped = (turns: number[], by: number, at: number, more: object[] = [], also: [number, number][] = []) => ends({ nodes: [every, exit, ...more], runs: [...turns.map(t => [0, t]), [1, 340], ...also].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })), timers: { last: 1, ended: [[0, E + at, by]], open: [], child: [[1, 2]], asked: [] } });
+  assert.equal(stopped([150, 250, 350, 390], 0, 390), 400, 'it ended itself, later than the child');
+  assert.equal(stopped([150, 250], 0, 250), 320, 'it ended itself while the child read: only the 80 after that go out');
+  assert.equal(stopped([150, 250], 1, 340), 170, 'the end of the child ended it');
+  assert.equal(stopped([150, 250], 3, 341, [step({ kind: 'io', init: E + 5, creator: -1, settled: E + 60 }), step({ trigger: 2 })]), 170, 'the same after an await of what was done before');
+  assert.equal(stopped([150, 250], 1, 340, [{ ...every, init: E + 150, creator: 0 }], [[2, 185]]), 170, 'and a timer that its turn set');
+  assert.equal(stopped([150, 250, 350], 0, 354), 220, 'its first turn after the child can have looked for the end of it: it would have seen that at 150');
 });
 
 test('beside a child that reads its variables, a timer that repeats keeps its time, and one that goes on only until the child ends does not', async () => {

@@ -46,7 +46,7 @@ const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescripto
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15, CLEAR = 16, FROM = 17;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15, CLEAR = 16, FROM = 17, AGAIN = 18;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
@@ -283,6 +283,8 @@ function hooks() {
       const f = timers[m], w = like({ perflyCall(t) { if (!writing && t) { if (typeof t === 'number' || typeof t === 'string') put(CLEAR, +t, 0, 0, now()); else if (typeof t === 'object' && !isProxy(t) && t._destroyed === false) put(CLEAR, t[ID], 1, 0, now()); } return f(t); } }.perflyCall, f);
       if (globalThis[m] === f) globalThis[m] = w; timers[m] = w;
     }
+    const T = Object.getPrototypeOf(t), f = T.refresh; // in its own turn it makes a timer repeat. Node calls it for each piece of data of a socket: that needs no entry
+    T.refresh = like({ perflyCall() { if (!writing && this[ID] === executionAsyncId()) put(AGAIN, this[ID], 0, 0, now()); return f.call(this); } }.perflyCall, f);
   });
   attempt('Commands that the program waits for', () => {
     // execSync, execFileSync and spawnSync all end here, where Node has read the options of the program, once.
@@ -511,7 +513,7 @@ function build(end, last) {
   // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
   const boot = make('entry', 'program start', START, -1, -1), stackNow = ATTACH ? [] : [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
   byId.set(1, boot); const ended = new Map(), lastOf = new Map(); let following = -1, burst = 0; // when each node last stopped, and the last node of each root
-  const repeats = new Set(), cleared = new Map(), children = [];
+  const repeats = new Set(), again = new Set(), cleared = new Map(), children = [];
   let ran = boot, open = ATTACH ? null : { node: boot, t0: 0, turn: 0 }, turn = 0, booting = !ATTACH;
   const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(ran = open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
   const start = (node, t) => { open = { node, t0: t, turn }; };
@@ -535,7 +537,7 @@ function build(end, last) {
         if (booting) { booting = false; close(t); stackNow.length = 0; }
         // `return promise` in an async function makes V8 run the function's own promise once, to follow the returned one. No hook says who
         // caused that run. It is the code that returned: the last run of this root, or better, the run that made the followed promise.
-        const p = nodes[n]; following = -1;
+        again.delete(n); const p = nodes[n]; following = -1;
         if (!stackNow.length && b < 0) { if (!burst) burst = t; } else burst = 0;
         if (p.type === 'PROMISE' && (p.trigger < 0 || ended.has(n))) { const by = lastOf.get(p.root) ?? -1; following = n = make('tick', 'follow a returned promise', t, by, p.root); nodes[n].init = by < 0 ? us(t) : ended.get(by); }
         if (stackNow.length) { inner(a, a, nodes[n].type, nodes[n].root, t); break; }
@@ -569,6 +571,7 @@ function build(end, last) {
       case MEMORY: ownAt.push(heldStacks * taken / (errors.length || 1) + heldSpans * begun / (spans.length || 1)); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
       case HELD: readings.at(-1).held = a; break;
       case CLEAR: { const n = byId.get(a); if (nodes[n]?.kind === 'timer' && !cleared.has(n) && (b || repeats.has(n) || !ended.has(n))) cleared.set(n, [n, us(t), top()?.node ?? -1]); break; } // by its number, it can be one that ran already
+      case AGAIN: again.add(byId.get(a)); break;
       case FROM: if (byId.has(a)) children.push([byId.get(a), b]); break;
     }
   }
@@ -585,8 +588,7 @@ function build(end, last) {
     R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: process.exitCode ? { exit: process.exitCode } : {}, parent: -1 });
   }
 
-  const turns = new Map(); for (const r of runs) if (nodes[r.node].kind === 'timer') turns.set(r.node, (turns.get(r.node) ?? 0) + 1);
-  const timers = { last: lastNode, ended: [...cleared.values()], open: [...new Set([...repeats, ...turns.keys()])].filter(n => !cleared.has(n) && (repeats.has(n) || turns.get(n) > 1)), child: children, asked: [] }; // `refresh` can start one again that does not repeat
+  const timers = { last: lastNode, ended: [...cleared.values()], open: [...repeats, ...again].filter(n => !cleared.has(n)), child: children, asked: [] };
   if (nodes.length > SMALL) compact(nodes, runs, R, S, timers);
 
   const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
