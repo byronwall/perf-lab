@@ -4,6 +4,7 @@
  *  A change of a time is stated only by the rule of `judge`, which needs recordings that repeat. All other times are shown with "needs more recordings" or "too close to tell".
  *  The terminal, `--json`, the page and the picture print the words and numbers of one `Comparison`. None of them has a rule of its own. */
 import { CAUSE_TEXT, CAUSES, ledger, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
+import type { Ledger } from './engine/ledger.ts';
 import type { Meta } from './recording.ts';
 
 type Two<T = number> = [before: T, after: T];
@@ -148,6 +149,11 @@ type Kind = { ended: Ended[]; failed: number; open: number; inner: number; load?
 export type Side = { title: string; command: string; machine: string; /** When it was recorded, for the order of the recordings. */ date?: string; noted: NonNullable<Meta['noted']>; python: boolean; /** Another recording tells the time of perfly itself and this one does not, or the other way round. */ joined: boolean;
   /** For each of the two fixed pieces of work: how long it took each time, sorted. */ pace: number[][]; load?: Load; /** Events from outside that ended, failed or not, and the time that all events lost to what kinds share. */ ended: number; shared: Counts; kinds: Map<string, Kind>; found: { key: string; id: string; title: string; us: number }[] };
 
+/** With the collections that perfly ran as code of the program: a ledger that is not divided has the rest of its work there. */
+function inCode(L: Ledger): Ledger {
+  const { recorder, ...totals } = L.totals; if (!recorder) return L;
+  return { ...L, totals: { ...totals, run: (totals.run ?? 0) + recorder }, segs: L.segs.map(s => s.cause === 'recorder' ? { ...s, cause: 'run' } : s) };
+}
 /** `joined`: the other recording does not tell the time of the recorder itself, so here too it stays in the code of the program. */
 export function side(a: Analysis, joined = false): Side {
   const { roots, meta, threads } = a.rec, kinds: Side['kinds'] = new Map(), shared: Counts = {}, calls = callsOf(a);
@@ -157,7 +163,7 @@ export function side(a: Analysis, joined = false): Side {
     if (r.t1 < 0) { k.open++; return; }
     if (r.attrs.status !== undefined) count(k.status, `status ${r.attrs.status}`); else if (r.kind === 'command' && r.failed) count(k.status, `exit code ${r.attrs.exit ?? 'not 0'}`);
     // What a failed event waited for is its loss too, and the event that it waited behind can be of any kind.
-    const L = joined ? ledger(a.rec, i) : a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
+    const L = joined ? inCode(ledger(a.rec, i)) : a.ledger(i), own: Counts = {}; for (const s of L.segs) { const key = thing(a, r.name, s), to = OWN.test(key) ? own : shared; to[key] = (to[key] ?? 0) + s.t1 - s.t0; }
     const e: Ended = { us: r.t1 - r.t0, totals: L.totals, calls: calls.get(i) ?? {}, own };
     if (r.failed) { k.failed++; if (r.kind === 'command') k.exits.push(e); return; }
     k.ended.push(e);

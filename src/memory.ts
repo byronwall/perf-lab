@@ -1,12 +1,12 @@
 /** Memory over time: what the heap held, what the process had in RAM, and what each root allocated. The page and the terminal both use it.
  *  A thread's heap is known at each reading and at the start and end of each collection. What it grew in between was allocated. */
-import type { Id, Kept, Recording, Us, Variable } from './recording.ts';
+import type { ByType, Id, Inside, Kept, Recording, Us, Variable } from './recording.ts';
 
 type Line = { t: Us[]; /** Bytes on the heap. */ v: number[]; /** All that was allocated until then. */ made: number[] };
 export type Fact = { t: Us; v: number };
 
 /** A recorder's own code is never the code that made something, wherever perfly lies. */
-const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/;
+export const RECORDER = /\/record\/(node\.mjs|python\/perfly_record\.py)$/;
 const ownCode = (rec: Recording) => (f: Id) => rec.frames[f].kind === 'own' && !RECORDER.test(rec.frames[f].file) && !rec.frames[f].file.startsWith('async node:');
 
 /** A large allocation: a stretch of one event's code in which the heap grew by much. The size and the time are measured. `frame` is
@@ -122,12 +122,17 @@ export function memory(rec: Recording) {
     for (let i = before(l.t, t0) + 1; i < l.t.length && l.t[i] <= t1; i++) top = Math.max(top, l.v[i]);
     return Math.max(0, top - from);
   };
-  const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
-  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, leftOf, knowsStays, unknownAt, ramRise, collections,
+  /** The collections of the program. Not those that perfly caused. */
+  const collections = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && !p.ours && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th));
+  /** When full collections ended, also those that perfly caused: each says what stayed. */
+  const fulls = (t0: Us, t1: Us, th?: Id) => rec.pauses.filter(p => p.kind === 'gc' && p.detail === 'major' && p.t1 > t0 && p.t0 < t1 && (th === undefined || p.thread === th)).map(p => p.t1);
+  return { hasHeap, hasRam, heaps, rams, made, heapAt, ramAt, byRoot, bins, staysAt, leftOf, knowsStays, unknownAt, ramRise, collections, fulls,
     large: (own: (f: Id) => boolean = ownCode(rec)) => large(rec, made, own),
     /** The bytes of a large allocation that were made inside a time. */
     madeOf: (b: Big, t0: Us, t1: Us) => b.runs.reduce((s, [a, z]) => s + (z > t0 && a < t1 ? made(b.thread, Math.max(a, t0), Math.min(z, t1)) : 0), 0),
     freed: (t0: Us, t1: Us, th?: Id) => collections(t0, t1, th).reduce((s, g) => s + (g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
+    /** What the collections freed that perfly caused. The program's own would have freed it later. */
+    freedByUs: (t0: Us, t1: Us) => rec.pauses.reduce((s, g) => s + (g.ours && g.t1 > t0 && g.t0 < t1 && g.before >= 0 ? Math.max(0, g.before - g.after) : 0), 0),
     madeAll: (t0: Us, t1: Us) => heaps.reduce((s, _, th) => s + made(th, t0, t1), 0),
     peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };
 }
@@ -167,11 +172,29 @@ export type MemoryOf = ReturnType<typeof memory>;
 const mainOf = (rec: Recording, k: Kept) => rec.threads.findIndex(t => t.pid === k.pid && t.name === 'main');
 const onHeap = (k: Kept) => k.total - k.outside - k.rest.recorder;
 export type Holder = Variable & { pid: number; end: Us };
-export type Keeps = { /** How many processes. */ n: number; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perfly kept: the sum of all that follows. */ total: number;
+export type Keeps = { /** How many processes. */ n: number; pids: number[]; /** When the first of them ended. */ at: Us; /** They ended before the recording did, each at its own time. */ ended: boolean; /** All that they kept, without what only perfly kept: the sum of all that follows. */ total: number;
   variables: Holder[]; smaller: { n: number; bytes: number }; unnamed: number; code: number;
   /** The part of the total that is outside of the heap. */ outside: number; recorder: number;
   /** How far what stays on the heap moved over the last half. Not known when a process had few full collections around the middle. */ change?: number; trend?: 'level' | 'grows' | 'falls';
+  /** The bytes of the variables and the smaller ones again, by type. Only when each process has them, and there is a type or a class to name. */ types?: ByType;
+  /** Why a process has none, when its sources were not read. */ untyped?: 'late' | 'failed';
   /** What those kept that ended before, when others lived to the end. */ earlier?: Keeps };
+/** What is equal by `key` becomes one, with the sum of the counts and the bytes. */
+function together<T extends { n: number; bytes: number }>(list: T[], key: (x: T) => string, join: (had: T, x: T) => void = () => {}): T[] {
+  const by = new Map<string, T>();
+  for (const x of list) { const k = key(x), had = by.get(k); if (!had) by.set(k, { ...x }); else { had.n += x.n; had.bytes += x.bytes; join(had, x); } }
+  return [...by.values()].sort((x, y) => y.bytes - x.bytes);
+}
+const kinds = (list: Inside[]) => together(list, x => x.kind);
+/** The types of all processes as one list. */
+function typesOf(of: Kept[]): ByType | undefined {
+  const all = of.map(k => k.types).filter(t => !!t);
+  if (all.length < of.length || !all.some(t => t.typed) || !all.some(t => t.rows.some(r => r.what === 'type' || r.what === 'class'))) return;
+  const sum = (f: (t: ByType) => number) => all.reduce((s, t) => s + f(t), 0);
+  const rows = together(all.flatMap(t => t.rows), r => `${r.what} ${r.name} ${r.file}:${r.line} ${[...r.fields ?? []].sort()} ${r.more}`, (had, r) => { had.inside = kinds([...had.inside, ...r.inside]); if (r.like) had.like = true; });
+  return { typed: true, rows, smaller: { n: sum(t => t.smaller.n), bytes: sum(t => t.smaller.bytes) }, loose: { bytes: sum(t => t.loose.bytes), inside: kinds(all.flatMap(t => t.loose.inside)) },
+    raw: all[0].raw.map(x => ({ kind: x.kind, n: sum(t => t.raw.find(y => y.kind === x.kind)!.n), bytes: sum(t => t.raw.find(y => y.kind === x.kind)!.bytes) })) };
+}
 /** Whether a time is the end of the recording. */
 export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
 /** What the snapshots of all processes say together. A process is from another time, and does not count for the end, when
@@ -179,18 +202,19 @@ export const atEnd = (rec: Recording, t: Us) => t >= rec.meta.end - GONE;
  *  started does count: the wrapper ends later only because it waits for the server's snapshot. */
 export function keeps(rec: Recording, m: MemoryOf): Keeps | undefined {
   const { end } = rec.meta, ranAfter = (k: Kept) => rec.runs.reduce((s, r) => s + (r.t1 > k.end && rec.threads[r.thread].pid !== k.pid ? r.t1 - Math.max(r.t0, k.end) : 0), 0);
-  const earlier = (k: Kept) => !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
+  const earlier = (k: Kept) => !k.walk?.stopped && !atEnd(rec, k.end) && (rec.roots.some(r => r.t0 > k.end) || ranAfter(k) > (end - k.end) / 4), alive = rec.kept.filter(k => !earlier(k)), gone = rec.kept.filter(earlier);
   const all = (of: Kept[], ended: boolean): Keeps => {
     const sum = (f: (k: Kept) => number) => of.reduce((s, k) => s + f(k), 0);
-    return { n: of.length, at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
-      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes) };
+    return { n: of.length, pids: of.map(k => k.pid), at: Math.min(...of.map(k => k.end)), ended, total: sum(k => k.total - k.rest.recorder), outside: sum(k => k.outside), recorder: sum(k => k.rest.recorder), unnamed: sum(k => k.rest.unnamed), code: sum(k => k.rest.code + k.rest.node), smaller: { n: sum(k => k.smaller.n), bytes: sum(k => k.smaller.bytes) },
+      variables: of.flatMap(k => k.variables.map(v => ({ ...v, pid: k.pid, end: k.end }))).sort((x, y) => y.bytes - x.bytes), types: typesOf(of), untyped: of.find(k => k.untyped)?.untyped };
   };
   if (!alive.length) return gone.length ? all(gone, true) : undefined;
   // Only the threads of these snapshots: a worker or the page of Chrome must not make them grow.
-  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.collections(t0, t1, th).filter(g => g.detail === 'major').length;
+  const now = all(alive, false), threads = alive.map(k => mainOf(rec, k)), full = (th: Id, t0: Us, t1: Us) => m.fulls(t0, t1, th).length;
   // Without one in the first half, nothing tells what stayed at the middle.
   const few = threads.some(th => full(th, end * 0.25, end * 0.75) < 3 || !full(th, 0, end / 2));
-  const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); return a === undefined || b === undefined ? NaN : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
+  // One reading at the end can hold something large that is about to go. So the last full collection must say the same, and the smaller move counts.
+  const moved = few ? [] : threads.map((th, i) => { const a = m.leftOf(th, end / 2), b = m.leftOf(th, alive[i].end); if (a === undefined || b === undefined) return NaN; const late = m.fulls(end * 0.75, alive[i].end, th).at(-1), c = late === undefined ? b : m.leftOf(th, late) ?? b; return Math.abs(c - a) < Math.abs(b - a) ? c - a : b - a; }), change = moved.reduce((s, x) => s + x, 0), much = Math.max(1e6, now.total * 0.1);
   if (moved.length && !Number.isNaN(change)) { now.change = change; now.trend = change > much ? 'grows' : change < -much ? 'falls' : 'level'; }
   if (gone.length) now.earlier = all(gone, true);
   return now;
@@ -201,9 +225,10 @@ export const placeOf = (v: { file: string; line: number }) => v.file ? `${v.file
 
 /** Bytes in words, with three digits at most. */
 export const size = (b: number) => { const k = [[1e9, 'GB'], [1e6, 'MB'], [1e3, 'KB']] as const; for (const [n, u] of k) if (b >= n * 0.9995) { const v = b / n; return `${v >= 99.95 ? Math.round(v) : v >= 9.95 ? v.toFixed(1).replace(/\.0$/, '') : v.toFixed(1)} ${u}`; } return `${Math.round(b)} B`; };
-/** The user's functions that made the objects: each allocation counts for the innermost one on its stack. */
-export function allocators(rec: Recording, own: (f: Id) => boolean = ownCode(rec)) {
-  const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0;
-  for (const x of rec.allocs) { sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const k = fnOf(rec, f), had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
-  return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum };
+/** The user's functions that made the objects: each allocation counts for the innermost one on its stack. With a range, every slice that
+ *  has a part in it counts whole, so nothing made in the range is missing. `from` to `to` is the time that the numbers really cover. */
+export function allocators(rec: Recording, own: (f: Id) => boolean = ownCode(rec), range?: [Us, Us]) {
+  const by = new Map<string, { f: Id; bytes: number }>(); let rest = 0, sum = 0, from = Infinity, to = -Infinity;
+  for (const x of rec.allocs) { if (range && (x.t1 <= range[0] || x.t0 >= range[1])) continue; from = Math.min(from, x.t0); to = Math.max(to, x.t1); sum += x.bytes; const f = rec.stacks[x.stack]?.findLast(own) ?? -1; if (f < 0) { rest += x.bytes; continue; } const k = fnOf(rec, f), had = by.get(k); if (had) had.bytes += x.bytes; else by.set(k, { f, bytes: x.bytes }); }
+  return { list: [...by.values()].sort((x, y) => y.bytes - x.bytes), rest, sum, from, to };
 }

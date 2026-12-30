@@ -24,7 +24,7 @@ export type Recording = {
   recorder: Omit<Sample, 'stack'>[];
   /** Sorted by thread, then t. */
   memory: Memory[];
-  /** What made objects on the heap, over the whole recording. Sampled, so the bytes are an estimate. */
+  /** What made objects on the heap, in slices of the recording. Sampled, so the bytes are an estimate. */
   allocs: Alloc[];
   /** What was on the heap at the end, for each process that has a snapshot. */
   kept: Kept[];
@@ -44,6 +44,8 @@ export type Meta = {
   noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
+  /** How many Python processes did not read what their module variables hold: a child that ends by itself does not, because its parent can wait for it. */
+  unread?: number;
   /** The recorder of at least one process told how long its own work took. Absent: that time is not known, and it is in the code of the program. */
   apart?: true;
   /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
@@ -113,38 +115,70 @@ export type Run = {
 
 export type Resource = { name: string; kind: 'lock' | 'pool' | 'threads'; capacity: number };
 export type Hold = { resource: Id; /** The root that asked. */ root: Id; request: Us; /** -1 when it never got it. */ grant: Us; /** -1 when it never let go. */ release: Us; /** Stack at the request. */ stack: Id };
-export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number };
+export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: string; /** Bytes on the heap at its start and its end. -1: not known. */ before: number; after: number;
+  /** perfly caused it: the full collection at the end of a slice of the allocation sampler, with all the time that it held the thread. No run is in it.
+   *  It is never the program's work, but what it left on the heap is a real reading. */ ours?: true };
 /** A named part, from the SDK or from a library the recorder knows. */
 export type Span = { atEnd?: boolean; name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number>; /** Where the call was made. The recorder for Node has it. */ stack?: Id; /** For a call that the recorder timed: when it gave control back to the code that made it. */ back?: Us };
 export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys'; /** Where the function begins, when the recorder knows it. `line` can be one that ran: always for a lambda or a generator expression of Python, and for a step of Node. */ def?: number; /** Only in the file of a process: it finds the place in a source map. */ col?: number };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
-/** Bytes at one moment. `rss`: what the whole process has in RAM. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
+/** Bytes at one moment. `rss`: what the whole process has in RAM. For Python on macOS this is its footprint, which also has what macOS compressed. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
 export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number; /** What V8 took from the system for that heap, also where no object is now. */ held?: number };
-export type Alloc = { stack: Id; bytes: number };
+/** `t0` to `t1`: the slice of the sampler in which they were made. */
+export type Alloc = { stack: Id; bytes: number; t0: Us; t1: Us };
 
 /** What one process had on its heap at the end, from a snapshot: counts, sizes and names of variables, and never a value of the program.
- *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests. */
+ *  Each byte counts once, so `total` is the sum of `bytes` in `variables`, of `smaller.bytes`, and of the four rests.
+ *  Python has no snapshot: see `walk`. */
 export type Kept = {
   pid: number; /** When the process ended, and the snapshot was taken. */ end: Us;
   /** All bytes of the snapshot, and the part of them outside of the heap: buffers, and texts that are not on it. */ total: number; outside: number;
   /** The largest first. */ variables: Variable[]; smaller: { n: number; bytes: number };
   rest: { /** Kept by no variable that has a name, such as a local variable of a function that waits. */ unnamed: number; /** Functions, compiled code, source text and the engine's tables. */ code: number; /** What the variables of Node itself keep. */ node: number; /** What only perfly keeps. */ recorder: number };
+  types?: ByType;
+  /** Python: the sizes are what `sys.getsizeof` says of all that the module variables reach, and not the whole heap. The rests are
+   *  zero because nothing is known of what else there is. `took`: the time of the walk. `cut`: it stopped at its time limit.
+   *  `stopped`: perfly ended the program, so this process lived to the end of it. */
+  walk?: { took: Us; cut: boolean; stopped: boolean };
+  /** Why there is no `types`: the sources took too long, or their reading failed. */ untyped?: 'late' | 'failed';
+};
+/** What a variable or a type is made of: how many of each kind of thing, and their bytes. */
+export type Inside = { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number };
+/** The bytes of the variables again, by type of object: the sum of `rows`, `smaller` and `loose` is the sum of `variables` and `smaller` of `Kept`. */
+export type ByType = {
+  /** Whether the project has TypeScript object types. */ typed: boolean;
+  /** The largest first. */ rows: TypeRow[]; smaller: { n: number; bytes: number };
+  /** What no object with fields holds. */ loose: { bytes: number; inside: Inside[] };
+  /** Totals over the whole heap. The same bytes are in the numbers above. */ raw: { kind: 'text' | 'numbers' | 'lists' | 'buffers'; n: number; bytes: number }[];
+};
+export type TypeRow = {
+  /** A TypeScript type that has the fields of these objects, a class, objects with the same field names, or all other objects. */ what: 'type' | 'class' | 'fields' | 'other';
+  /** Of the type or class. Empty when the name of a class is not in the code. */ name: string; file: string; line: number;
+  /** Another type can have these fields too. */ like?: boolean;
+  /** Field names that are in the code, and how many more there are. */ fields?: string[]; more?: number;
+  /** How many objects. */ n: number; /** Their own bytes, and the texts, numbers, lists and tables that they hold. */ bytes: number; inside: Inside[];
 };
 /** All variables that one declaration made, such as four caches from four calls of one function. */
 export type Variable = {
   name: string; file: string; /** 0: not found in the file. */ line: number; /** How many there are. */ times: number;
   /** What counts for it: all that it reaches, except what a variable that reaches more has. */ bytes: number;
-  /** What goes when only these let go, which is less when others keep the same data. */ frees: number;
+  /** What goes when only these let go, which is less when others keep the same data. -1: not known. */ frees: number;
   /** Of the largest of them: such as Map or the name of a class, its bytes, and its entries when they can be counted. */ largest: { what: string; bytes: number; entries?: number; /** How the entries are known: Node does not show small whole numbers. */ sure?: 'exact' | 'least' | 'most' };
-  inside: { kind: 'text' | 'objects' | 'lists' | 'numbers' | 'buffers'; n: number; bytes: number }[];
+  inside: Inside[];
   /** Bytes of texts that are there more than once, without the first of each. `alike`: only their size and their first 1,024 letters are known to be equal. */ copies: number; alike: number;
   /** Who else reaches how much of the same data. */ also: { name: string; file: string; line: number; bytes: number }[];
   /** Lines that put something in it. */ adds: number[];
+  /** Python: the entries of a list, dict, set or deque over time, only where their number changed, and at the last look. */ lengths?: [Us, number][];
+  /** Python: which event changed that length. */ counts?: Counts;
 };
 
+/** How the length of a Python list, dict, set or deque changed. `steps`: an event, and what it added and removed while it was open, in the task or thread in which it
+ *  began. In place of an event: -1 other code, -2 more than one thread ran, -3 perfly did not read, to keep its cost low, -4 perfly could not say which code ran. */
+export type Counts = { /** Entries when the count began. */ before: number; steps: [Id, number, number][] };
+
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
-export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string };
+export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
@@ -156,6 +190,8 @@ export type Known = 'measured' | 'inferred' | 'bound';
  *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+  /** Python: the process that started it. */ ppid?: number;
+  /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
 

@@ -1,5 +1,6 @@
 /** The analysis as text, for a terminal and for an agent. */
-import { keeps, memory, outside, placeOf, size, verdict } from './memory.ts';
+import { keeps, memory, outside, placeOf, size, verdict, type Keeps } from './memory.ts';
+import { countedText } from './counted.ts';
 import type { cpuTable } from './engine/cpu.ts';
 import type { Recording, Us } from './recording.ts';
 import { CAUSES, CAUSE_TEXT, frameText, handed, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
@@ -56,10 +57,13 @@ function where(a: Analysis): string[] {
 }
 
 const HEAP = 'What is on the heap of';
-/** What the snapshot at the end says, or how to get one. */
+/** What the snapshot, or the variables of Python, say at the end, or how to get it. */
 function onHeap(rec: Recording): string[] {
   const kept = keeps(rec, memory(rec));
-  if (kept) return [`${kept.ended ? verdict(kept) : `At the end: ${verdict(kept)[0].toLowerCase()}${verdict(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${verdict(kept.earlier)}` : '')];
+  // Python has no snapshot of a heap: what its module variables reach is not all that it keeps.
+  const walked = (k: Keeps) => k.pids.every(pid => rec.kept.find(x => x.pid === pid)?.walk);
+  const words = (k: Keeps) => walked(k) ? `Module variables${k.n > 1 ? ` of ${k.n} processes` : ''} ${k.ended ? 'held' : 'hold'} ${rec.kept.some(x => x.walk?.cut) ? 'at least ' : ''}${size(k.total)}${k.n > 1 ? ' (what forked processes share counts for each)' : ''}` : verdict(k);
+  if (kept) return [`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''), ...countedText(rec, kept)];
   return rec.threads.some(t => t.runtime === 'node') && !rec.meta.gaps.some(g => g.startsWith(HEAP)) ? ['Which variables keep memory at the end is not recorded. Record again with --heap to see it.'] : [];
 }
 /** The lines that a snapshot adds to the text, for when the text came first. */

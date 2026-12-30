@@ -24,6 +24,8 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_vars
+
 clock = time.perf_counter_ns
 _sleep = time.sleep
 OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
@@ -34,6 +36,12 @@ if sys.platform == 'darwin':  # the sampler needs it. In a busy program its thre
         pass
 START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
+VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
+# The process that no recorded process started. Node and Python name a root to their child, and Python leaves its pid too, for the
+# children that get no root. Node leaves a mark for its children, also for one that it starts with spawnSync. After an exec the pid is the same, and so is the program.
+PID = os.getpid()
+PARENT = os.getppid()  # now, because it can end first
+FIRST = not os.environ.get('PERFLY_ROOT') and 'PERFLY_CHILD' not in os.environ and os.environ.setdefault('PERFLY_FIRST', str(PID)) == str(PID)
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
 SWITCHES = """PYTHONOPTIMIZE PYTHONDEBUG PYTHONINSPECT PYTHONUNBUFFERED PYTHONVERBOSE PYTHONCASEOK PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONINTMAXSTRDIGITS PYTHONIOENCODING
@@ -97,6 +105,7 @@ runs = array('q')    # node, thread, t0, t1, turn
 holds = array('q')   # id, resource, root, request, grant, release, stack
 pauses = []
 readings = array('q')  # t, rss
+ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
 spans = []
 roots = []
@@ -258,7 +267,7 @@ class Loader:
 class State:
     """What one thread does now."""
     __slots__ = ('tid', 'ident', 'name', 'node', 'root', 'running', 't0', 'turn', 'loop', 'isloop', 'hide', 'linger', 'settled',
-                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got')
+                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got', 'task', 'ending')
 
     def __init__(self):
         self.ident = _thread.get_ident()
@@ -273,6 +282,8 @@ class State:
         self.linger = None
         self.settles = {}
         self.cpu = self.got = None
+        self.task = self  # what runs on it: a task of asyncio, another callback of its loop, or the thread itself. None: not known
+        self.ending = False
         with lock:
             self.tid = len(states)
             states.append(self)
@@ -409,18 +420,25 @@ def ref(r):
 
 
 class Root:
-    __slots__ = ('kind', 'name', 't0', 't1', 'first', 'last', 'failed', 'attrs', 'scope', 'path')
+    __slots__ = ('kind', 'name', 't0', 't1', 'first', 'last', 'failed', 'attrs', 'scope', 'path', 'task')
 
     def __init__(self, kind, name, t0, first):
         self.kind, self.name, self.t0, self.first = kind, name, t0, first
         self.t1 = self.last = -1
         self.failed = False
         self.attrs = {}
-        self.scope = self.path = None
+        self.scope = self.path = self.task = None
 
 
 def open_root(kind, name, t0, first, parent=None):
+    if VARS and not roots:
+        perfly_vars.looked[0] = 0  # the first event: what is in the variables before it is not its work
+        attempt('variables', perfly_vars.look, now())
+    if counting[0]:
+        edge()
     r = Root(kind, name, t0, first)
+    ts = state()
+    r.task = ts.task if not ts.loop or task_info() is ts.task or not in_task() else r  # another one: a task that starts inside the step of its creator
     with lock:
         i = len(roots)
         roots.append(r)
@@ -433,6 +451,8 @@ def open_root(kind, name, t0, first, parent=None):
 def close_root(i, failed=False):
     r = roots[i]
     if r.t1 < 0:
+        if counting[0]:
+            edge()
         ts = state()
         r.t1 = now()
         r.last = touch(ts, r.t1)
@@ -454,8 +474,8 @@ def split_root(ts, kind, name, type_, parent=None, t=None):
     """A request begins on a thread that already runs."""
     t = t or now()
     before = ts.node
+    i = open_root(kind, name, t, -1, parent)  # first: it reads the lengths while this thread still counts as running
     stop(ts, t)
-    i = open_root(kind, name, t, -1, parent)
     n = node(ENTRY, type_, t, before, -1, i, stack(sys._getframe(2)))
     roots[i].first = n
     begin(ts, n, i, t)
@@ -471,6 +491,101 @@ def end_root(ts, i, root=CMD, failed=False):
         before = ts.node
         stop(ts, t)
         begin(ts, node(TICK, 'after the request', t, before, -1, root, -1), root, t)
+
+
+# ---------------------------------------------------------------- which event made a list longer
+
+edge, counting = perfly_vars.edge, perfly_vars.on
+late = [False]  # a callback of a loop that is not the work of an event ended, and the lengths were not read
+running = set()  # the State of each thread that can run code of the program now. A loop also has `running` of its State: it is off between two callbacks
+
+
+def whose():
+    """A change counts for an event while it is open, and only in the task or thread in which it began."""
+    if perfly_vars.strange[0]:
+        return perfly_vars.UNSEEN
+    now = [ts for ts in list(running) if ts.running or not ts.loop or ts.task is None or type(ts.task) is Handler]
+    if len(now) > 1:
+        return perfly_vars.BOTH
+    if now and now[0].task is None:
+        return perfly_vars.UNSEEN
+    return now[0].root if now and mine(now[0]) and roots[now[0].root].t1 < 0 else perfly_vars.OTHER
+
+
+def mine(ts):
+    """Whether this thread is now in the task or thread in which its event began."""
+    return ts.root != CMD and roots[ts.root].task is ts.task
+
+
+perfly_vars.whose = whose
+
+
+def awake(ts):
+    """From now on this thread can run code of the program."""
+    if counting[0]:
+        edge()
+    running.add(ts)
+
+
+def asleep(ts):
+    if counting[0]:
+        edge()
+    running.discard(ts)
+
+
+def parked(fn):
+    """A call in C that blocks its thread. Until it returns, what changes is the work of another one."""
+    def call(*a, **k):
+        ts = getattr(tls, 'state', None)
+        if ts not in running or ts.loop and not ts.running:
+            return fn(*a, **k)
+        try:
+            if counting[0]:
+                edge()
+            running.discard(ts)
+            return fn(*a, **k)
+        finally:
+            if counting[0]:
+                edge()
+            running.add(ts)
+    return call if VARS else fn
+
+
+def initializer(fn):
+    """Of a pool of threads: code of the program that is in no job."""
+    def call(*a):
+        ts = state()
+        awake(ts)
+        try:
+            return fn(*a)
+        finally:
+            asleep(ts)
+    return call
+
+
+class Handler:
+    """A signal handler of the program. It is not the work of the event that it interrupts."""
+    __slots__ = ('fn',)
+
+    def __init__(self, fn):
+        self.fn = fn
+
+    def __call__(self, signum, frame):
+        ts = state()
+        task, was = ts.task, ts in running
+        try:
+            awake(ts)
+            ts.task = self
+            return self.fn(signum, frame)
+        except BaseException as e:
+            perfly_vars.raised[0] = id(e)
+            raise
+        finally:
+            if counting[0]:
+                edge()
+            ts.task = task
+            if not was:
+                running.discard(ts)
 
 
 # ---------------------------------------------------------------- blocking calls
@@ -510,22 +625,34 @@ def waited(ts, t0, kind, type_, io=-1, settled=-1, settler=-1, settler_root=CMD,
     return n
 
 
-def blocking(kind, type_, detail):
-    """Wrap a function that blocks its thread. `detail(args, kwargs)` says what it waits for."""
+def blocking(kind, type_, detail, parks=False):
+    """Wrap a function that blocks its thread. `detail(args, kwargs)` says what it waits for. `parks`: see `parked`, but in the same call."""
+    parks = parks and VARS
+
     def make(fn):
+        plain = parked(fn) if parks else fn
+
         def call(*a, **k):
             try:
                 ts = tls.state
             except AttributeError:
                 return fn(*a, **k)
             if ts.hide or not ts.running:
-                return fn(*a, **k)
+                return plain(*a, **k)
             ts.hide = True
             ts.got = None
             t0 = (clock() + OFF) // 1000
             try:
+                if parks:
+                    if counting[0]:
+                        edge()
+                    running.discard(ts)
                 return fn(*a, **k)
             finally:
+                if parks:
+                    if counting[0]:
+                        edge()
+                    running.add(ts)
                 ts.hide = False
                 try:
                     if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
@@ -695,7 +822,7 @@ class Lock(metaclass=LockMeta):
         hidden, ts.hide = ts.hide, True
         ok = False
         try:
-            ok = self._l.acquire(True, timeout)
+            ok = parked(self._l.acquire)(True, timeout)
         finally:
             ts.hide = hidden
             self._waiters.remove(token)
@@ -796,11 +923,23 @@ def resource_at(kind, fallback, capacity, site, name=None):
         return len(resources) - 1
 
 
+start_thread = _thread.start_new_thread
+
+
+def unseen(orig):
+    """A thread that `threading` does not know: from now on nobody can say who changed a variable."""
+    def start_new_thread(*a):
+        perfly_vars.strange[0] = True
+        return orig(*a)
+    return start_new_thread
+
+
 def hook_threading():
     h = 'threading'
     T = threading
     patch(h, T, 'Lock', lambda o: Lock)
     patch(h, T, 'RLock', lambda o: RLock)
+    patch(h, _thread, 'start_new_thread', unseen)
     names = {'Queue.get': 'queue.Queue.get', 'Queue.put': 'queue.Queue.put', 'Event.wait': 'threading.Event', 'Future.result': 'Future.result',
              'Future.exception': 'Future.result', 'Semaphore.acquire': 'threading.Semaphore', 'Barrier._wait': 'threading.Barrier'}
 
@@ -837,7 +976,7 @@ def hook_threading():
             return orig(self, n)
         return notify
     T.Condition()._waiters
-    patch(h, T.Condition, 'wait', wait)
+    patch(h, T.Condition, 'wait', lambda orig: wait(parked(orig)))
     patch(h, T.Condition, 'notify', notify)
 
     @safe
@@ -918,15 +1057,21 @@ def hook_threading():
         def _bootstrap_inner(self):
             info = note_of(self)
             ts = state()
-            if not first_node(self, ts, info):
-                return orig(self)
+            # A worker of a pool runs code of the program only in its jobs and in `named_pool`.
+            if getattr(getattr(self, '_target', None), '__module__', '') != 'concurrent.futures.thread':
+                awake(ts)
             try:
-                return orig(self)
+                if not first_node(self, ts, info):
+                    return orig(self)
+                try:
+                    return orig(self)
+                finally:
+                    t = now()
+                    info[4], info[5] = t, ts.node
+                    stop(ts, t)
+                    ts.node = -1
             finally:
-                t = now()
-                info[4], info[5] = t, ts.node
-                stop(ts, t)
-                ts.node = -1
+                asleep(ts)
         return _bootstrap_inner
 
     def join(orig):
@@ -948,8 +1093,8 @@ def hook_threading():
         return join
     patch(h, T.Thread, 'start', start)
     patch(h, T.Thread, '_bootstrap_inner', bootstrap)
-    patch(h, T.Thread, 'join', join)
-    patch(h, T, '_shutdown', blocking('other', 'threading._shutdown', lambda a, k: 'threads that are still alive at exit'))
+    patch(h, T.Thread, 'join', lambda orig: join(parked(orig)))
+    patch(h, T, '_shutdown', blocking('other', 'threading._shutdown', lambda a, k: 'threads that are still alive at exit', True))
 
 
 # ---------------------------------------------------------------- asyncio
@@ -1077,12 +1222,21 @@ def hook_asyncio(asyncio):
                 flush(ts)
             if ts.settles:
                 ts.settles = {}
-            ts.node, ts.root, ts.settled, ts.io, ts.running = n, root, settled, reader is not None, True
+            ts.node, ts.root, ts.settled, ts.io, ts.task = n, root, settled, reader is not None, info or n
+            if counting[0] and (len(running) > 1 or late[0] and mine(ts)):
+                edge()
+                late[0] = False
+            ts.running = True
             ts.t0 = (clock() + OFF) // 1000
             try:
                 return orig(self)
             finally:
                 t1 = (clock() + OFF) // 1000
+                if counting[0]:
+                    if len(running) > 1 or mine(ts):
+                        edge()
+                    else:
+                        late[0] = True
                 runs.extend((ts.node, ts.tid, ts.t0, t1, ts.turn))
                 ts.last, ts.end = ts.node, t1
                 ts.running = ts.io = False
@@ -1198,18 +1352,25 @@ def hook_asyncio(asyncio):
 
 def in_loop(ts, fn, args, type_):
     """The code that starts a loop waits until the loop stops."""
-    outer = (ts.node, ts.root) if ts.running else None
+    if counting[0]:
+        edge()
+    outer, task = (ts.node, ts.root) if ts.running else None, ts.task
     t0 = now()
     stop(ts, t0)
     ts.node = ts.last = -1
     ts.loop += 1
     ts.isloop = True
     ts.end = ts.poll = 0
+    if type_ != 'asyncio event loop':
+        ts.task = None
     try:
         return fn(*args)
     finally:
+        if counting[0]:
+            edge()
         ts.loop -= 1
         ts.node = -1
+        ts.task = task
         if outer:
             after_loop(ts, t0, type_, outer, sys._getframe(2))
 
@@ -1395,6 +1556,7 @@ def hook_streams(streams):
                 return orig(self, transport)
             finally:
                 ROOT.reset(token)
+                roots[i].task = infos.get(id(getattr(self, '_task', None)))  # the task of the program for this connection
         return connection_made
 
     def feed(orig):
@@ -1495,6 +1657,14 @@ def asgi(app):
             close_root(i)
             ROOT.set(outer)
     return perfly_asgi
+
+
+def in_task():
+    aio = sys.modules.get('asyncio')
+    try:
+        return aio.current_task() is not None
+    except Exception:
+        return False
 
 
 def task_info():
@@ -1694,6 +1864,10 @@ def executor(self, f, kind):
 def named_pool(kind):
     def make(orig):
         def __init__(self, *a, **k):
+            if VARS and kind == 'threads' and k.get('initializer'):
+                k['initializer'] = initializer(k['initializer'])
+            elif VARS and kind == 'threads' and len(a) > 2 and a[2]:
+                a = (*a[:2], initializer(a[2]), *a[3:])
             orig(self, *a, **k)
             try:
                 executor(self, sys._getframe(1), kind)
@@ -1733,6 +1907,7 @@ class Work:
         fix(self.node, HOLD, h)
         o = [self.t, t0, self.root, h, self.stack, None]
         open_holds[h] = (self.res.id, o)
+        awake(ts)
         begin(ts, self.node, self.root, t0)
         return o
 
@@ -1743,6 +1918,7 @@ class Work:
         ts.running = False
         ts.last, ts.end = ts.node, t1
         ts.linger = [ts.node, ts.t0, t1]  # the pool settles the future right after this
+        ts.ending = True
 
 
 def hook_thread_pool(m):
@@ -1757,6 +1933,20 @@ def hook_thread_pool(m):
                 gap(f'ThreadPoolExecutor: {e!r}')
             return orig(self, fn, *a, **k)
         return submit
+
+    def settled(orig):
+        def _invoke_callbacks(self):
+            ts = state()
+            if not ts.ending:
+                return orig(self)
+            ts.ending = False
+            try:
+                return orig(self)
+            finally:
+                asleep(ts)  # the job on this thread is over, and what waited for it was told
+        return _invoke_callbacks
+    from concurrent.futures import Future
+    patch(m.__name__, Future, '_invoke_callbacks', settled)
     patch(m.__name__, m.ThreadPoolExecutor, '__init__', named_pool('threads'))
     patch(m.__name__, m.ThreadPoolExecutor, 'submit', submit)
 
@@ -2020,7 +2210,7 @@ def hook_socket(m):
 
     def only_blocking(type_, detail):
         def make(orig):
-            slow = blocking('net', type_, detail)(orig)
+            slow = blocking('net', type_, detail, True)(orig)
 
             def call(self, *a):
                 return orig(self, *a) if self.gettimeout() == 0 else slow(self, *a)
@@ -2046,11 +2236,17 @@ def hook_selectors(m):
     for name in ('SelectSelector', 'PollSelector', 'EpollSelector', 'KqueueSelector', 'DevpollSelector'):
         cls = getattr(m, name, None)
         if cls is not None and 'select' in cls.__dict__:
-            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
+            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first', True))
+
+
+def hook_poll(m):
+    # socketserver waits here. That wait is not a step of the recording, but another thread can run in it.
+    if VARS and hasattr(m, '_PollLikeSelector'):
+        patch('selectors', m._PollLikeSelector, 'select', parked)
 
 
 def hook_select(m):
-    patch('select', m, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first'))
+    patch('select', m, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first', True))
 
 
 def is_local(host):
@@ -2248,8 +2444,12 @@ def hook_anyio(m):
     patch('anyio', L, 'release_on_behalf_of', release)
 
 
-def not_seen(line):
-    return lambda m: gap(line)
+def not_seen(line, mixes=False):
+    """`mixes`: it switches between events inside one run, so nobody can say what a run did."""
+    def hook(m):
+        gap(line)
+        perfly_vars.strange[0] |= mixes
+    return hook
 
 
 HOOKS = {
@@ -2264,7 +2464,7 @@ HOOKS = {
     'socket': hook_socket,
     'ssl': hook_ssl,
     'select': hook_select,
-    'selectors': hook_selectors,
+    'selectors': lambda m: (hook_selectors(m), hook_poll(m)),
     'http.client': hook_http_client,
     'http.server': hook_http_server,
     'urllib.request': hook_urllib,
@@ -2281,14 +2481,16 @@ HOOKS = {
     'django.core.handlers.wsgi': hook_wsgi_class('WSGIHandler'),
     'gunicorn.app.base': hook_gunicorn,
     'aiohttp.web': not_seen('Requests to an aiohttp server are not roots.'),
-    'gevent': not_seen('gevent switches greenlets inside one thread: their waits are not seen.'),
-    'trio': not_seen('The tasks of trio are not seen.'),
-    'nest_asyncio': not_seen('nest_asyncio runs a loop inside a callback: the times of the outer callback are wrong.'),
+    'gevent': not_seen('gevent switches greenlets inside one thread: their waits are not seen.', True),
+    'trio': not_seen('The tasks of trio are not seen.', True),
+    'nest_asyncio': not_seen('nest_asyncio runs a loop inside a callback: the times of the outer callback are wrong.', True),
 }
 
 
 def hook_time():
     def sleep(orig):
+        orig = parked(orig)
+
         def sleep(seconds, /):
             try:
                 ts = tls.state
@@ -2309,7 +2511,7 @@ def hook_time():
 
 def hook_os():
     def waitpid(orig):
-        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[0], ('a child process',))[0])(orig)
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[0], ('a child process',))[0], True)(orig)
 
         def waitpid(pid, options, /):
             return slow(pid, options) if options == 0 else orig(pid, options)
@@ -2317,7 +2519,7 @@ def hook_os():
     patch('os.waitpid', os, 'waitpid', waitpid)
 
     def waitid(orig):  # asyncio uses it from 3.15 on
-        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[1], ('a child process',))[0])(orig)
+        slow = blocking('child', 'subprocess', lambda a, k: children.get(a[1], ('a child process',))[0], True)(orig)
 
         def waitid(idtype, id, options, /):
             return orig(idtype, id, options) if options & os.WNOHANG else slow(idtype, id, options)
@@ -2395,13 +2597,26 @@ def resident():
     import ctypes as c
     lib = c.PyDLL(None)
     me = c.c_uint.in_dll(lib, 'mach_task_self_')
-    info, size = (c.c_uint64 * 6)(), c.c_uint(12)
+    info, size = (c.c_uint64 * 64)(), c.c_uint()
+
+    # macOS compresses memory that is not in use, and the resident size leaves that out: it falls when the program let go of nothing. The
+    # footprint has it, and it is what Activity Monitor shows.
+    def footprint():
+        size.value = 38
+        if lib.task_info(me, 22, info, c.byref(size)) or size.value < 38:  # TASK_VM_INFO, up to phys_footprint
+            raise OSError('task_info')
+        return info[18]
 
     def rss():
         size.value = 12
         if lib.task_info(me, 20, info, c.byref(size)):  # MACH_TASK_BASIC_INFO
             raise OSError('task_info')
         return info[1]
+    try:
+        if footprint() > 0:
+            return footprint
+    except OSError:
+        pass
     return rss
 
 
@@ -2414,14 +2629,24 @@ def sampler(wake, gone):
             cpu = None
             gap(f'This Python cannot read the CPU time of a thread ({e!r}): samples count time, not CPU.')
         try:
-            rss = resident()
+            rss = ram[0] = resident()
         except Exception as e:
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
+        lengths, unknown = VARS, set()
         while not wake.acquire(True, SAMPLE_S):
             if rss:
                 readings.extend((now(), rss()))
+            if lengths:
+                try:
+                    perfly_vars.look(now())
+                except Exception as e:
+                    lengths = False
+                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
             frames = sys._current_frames()
+            unknown, had = {i for i in frames if i not in live and i != me}, unknown
+            if unknown & had:  # not only one that starts now
+                perfly_vars.strange[0] = True
             for ident, f in frames.items():
                 ts = live.get(ident)
                 if ts is None or ident == me:
@@ -2465,7 +2690,7 @@ def start_sampler():
             try:
                 sampling[0][2] = _thread.start_joinable_thread(functools.partial(sampler, wake, gone), daemon=True)
             except (AttributeError, TypeError):
-                _thread.start_new_thread(sampler, (wake, gone))
+                start_thread(sampler, (wake, gone))
         except RuntimeError as e:
             sampling[0] = None
             gap(f'No samples: {e}')
@@ -2499,14 +2724,16 @@ def before_fork():
 @safe
 def after_fork():
     """A new process: forget what the parent recorded."""
-    global lock, dumped, START, tls
+    global lock, dumped, START, tls, PARENT
+    PARENT = os.getppid()
     lock = _thread.RLock()  # a garbage collection or a signal can enter the recorder again
     tls = _thread._local()
     dumped = False
     START = now()
     for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
-    for d in (open_holds, live, pend, readers, infos, children, parents):
+    perfly_vars.forget()
+    for d in (running, open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
     ROOT.set(CMD)
@@ -2519,32 +2746,36 @@ def first_run():
     ts = state()
     cmd['first'] = node(ENTRY, 'program', START, -1, -1, CMD, -1)
     begin(ts, cmd['first'], CMD, START)
+    running.add(ts)
 
 
 def hook_signals():
-    """SIGTERM ends Python without an exit handler. Write the file first, then die of the same signal."""
+    """SIGTERM ends Python without an exit handler. Write the file first, then die of the same signal. The handlers of the program are seen too."""
     import signal
     if threading.current_thread() is not threading.main_thread():
         return
     S = signal.SIGTERM
 
     def on_term(signum, frame):
-        dump()
+        dump(True)
         real(S, signal.SIG_DFL)
         os.kill(os.getpid(), S)
     real, read = signal.signal, signal.getsignal
 
     def shown(handler):
-        return signal.SIG_DFL if handler is on_term else handler
+        return signal.SIG_DFL if handler is on_term else handler.fn if type(handler) is Handler else handler
 
     def set_signal(orig):
         def signal_(signum, handler):
-            return shown(orig(signum, on_term if signum == S and handler == signal.SIG_DFL else handler))
+            if VARS and callable(handler) and handler is not signal.default_int_handler:
+                handler = Handler(handler)
+            return shown(orig(signum, on_term if ends and signum == S and handler == signal.SIG_DFL else handler))
         return signal_
-    if read(S) == signal.SIG_DFL:
+    ends = read(S) == signal.SIG_DFL
+    if ends:
         real(S, on_term)
-        patch('signal', signal, 'signal', set_signal)
-        patch('signal', signal, 'getsignal', lambda orig: lambda signum: shown(orig(signum)))
+    patch('signal', signal, 'signal', set_signal)
+    patch('signal', signal, 'getsignal', lambda orig: lambda signum: shown(orig(signum)))
 
 
 installed = [False]
@@ -2614,24 +2845,61 @@ def site_name(entry):
     return f'{fallback} ({where})'
 
 
-def dump():
-    """Write the file once. Later events are lost, which only a signal or os._exit can cause."""
-    global dumped
+def ending():
+    """Whether perfly is ending the program: it makes this file before it sends the signal."""
+    return os.path.exists(os.path.join(OUT, 'stopping'))
+
+
+def dump(told=False):
+    """`told`: by a signal, which then ends this process. Write the file once. Later events are lost, which only a signal or os._exit can cause."""
     if dumped or not OUT:
         return
     if cmd['name'] is None and any('multiprocessing.forkserver' in a for a in sys.orig_argv):
         return  # it only starts the other processes
+    first = FIRST and os.getpid() == PID
+    if first and told or threading.current_thread() is not threading.main_thread():
+        return save(first)
+    # perfly tells all processes to stop, and then the parent of this one tells it too. It ends after its file is written.
+    # The first process can be at its end when perfly tells it to stop, and must keep its exit code. A second signal ends it.
+    import signal
+
+    def again(*a):
+        if first:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    try:
+        old = signal.signal(signal.SIGTERM, again)
+    except ValueError:  # another interpreter in this process
+        old = None
+    try:
+        save(first)
+    finally:
+        if old is not None:
+            signal.signal(signal.SIGTERM, old)
+
+
+def save(first):
+    global dumped
     dumped = True
+    # Another process can wait for the end of this one, and a walk would make it wait longer. So a child walks only when perfly ends all.
     try:
         stop_sampler()
-        write()
+        stopped = ending()
+        walks = VARS and (first or stopped)
+        if walks:
+            perfly_vars.announce(OUT)
+        end = write(VARS and not walks)
     except Exception as e:
         sys.stderr.write(f'perfly: no recording of process {os.getpid()}: {e!r}\n')
+        return
+    if walks:
+        perfly_vars.write(OUT, end, stopped)  # after the recording is safe: a second signal can end the first process in the walk
 
 
-def write():
+def write(unread):
     import json
     end = now()
+    if VARS and ram[0]:
+        readings.extend((end, ram[0]()))  # the RAM at the moment of which the variables are read
     me = state()
     last = me.node if me.node >= 0 else me.last
     for ts in list(states):
@@ -2731,8 +2999,11 @@ def write():
     for pid, (line, is_python) in children.items():
         if is_python and not any(os.path.exists(os.path.join(OUT, f'proc-{pid}.json{z}')) for z in ('', '.gz')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
+    perfly_vars.stop()
+    if perfly_vars.failed[0]:
+        gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
     out = {
-        'pid': os.getpid(), 'argv': sys.orig_argv, **NOTED, 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'ppid': PARENT, 'argv': sys.orig_argv, **NOTED, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],
@@ -2747,6 +3018,7 @@ def write():
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
+        **({'unread': True} if unread else {}),
     }
     for s in out['spans']:
         if 'hold' in s['attrs']:
@@ -2756,3 +3028,4 @@ def write():
     with open(path + '.tmp', 'w') as f:
         json.dump(out, f, separators=(',', ':'))
     os.replace(path + '.tmp', path)
+    return end

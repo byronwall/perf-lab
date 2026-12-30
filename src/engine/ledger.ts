@@ -79,7 +79,7 @@ export function without(g: Graph, L: Ledger): Ledger {
     segs.push({ ...s, t0: cut, cause: 'recorder', span: s.span ?? [s.t0, s.t1], known: 'inferred' });
   }
   if (!took) return L;
-  totals.recorder = took; for (const c of ['run', 'self'] as const) if (!totals[c]) delete totals[c];
+  totals.recorder = (totals.recorder ?? 0) + took; for (const c of ['run', 'self'] as const) if (!totals[c]) delete totals[c];
   let cpu = L.cpu; for (let i = g.rnAt[L.root]; i < g.rnAt[L.root + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = rec.runs[g.nr[j]], a = Math.max(r.t0, L.t0), b = Math.min(r.t1, L.t1); if (b > a) cpu -= recorderIn(rec, r.thread, a, b); }
   return { ...L, segs, totals, cpu: Math.max(cpu, L.cpuOnPath - onPath), cpuOnPath: L.cpuOnPath - onPath };
 }
@@ -101,7 +101,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     if (a >= t) return;
     const root = node >= 0 ? nodes[node].root : -1;
     const s: Seg = { t0: a, t1: t, cause, node, thread, root, by, known, stall };
-    if (via) { s.doing = cause; s.cause = via.cause; s.via = { root: via.root, stack: via.stack }; if (by.resource < 0) by.resource = via.resource; if (known === 'measured' && via.resource >= 0) s.known = 'inferred'; }
+    if (via && cause !== 'recorder') { s.doing = cause; s.cause = via.cause; s.via = { root: via.root, stack: via.stack }; if (by.resource < 0) by.resource = via.resource; if (known === 'measured' && via.resource >= 0) s.known = 'inferred'; }
     if (guess) { s.guess = true; if (s.known === 'measured') s.known = 'inferred'; }
     rev.push(s); t = a;
   };
@@ -129,8 +129,10 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
         else if (!dust) { const keep = via, k = rev.length; via ??= foreign(node); put(p.t0, 'unknown', node, -1, own(node), via ? 'bound' : 'none'); if (!via && rev.length > k) rev[k].idle = true; via = keep; }
         else if (!q || by < 0) put(p.t0, 'run', node, th, own(node), 'inferred');
         else if (q.kind === 2) put(p.t0, 'gc', node, th, own(by), 'measured');
+        else if (q.kind === 4) put(p.t0, 'recorder', node, th, own(-1), 'measured');
         else put(p.t0, by >= 0 && root >= 0 && nodes[by].root === root ? 'self' : 'queued', node, th, own(by), by >= 0 ? 'measured' : 'inferred');
-      } else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
+      } else if (p.kind === 4) put(p.t0, 'recorder', node, th, own(-1), 'measured'); // nobody is to blame
+      else if (p.kind === 2) put(p.t0, 'gc', node, th, c, 'measured');
       else if (p.kind === 3) put(p.t0, 'queued', node, th, c, i < woke ? 'bound' : 'inferred');
       else if (p.id === self && self >= 0) put(p.t0, 'run', node, th, c, 'measured');
       else { const k = rev.length; put(p.t0, who >= 0 && root >= 0 && c.root === root ? 'self' : 'queued', node, th, c, i < woke ? 'bound' : who >= 0 && !guess ? 'measured' : 'inferred'); if (how && rev.length > k) rev[k].est = how as 1 | 2 | 3; }

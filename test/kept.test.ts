@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { load, packFiles } from '../src/load.ts';
+import type { ByType } from '../src/recording.ts';
 import { heapsRead, recorderEnv } from '../src/run.ts';
 import { buildPage } from './build.ts';
 
@@ -21,7 +22,7 @@ function maker(n) {
   return { fill() { store.push(new Array(n).fill(0.5)); }, see: () => store };
 }
 const makers = [10_000, 20_000, 30_000].map(maker); makers.forEach(m => m.fill());
-{ const store = text(50_000, 'other '); globalThis.see = () => [byName, half, same, makers, store]; }
+{ const store = text(50_000, 'apart '); globalThis.see = () => [byName, half, same, makers, store]; }
 const cache = new WeakMap(rows.map(r => [r, text(1_984, 'weak' + r.row)]));
 class Pool { static free = text(30_000, 'pool '); static see() { return cache; } }
 globalThis.pool = () => Pool;
@@ -29,8 +30,8 @@ console.log('done'); process.exitCode = 3;
 `;
 
 /** Runs it with the recorder. A reader that fails must change nothing for the program. */
-async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }) {
-  const out = mkdtempSync(join(tmpdir(), 'perfly kept-')), file = join(out, 'program.mjs'); for (const name in more) writeFileSync(join(out, name), more[name]);
+async function run(reader = process.execPath, more: Record<string, string> = { 'program.mjs': PROGRAM }, main = 'program.mjs') {
+  const out = mkdtempSync(join(tmpdir(), 'perfly kept-')), file = join(out, main); for (const name in more) writeFileSync(join(out, name), more[name]);
   try {
     let code = 0, said = ''; try { execFileSync(process.execPath, [file], { env: { ...recorderEnv(out), PERFLY_HEAP: reader }, encoding: 'utf8', stdio: 'pipe' }); } catch (e) { ({ status: code, stdout: said } = e as { status: number; stdout: string }); }
     await heapsRead(out); const files = readdirSync(out).sort().map(f => f.replace(/\d+/, 'N')), heap = readdirSync(out).find(f => f.startsWith('heap-'));
@@ -42,7 +43,7 @@ test('heap: each byte counts once, for the variable that keeps it', async () => 
   const { code, said, files, rec, written } = await run(), [k] = rec.kept, line = (part: string) => PROGRAM.split('\n').findIndex(l => l.includes(part)) + 1;
   assert.deepEqual([code, said, files], [3, 'done\n', ['heap-N.json', 'proc-N.json', 'program.mjs']]);
   assert.equal(k.variables.reduce((s, v) => s + v.bytes, 0) + k.smaller.bytes + k.rest.unnamed + k.rest.code + k.rest.node + k.rest.recorder, k.total);
-  assert.doesNotMatch(written, /zq|same |other |pool |weak\d/, 'no text of the program');
+  assert.doesNotMatch(written, /zq|same |apart |pool |weak\d/, 'no text of the program');
 
   const at = (name: string, l: number) => { const v = k.variables.find(v => v.name === name && v.line === l); assert.ok(v, `${name} at line ${l}`); return v; };
   const near = (is: number, want: number, what: string) => assert.ok(Math.abs(is - want) <= want * 0.02, `${what}: ${is}, not ${want}`);
@@ -88,6 +89,45 @@ test('heap: a variable has its own name and place, or none, and no key of data i
   assert.deepEqual(at(90_050), ['visits :0 ×1'], 'code with no file');
   // Code that changed on the way: a line that is not known, and never the line of the other one.
   assert.deepEqual([at(20_016), at(30_016)], [['cache changed.mjs:0 ×1'], ['cache changed.mjs:0 ×1']]);
+});
+
+const TYPES = `export interface Line { at: number; text: string; author: string }
+export type Card = { title: string; body: string };
+export type Note = { title: string; body: string; pinned?: string };
+export interface Visit { who: string; page: string; count: number }
+export interface Agent { who: string; page: string; agent: string }
+export type Outline = { headings: string[] };
+export type Folder = { path: string };
+export type File = { path: string; size: number };`;
+/** What only the first program has in its types. */
+const MADE = `const text = (n, c) => Buffer.alloc(n, c).toString(), many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+const lines = many(1000, i => ({ at: i + 0.5, text: 'line ' + i, author: 'a' + i }));
+const cards = many(100, i => ({ title: 'card ' + i, body: text(5_000, 'b' + i + ' ') }));
+const visits = many(50, i => ({ who: 'w' + i, page: 'p' + i, count: 3 }));
+const longer = many(40, i => ({ who: 'w' + i, page: 'p' + i, agent: 'g' + i, alpha: 'x' + i }));
+const outlines = many(30, i => ({ headings: ['h' + i] })), paths = many(25, i => ({ path: 'p' + i }));
+const odd = many(20, i => ({ alpha: 'x' + i, beta: 'y' + i }));
+const byKey = Object.fromEntries(many(30, i => ['secret' + i, text(1_000, 'k' + i)]));
+globalThis.see = () => [lines, cards, visits, longer, outlines, paths, odd, byKey];`;
+const TYPED = { 'package.json': '{ "type": "module" }', 'tsconfig.json': '{ "compilerOptions": { "paths": { "~/*": ["./*"] } } }', 'types.ts': TYPES, 'program.ts': `import type * as types from '~/types';\n${MADE.replace('const text', 'const none: types.Line[] = [], text')}` };
+const rowsOf = (t: ByType) => t.rows.map(r => `${r.what} ${r.name || r.fields?.join(' ') || ''} ×${r.n}${r.like ? ' or like it' : ''}`);
+
+test('heap: the same bytes by type, a type only where the fields fit, and no key of data', async () => {
+  // The program runs as TypeScript, and finds its types by a `paths` entry, so they are read although Node does not load them.
+  const hooks = `import { registerHooks } from 'node:module'; registerHooks({ resolve: (s, c, next) => next(s.startsWith('~/') ? new URL(s.slice(2) + '.ts', import.meta.url).href : s, c) }); await import('./program.ts');`;
+  const { rec, written } = await run(process.execPath, { ...TYPED, 'program.mjs': hooks }), [k] = rec.kept, t = k.types!;
+  assert.doesNotMatch(written, /secret/);
+  assert.equal(t.rows.reduce((s, r) => s + r.bytes, 0) + t.smaller.bytes + t.loose.bytes, k.variables.reduce((s, v) => s + v.bytes, 0) + k.smaller.bytes);
+  const rows = rowsOf(t);
+  // One type fits; two fit, as `pinned` is optional; `count` is a small whole number, which a snapshot leaves out; an object with one field more
+  // than a type has no type; one visible field names a type only when no other fits; the keys are data.
+  for (const want of ['type Line ×1000', 'type Card ×100 or like it', 'type Visit ×50', 'fields who page agent alpha ×40', 'type Outline ×30 or like it', 'fields path ×25', 'fields alpha beta ×20', 'other  ×1']) assert.ok(rows.includes(want), `${want} in ${rows}`);
+  assert.ok(t.rows.find(r => r.name === 'Card')!.bytes >= 100 * 5_000, 'the text counts with the object that holds it');
+});
+
+test('heap: a script that loads no TypeScript gets no type name from a file next to it', async () => {
+  const { rec } = await run(process.execPath, { 'package.json': TYPED['package.json'], 'types.ts': TYPES, 'program.mjs': MADE }), t = rec.kept[0].types!;
+  assert.equal(t.typed, false); assert.deepEqual(rowsOf(t).filter(r => r.startsWith('type ')), []);
 });
 
 test('heap: a reader that fails leaves no snapshot, and the recording is whole', async () => {

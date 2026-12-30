@@ -11,6 +11,7 @@ import { Session } from 'node:inspector';
 import Module, { syncBuiltinESMExports } from 'node:module';
 import { isAbsolute, join, resolve } from 'node:path';
 import { PerformanceObserver, performance } from 'node:perf_hooks';
+import { setTimeout as later, clearTimeout } from 'node:timers';
 import { GCProfiler, setFlagsFromString, writeHeapSnapshot } from 'node:v8';
 import { URL, fileURLToPath } from 'node:url';
 import { isProxy, isUint8Array } from 'node:util/types';
@@ -82,7 +83,7 @@ function promise(id) { let p = pages[id >>> 20]; if (!p) { p = pages[id >>> 20] 
 const isPromise = id => { const p = pages[id >>> 20]; return p !== undefined && (p[id >>> 3 & 0x1ffff] >> (id & 7) & 1) === 1; };
 let made = null; const settled = new Set(), ends = new Map(); // the promises made during a timed call, those that settled before it returned, and the span that ends when one settles
 function init(id, type, trigger, resource) {
-  if (writing) return;
+  if (writing) return; if (arming) { ourTimer = id; return; }
   const n = typeId(type);
   if (n === PROMISE) { promise(id); if (made) made.set(resource, id); }
   put(INIT, id, n, trigger, now());
@@ -90,13 +91,14 @@ function init(id, type, trigger, resource) {
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
   if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
 }
+let deep = 0, began = 0, ran = 0; // how many callbacks run inside each other, when the outer one began, and how long they all ran
 /** The steps that are not the program's: the recorder asked for them, or Node did, on its own port to a worker. They can come after all that the program did.
  *  That port is the first resource of a worker. Every other port is the program's. The value: how many ms of the step are not the program's. */
 const notTheirs = new Map(), PORT = isMainThread ? -1 : 2;
 const hook = createHook({
   init,
-  before(id) { if (writing) return; if (id === PORT && executionAsyncResource() instanceof MessagePort) notTheirs.set(id, Infinity); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (writing) return; const t = now(); put(AFTER, id, 0, 0, t); memory(t); },
+  before(id) { if (writing) return; if (!deep++) began = now(); if (id === ourTimer) { inOurs = id; return; } if (id === PORT && executionAsyncResource() instanceof MessagePort) notTheirs.set(id, Infinity); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
+  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep && !full) slice(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
 });
@@ -104,7 +106,7 @@ const hook = createHook({
 // ---- roots, spans, holds: used by the hooks below and by the SDK ----
 const keys = { map: new Map(), n: 0, get(k) { return this.map.get(k); }, set(k) { this.map.set(k, this.n++); }, delete(k) { this.map.delete(k); } };
 let handoffs = 0;
-const roots = [], spans = [], holds = [], resources = [];
+let openRoots = 0; const roots = [], spans = [], holds = [], resources = [];
 const inRoot = new AsyncLocalStorage(), inSpan = new AsyncLocalStorage();
 const current = () => inRoot.getStore() ?? -1;
 // the root of the code that runs now, for the header and the environment of children
@@ -112,8 +114,8 @@ const ref = () => { const r = current(); return writing ? undefined : r < 0 ? (r
 const CHILD = 'PERFLY_CHILD' in process.env; if (isMainThread && !ATTACH) process.env.PERFLY_CHILD = '1'; // every child of a recorded Node has it, also one of spawnSync
 const ME = isMainThread ? `${process.pid}` : `${process.pid}-${threadId}`;
 
-function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; put(ROOT, r, 0, 0, now()); return r; }
-function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
+function openRoot(kind, name, attrs, parent) { if (writing || full) return -1; const r = roots.push({ kind, name, attrs, parent, failed: false }) - 1; openRoots++; put(ROOT, r, 0, 0, now()); return r; }
+function closeRoot(r, failed) { if (writing || r < 0 || roots[r].done) return; roots[r].done = true; openRoots--; roots[r].failed = !!failed; put(END, r, 0, 0, now()); }
 function openSpan(name, attrs = {}, line = true) { if (writing || full) return -1; const s = spans.push({ name, attrs, parent: inSpan.getStore() ?? -1, stack: line ? stack(openSpan) : -1 }) - 1; put(SPAN, s, 0, 0, now()); return s; }
 const after = new Map(); // by span, what to do when it has ended
 /** A timed call gave control back to the code that made it. What that code does next is not the call. */
@@ -316,22 +318,64 @@ function hooks() {
   attempt('Database libraries', () => { const load = Module._load; Module._load = like({ perflyCall(name, ...a) { const m = load.call(this, name, ...a), k = known[name]; if (k) { delete known[name]; attempt(name, () => k(m)); } return m; } }.perflyCall, load); });
 }
 
-// ---- CPU samples, on a clock of their own: a marker function that both clocks see gives the offset ----
-let session, marks = [];
+// ---- CPU samples, on a clock of their own ----
+let session, began0 = 0;
 const post = (m, p) => { let r, e; session.post(m, p, (x, y) => { e = x; r = y; }); if (e) throw new Error(e.message); return r; };
-function perflyMarker() { const t = now(); let x = t; while ((x = now()) - t < 4); marks.push([t, x]); }
 /** With these settings Node loads certificates on threads of its own while the program starts. If the profiler's signals come at the same
  *  time, macOS can lose the wake-up of a lock in OpenSSL, and the program hangs for ever (19 of 400 starts on a busy Mac). So that load ends first. */
 function certificates() {
   if (!process.env.NODE_USE_SYSTEM_CA && !process.env.NODE_EXTRA_CA_CERTS && !/--use-(system|openssl)-ca/.test(`${process.execArgv} ${process.env.NODE_OPTIONS}`)) return;
   const tls = process.getBuiltinModule('tls'); for (const k of ['bundled', 'system', 'extra']) try { tls.getCACertificates?.(k); } catch {}
 }
-function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERFLY_INTERVAL ?? 1000) }); post('Profiler.start'); perflyMarker(); }
+function profile() { certificates(); session = new Session(); session.connect(); post('Profiler.enable'); post('Profiler.setSamplingInterval', { interval: +(process.env.PERFLY_INTERVAL ?? 1000) }); began0 = now(); post('Profiler.start'); }
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
-function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); put(HELD, m.heapTotal, 0, 0, t); }
-function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true }); }
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); put(HELD, m.heapTotal, 0, 0, t); if (t - lowAt > 500) { lowAt = t; low = [m.heapUsed, low[0]]; } else if (m.heapUsed < low[0]) low[0] = m.heapUsed; }
+function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) return; sample(); sliceAt = now(); }
+
+/** Who makes objects, in slices, so that each allocation has a time range. V8 ends a slice with one full collection. It is ours, not the
+ *  program's: the recording says when we held the thread, and its readers never blame the program for that time. What the collection left is a
+ *  real reading of the heap.
+ *  Cost: a slice begins only when its likely cost and that of all before it are at most 1.5% of the time so far, so that one that takes longer
+ *  still stays under 2% in nearly all recordings. A busy machine can make one take three times as long. Then the next ones wait, and only a recording that ends soon after it is over 2%.
+ *  The first has nothing to go by, so it counts 5 ms and 0.2 ms for each MB on the heap, our own part included. What costs time is what stays. So later ones go by what the last one left and an eighth of the rest. Their rate is one and a half times the middle one of the last three: one slow one says little, and what it took is counted anyway.
+ *  The gap also grows with the time so far, so that an hour has a few hundred slices.
+ *  When it is due, it waits a quarter of a second for an idle loop with no open event, then for an idle loop. A program that is never idle gets its
+ *  slice after one second, between two callbacks. */
+const FIRST = 1000, GAP = 500, SHARE = 0.015, slices = [], rates = [];
+const sample = () => post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true });
+let sliceAt = 0, spent = 0, stays = 0, late = Infinity, dueAt = -1, seen = 0, lookAt = -Infinity, ranAt = 0;
+/** The least on the heap in this half second and in the one before. The time of a collection goes by what lives, and garbage can be most of the heap. */
+let low = [Infinity, Infinity], lowAt = -Infinity;
+/** The earliest time for the next slice. */
+function due(t) {
+  const mb = Math.min(process.memoryUsage().heapUsed, ...low) / 1e6, cost = rates.length ? 1 + (stays + Math.max(0, mb - stays) / 8) * 1.5 * [...rates].sort((x, y) => x - y)[rates.length - 1 >> 1] : 5 + mb * 0.2, past = t - START;
+  // While the program did nothing at all, there is little to tell.
+  return Math.max(START + FIRST, sliceAt + Math.max(GAP, past / (count === seen ? 10 : 40)), START + (spent + cost) / SHARE);
+}
+/** Our timer: the hooks leave it out, and it does not keep the program alive. */
+let timer, arming = false, ourTimer = -1, inOurs = -1;
+function arm(ms) { arming = true; try { timer = later(perhaps, ms).unref(); } finally { arming = false; } }
+/** `quiet`: nothing much ran since the last time. */
+function perhaps() {
+  if (writing || full) return;
+  const t = now(), quiet = t - lookAt < 300 && ran - ranAt < 2; lookAt = t; ranAt = ran; // Node's own idle time is wrong here: the signals of the CPU sampler cut it
+  const at = due(t); if (t < at) { dueAt = -1; late = at + 1200; return arm(Math.min(at - t, 250)); }
+  if (dueAt < 0) dueAt = t;
+  const waited = t - dueAt; if (quiet && (!openRoots || waited > 250) || waited > 1000) { slice(t); if (late === Infinity) return; }
+  arm(15);
+}
+function slice(t) {
+  const at = due(t); late = at + 1200; if (t < at) return;
+  try {
+    const m = process.memoryUsage(), a = now(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, a); put(HELD, m.heapTotal, 0, 0, a); if (full) return;
+    const head = pack(post('HeapProfiler.stopSampling').profile.head); sample();
+    const heap = process.memoryUsage().heapUsed, end = now(); // with what the answer of the profiler left on it
+    slices.push({ t0: sliceAt, t1: a, end, heap, before: m.heapUsed, head }); buffers += head.byteLength;
+    spent += end - a; stays = heap / 1e6; rates.unshift((end - a) / stays); rates.length = Math.min(3, rates.length); sliceAt = readAt = end; dueAt = -1; seen = count;
+  } catch (e) { late = Infinity; gaps.push(`What makes objects is recorded only until ${Math.round(t - START)} ms: ${e.message}`); }
+}
 
 /** Our own objects are in the heap of the program: the spans with their names, and the stacks, which keep their functions and the objects of
  *  those alive until their text is made. Both move to buffers, which are not in the heap, and a collection after each step tells how much
@@ -356,19 +400,19 @@ function measure() {
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 
-let allocated = { head: { callFrame: { functionName: '(root)' }, selfSize: 0, children: [] } }, stopped = false; // by a signal: a server, or a command that somebody gave up on
+let stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (signal) notTheirs.set(executionAsyncId(), Infinity); // no listener of the program has this signal
   if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; if (typeof signal === 'string') stopBy(signal);
-  const end = full || now(), last = executionAsyncId();
+  const end = full || now(), last = executionAsyncId(); clearTimeout(timer);
   attempt('The recording', () => {
     hook.disable();
-    if (!LIGHT) attempt('What makes objects', () => { allocated = post('HeapProfiler.stopSampling').profile; }); // before our own work makes objects
+    if (!LIGHT) attempt('What makes objects', () => { slices.push({ t0: sliceAt, t1: end, head: pack(post('HeapProfiler.stopSampling').profile.head) }); }); // before our own work makes objects
     attempt('The part of the recorder in the heap', measure);
     const text = JSON.stringify(build(end, last));
     mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `proc-${ME}.json`), text);
   });
-  delete globalThis[Symbol.for('perfly')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); allocated = undefined; // an attached program goes on
+  delete globalThis[Symbol.for('perfly')]; session?.disconnect(); log.length = errors.length = 0; spans.length = 0; ends.clear(); slices.length = 0; // an attached program goes on
   if (gaps.some(g => g.startsWith('The recording'))) { try { writeFileSync(join(OUT, `failed-${ME}.txt`), gaps.join('\n')); } catch {} return; }
   if (READER && wanted && isMainThread && !((CHILD || process.env.PERFLY_ROOT) && end < SHORT)) snapshot();
 }
@@ -531,33 +575,47 @@ function build(end, last) {
 
   if (nodes.length > SMALL) compact(nodes, runs, R, S);
 
+  const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
   attempt('CPU samples', () => {
-    perflyMarker(); const { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
+    const stopped = now(), { profile: p } = post('Profiler.stop'), parent = new Map(), byNode = new Map(p.nodes.map(n => [n.id, n]));
     for (const n of p.nodes) for (const k of n.children ?? []) parent.set(k, n.id);
-    const seen = []; let t = p.startTime; p.samples.forEach((id, i) => { t += p.timeDeltas[i]; if (byNode.get(id).callFrame.functionName === 'perflyMarker') seen.push(t); });
-    // On a busy machine a marker can miss its sample. A sample belongs to the marker of the nearer end.
-    const early = x => x - p.startTime < p.endTime - x, first = seen.some(early), mid = seen.filter(x => early(x) === first), mark = first ? marks[0] : marks.at(-1); if (!mid.length) throw new Error('no sample hit the clock marker');
-    const shift = us((mark[0] + mark[1]) / 2) - (mid[0] + mid.at(-1)) / 2, memo = new Map();
+    // V8 has its own clock. It reads it for each end of the profile just after we asked, so the end that it read sooner gives the difference, to less than 0.1 ms.
+    const shift = -Math.min(p.startTime - us(began0), p.endTime - us(stopped)), memo = new Map();
     // A sample is the recorder's own work when its innermost frame of the recorder is no wrapper and no code of the program is above it. All other samples
     // stay, without the recorder's frames. The profiler has no frame for a statement of SQLite: its time is in `perflyQuery` itself.
     const path = id => { if (memo.has(id)) return memo.get(id); const l = []; for (let k = id; k !== undefined; k = parent.get(k)) { const f = byNode.get(k).callFrame; if (f.functionName !== '(root)') l.unshift(frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)); }
       const i = l.findLastIndex(f => mine(f) || frames[f].file === 'node:internal/async_hooks'), above = l.slice(i + 1), at = i >= 0 && mine(l[i]) ? frames[l[i]].name : '', passes = above.some(f => frames[f].kind !== 'sys') || at === 'perflyQuery' || at === 'perflyCall' && above.length > 0, waits = at === 'perflyWait';
       const s = i < 0 ? stackOf(l) : passes ? stackOf(l.filter(f => !mine(f))) : waits ? stackOf([...l.filter(f => !mine(f)), frame('(off CPU)', '', 0)]) : -1; memo.set(id, s); return s; };
     const last = us(end); // the profiler goes on while the recording is made, and that is no time of the program
-    t = p.startTime; p.samples.forEach((id, i) => {
+    // V8 shows our own collections as the program's. They are pauses of their own. So a sample inside the end of a slice goes, and one that began before it ends there.
+    let c = 0, t = p.startTime; p.samples.forEach((id, i) => {
       const d = p.timeDeltas[i]; t += d; const next = p.timeDeltas[i + 1] ?? d; if (byNode.get(id).callFrame.functionName === '(idle)' || next <= 0) return;
-      const from = Math.round(t + shift), to = Math.min(last, from + next); if (to <= from) return; const s = path(id), own = recorder.at(-1);
+      const from = Math.round(t + shift); while (c < cuts.length && cuts[c].t1 <= from) c++;
+      const to = Math.min(last, from + next, c < cuts.length ? cuts[c].t0 : Infinity); if (to <= from) return; const s = path(id), own = recorder.at(-1);
       if (s >= 0) samples.push({ thread: T, t: to, us: to - from, stack: s }); else if (own && own.t === from) { own.t = to; own.us += to - from; } else recorder.push({ thread: T, t: to, us: to - from });
     });
   });
-  const gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
+  let gcs = pauses.map(g => ({ thread: T, kind: 'gc', t0: us(g.startTime), t1: us(g.startTime + g.duration), detail: KIND[g.detail?.kind] ?? '' }));
   // V8 counts bytes at each collection but gives no time, and Node gives the time but no bytes. Both have every collection, in order.
   const ours = i => i < 0 ? 0 : Math.round(ownAt[i]); let near = -1;
   gcs.forEach((g, i) => { const s = gcStats[i]; if (!s) return; while (near + 1 < readings.length && readings[near + 1].t <= g.t0) near++; g.before = Math.max(0, s.beforeGC.heapStatistics.usedHeapSize - ours(near)); g.after = Math.max(0, s.afterGC.heapStatistics.usedHeapSize - ours(near)); });
+  // The end of a slice is one pause, from the first thing that we did to the last. What the profiler's answer left on the heap is not the
+  // program's either: it goes with the next collection.
+  let r = 0, k = 0; const left = gcs; gcs = [];
+  for (const c of cuts) {
+    while (k < left.length && left[k].t1 <= c.t0) gcs.push(left[k++]);
+    const inside = []; while (k < left.length && left[k].t0 < c.t1) inside.push(left[k++]);
+    while (r + 1 < readings.length && readings[r + 1].t <= c.t0) r++;
+    const major = inside.findLast(g => g.detail === 'major' && g.after !== undefined), after = major?.after ?? Math.max(0, c.heap - ours(r)), junk = Math.max(0, c.heap - ours(r) - after), next = left[k];
+    gcs.push({ thread: T, kind: 'gc', t0: c.t0, t1: c.t1, detail: 'major', before: Math.max(0, c.before - ours(r)), after, ours: true });
+    for (let i = r + 1; i < readings.length && !(next && readings[i].t > next.t0); i++) readings[i].heap -= junk;
+    if (next?.before !== undefined) next.before = Math.max(0, next.before - junk);
+  }
+  gcs.push(...left.slice(k));
   readings.forEach((r, i) => { r.heap = Math.max(0, r.heap - ours(i)); });
   if (!LIGHT) attempt('What makes objects', () => { // not the recorder's own, but what a call makes that a wrapper passes on
-    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize }); for (const k of n.children) walk(k, l); };
-    walk(allocated.head, []);
+    const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize, t0: us(s.t0), t1: us(s.t1) }); for (const k of n.children) walk(k, l); };
+    let s; for (s of slices) walk(JSON.parse(s.head), []);
   });
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder };
@@ -569,7 +627,7 @@ if (OUT) {
   attempt('GC', () => new PerformanceObserver(l => { const t = now(); pauses.push(...l.getEntries()); if (!triggerAsyncId()) notTheirs.set(executionAsyncId(), now() - t); }).observe({ entryTypes: ['gc'] }));
   attempt('Memory', heap);
   attempt('Library names', hooks);
-  hook.enable(); on = true;
+  hook.enable(); on = true; if (sliceAt) arm(FIRST); // after the hooks, so that they know this timer
   process.nextTick(() => { notTheirs.set(executionAsyncId(), Infinity); }); // its `before` marks the end of the program's first synchronous part
   process.on('exit', () => finish());
   // The runner sends SIGUSR2 to a program that catches SIGTERM and does not end.

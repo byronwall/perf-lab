@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus, tmpdir } from 'node:os';
@@ -38,22 +38,27 @@ export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'aga
 /** Makes the folder, without the files of an older recording. */
 export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (ours(out, f)) rmSync(join(out, f)); }
 
-/** Whether a snapshot is still to be read. */
-export const heapsLeft = (out: string) => readdirSync(out).some(f => f.startsWith('busy-') && ours(out, f));
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** Waits until each snapshot is read. Its reader, or the program that wrote it, can also end without an answer. */
+/** The processes of a group, each with its command. `multiprocessing` gives each worker other numbers, so for these they go out; in another command a number can be the file that it saves. Empty: this system does not tell. */
+const group = (of: number) => { try { return new Map([...execFileSync('ps', ['-axwwo', 'pid=,pgid=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1e8 }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)].filter(m => +m[2] === of).map(m => [+m[1], m[3].includes('multiprocessing') ? m[3].replace(/\d+/g, '') : m[3]])); } catch { return new Map<number, string>(); } };
+/** Who still works on what each process held: `own` is the process itself, and `pid` is that one or its reader. A file with no pid in it is of a process
+ *  that writes or replaces its pid at that moment. It must not count as pid 0: a signal to 0 goes to our own group and always arrives. */
+const working = (out: string) => readdirSync(out).filter(f => /^busy-\d+$/.test(f) && ours(out, f)).map(f => { const own = +f.slice(5), file = join(out, f), heap = join(out, `heap-${own}.json`); return { own, file, heap, pid: () => +readFileSync(file, 'utf8') || own, done: () => existsSync(heap) }; });
+/** Whether a snapshot is still to be read. */
+export const heapsLeft = (out: string) => working(out).some(w => !w.done());
+/** Waits until each snapshot is read, for `most` ms in all. Its reader, or the program that wrote it, can also end without an answer. */
 export async function heapsRead(out: string, most = 60_000) {
-  for (const f of readdirSync(out).filter(f => f.startsWith('busy-') && ours(out, f))) {
-    const file = join(out, f), heap = join(out, `heap-${f.slice(5)}.json`), end = Date.now() + most, pid = () => +readFileSync(file, 'utf8');
-    while (!existsSync(heap) && alive(pid()) && Date.now() < end) await sleep(20);
+  const end = Date.now() + most;
+  for (const w of working(out)) {
+    while (!w.done() && alive(w.pid()) && Date.now() < end) await sleep(20);
     // A reader that hangs is ours to stop. While the file still has the pid of the program, that one writes.
-    if (!existsSync(heap) && pid() > 0 && pid() !== +f.slice(5)) try { process.kill(pid(), 'SIGKILL'); } catch {}
-    if (!existsSync(heap)) writeFileSync(heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
-    rmSync(file);
+    if (!w.done() && w.pid() !== w.own) try { process.kill(w.pid(), 'SIGKILL'); } catch {}
+    if (!w.done()) writeFileSync(w.heap, JSON.stringify({ failed: 'its reading was stopped' } satisfies HeapFile));
+    rmSync(w.file);
   }
 }
 
-export type Options = { out: string; title?: string; light?: boolean; /** A snapshot of the heap at the end: always, or never. Without this, only of a program that is stopped. */ heap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean; again?: Again };
+export type Options = { out: string; title?: string; light?: boolean; /** A snapshot of the heap at the end: always, or never. Without this, only of a program that is stopped. */ heap?: boolean; /** Run this against the server, then stop the server. */ drive?: string | (() => Promise<void>); /** The server is ready when this port answers. */ port?: number; seconds?: number; /** Also record a native program: its stacks and its waits. */ native?: boolean; again?: Again; /** How long the program can take to stop before it gets SIGUSR2, in ms. */ patience?: number };
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A heap snapshot can still be read then: see `heapsRead`. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
@@ -66,22 +71,32 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
   const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };
   let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, o.heap ?? !o.light, o.heap ? undefined : stopping), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
-  let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false;
+  let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false, told = new Map<number, string>();
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
   const byUs = (s: NodeJS.Signals) => stopped && (sent.has(s) || (s === 'SIGKILL' && sent.has('SIGUSR2') && wrote(o.out, p.pid)));
   const done = new Promise<number | NodeJS.Signals>((ok, no) => { p.once('error', no); p.once('exit', (c, s) => { over = true; endedAt = Date.now() * 1000; ok(c ?? (byUs(s!) ? 0 : s!)); }); });
   const timers: NodeJS.Timeout[] = []; void done.finally(() => timers.forEach(clearTimeout)).catch(() => {});
+  // Python children read what their variables hold only when this file is there: at another time their parent would wait for that.
+  const ending = () => { try { writeFileSync(join(o.out, 'stopping'), ''); } catch {} };
   const send = (signal: NodeJS.Signals) => { sent.add(signal); try { process.kill(alone ? -p.pid! : p.pid!, signal); } catch {} };
   const later = (s: number, signal: NodeJS.Signals, text: string) => timers.push(setTimeout(() => { console.error(text); send(signal); }, s * 1000));
   const stop = () => {
     if (over || stopped || interrupted) return;
-    stopped = true; try { writeFileSync(stopping, ''); } catch {} send('SIGTERM');
-    later(5, 'SIGUSR2', 'The program did not stop in 5 s. The recorder writes its file and ends it.');
-    later(35, 'SIGKILL', 'The program still ran after 35 s, so it was killed. Its recording may be missing.');
+    stopped = true; if (alone) told = group(p.pid!); ending(); try { writeFileSync(stopping, ''); } catch {} send('SIGTERM');
+    // A process that writes its recording and reads its variables is not one that hangs, and another can wait for it: SIGUSR2 would end that one
+    // without its recording. So the time begins again when the last of them is done, for at most 20 s more. The program ends in at most 55 s.
+    const patience = o.patience ?? 5000, began = Date.now(); let last = began;
+    const watch = setInterval(() => {
+      const t = Date.now(); if (working(o.out).some(w => !w.done() && w.pid() === w.own && alive(w.own))) last = t;
+      if (t - last < patience && t - began < patience + 20_000) return;
+      clearInterval(watch); console.error(`The program did not stop in ${Math.round((t - began) / 1000)} s. The recorder writes its file and ends it.`); send('SIGUSR2');
+      later(30, 'SIGKILL', 'The program still ran 30 s after that, so it was killed. Its recording may be missing.');
+    }, 50);
+    timers.push(watch);
   };
   // Ctrl-C reaches the program itself, or we pass it on to its own group. Then the program ends as it wants to, and we stay to read what it wrote.
-  const ctrlC = () => { if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };
+  const ctrlC = () => { if (!over) ending(); if (alone && !over) { interrupted = !stopped; try { process.kill(-p.pid!, 'SIGINT'); } catch {} } };
   process.on('SIGINT', ctrlC);
   try {
     if (o.drive) {
@@ -94,6 +109,13 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
       stop();
     } else if (o.seconds) { await Promise.race([sleep(o.seconds * 1000), done]); stop(); }
     const code = await done;
+    // A process that still reads its variables or writes its snapshot goes on until that is done. The reader of a snapshot can take longer: nobody waits for it here.
+    for (const end = Date.now() + 60_000; Date.now() < end && working(o.out).some(w => !w.done() && w.pid() === w.own && alive(w.own));) await sleep(20);
+    // A Pool starts new workers for those that we stopped, for as long as its process still writes. They never got our signal and would stay. One that got it can take its
+    // time to end, and so can another command that the program starts at its end, for example to save something. So only what runs the command of a process
+    // that the program had before goes, and a copy of the program itself is no worker by that alone.
+    told.delete(p.pid!);
+    if (told.size) for (const [pid, cmd] of group(p.pid!)) if (!told.has(pid) && [...told.values()].includes(cmd)) try { process.kill(pid, 'SIGKILL'); } catch {}
     if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? await native.end() : native) });
     return failed ? 1 : code;
   } finally {

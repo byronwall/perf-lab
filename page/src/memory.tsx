@@ -9,6 +9,7 @@ import { evs, stepMode, type Ev } from './evs.ts';
 import { at, go, range } from './state.ts';
 import { card, Code, Head, hideTip, Place, RootCard, Seg, Some, threadOf, tip } from './ui.tsx';
 import { holder, KeptList, showKept, snapshot, VariableInfo } from './kept.tsx';
+import { onlyWalk, why as walkWhy } from './walk.tsx';
 import { place, short } from './lane.ts';
 import type { Id } from '../../src/recording.ts';
 
@@ -31,7 +32,7 @@ export const closeLane = () => { hideTip(); go({ l: undefined, m: at('m') === 'm
 
 /* ---------- how a number is known ---------- */
 const KNOWN = { measured: ['Measured', 'Read from the running program.'], exact: ['Exact', 'Counted object by object, in a snapshot of the heap at the end of the process.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'] } as const;
-export const Tag = (p: { k: keyof typeof KNOWN; why?: string }) => <span class={`tag ${p.k}`} onPointerMove={e => tip(e, () => <><b>{KNOWN[p.k][0]}</b><div>{p.why ?? KNOWN[p.k][1]}</div></>, 260)} onPointerLeave={hideTip}>{KNOWN[p.k][0]}</span>;
+export const Tag = (p: { k: keyof typeof KNOWN; why?: string }) => <span class={`tag ${p.k}`} onPointerMove={e => tip(e, () => <><b>{KNOWN[p.k][0]}</b><div>{p.why ?? (p.k === 'exact' && onlyWalk() ? walkWhy() : KNOWN[p.k][1])}</div></>, 260)} onPointerLeave={hideTip}>{KNOWN[p.k][0]}</span>;
 export const WHY_BIG = 'The size and the time are measured. The function is likely: it is the one that was on the CPU the most in that time.';
 
 /* ---------- large allocations ---------- */
@@ -73,9 +74,10 @@ export function MemoryFacts(p: { i: Id }) {
 const makers = once(() => allocators(data.rec));
 export const seesAllocs = () => makers().sum > 0;
 export const allocator = (f: Id) => { const k = fnKey(f), bytes = makers().list.reduce((s, x) => s + (fnKey(x.f) === k ? x.bytes : 0), 0); return bytes ? { bytes, share: bytes / makers().sum } : undefined; };
-export function WhatAllocates(p: { most: number }) {
-  const { list, rest, sum } = makers();
-  return <Show when={sum > 0}><Head t="What allocates" sub="whole recording"><Tag k="sampled" /></Head><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
+/** With a range, each slice of the sampler that has a part in it counts whole. */
+export function WhatAllocates(p: { most: number; t?: string; range?: [number, number] }) {
+  const { list, rest, sum, from, to } = p.range ? allocators(data.rec, undefined, p.range) : makers(), more = p.range && sum > 0 && (from < p.range[0] || to > p.range[1]) ? [Math.min(from, p.range[0]), Math.max(to, p.range[1])] : undefined;
+  return <Show when={sum > 0} fallback={p.range && <p class="sub">No sample shows which function made objects in this time.</p>}><Head t={p.t ?? 'What allocates'} sub={p.range ? undefined : 'whole recording'}><Tag k="sampled" /></Head><Show when={more}>{m => <p class="sub">From {ms(m()[0])} to {ms(m()[1])}, more than is selected: the samples are kept in slices of time.</p>}</Show><Some of={list.filter(x => x.bytes > sum * 0.002)} most={p.most}>{x => <div class="line"><Place f={x.f} /><span class="grow" /><span class="num sub share">{pct(x.bytes / sum)}</span><span class="num bytes">{size(x.bytes)}</span></div>}</Some>
     <Show when={rest > sum * 0.01}><div class="line sub"><span class="cut">Libraries and the runtime</span><span class="grow" /><span class="num share">{pct(rest / sum)}</span><span class="num bytes">{size(rest)}</span></div></Show></Show>;
 }
 
@@ -100,13 +102,13 @@ function Made(p: ListOf) {
   const most = createMemo(() => stepMode() ? [] : p.of.filter(e => of(e) >= 1e5).sort((x, y) => of(y) - of(x))), top = () => most()[0] ? of(most()[0]) : 1;
   return <div class="memlist">
     <Show when={m.hasHeap} fallback={<div class="verdict"><h1>{m.hasRam ? `Up to ${size(ram.v)} of RAM` : 'No memory was read'}</h1><p class="sub">This program tells its RAM, not its heap. {gc.n ? `${many(gc.n, 'collection')} took ${ms(gc.us)}.` : ''}</p></div>}>
-      <div class="verdict"><h1>It made {size(made)}</h1><p class="sub">Collections freed {size(m.freed(t0, t1))}{gc.n ? ` and stopped it for ${ms(gc.us)}, ${pct(gc.us / (t1 - t0 || 1))} of the time` : ''}.</p>
+      <div class="verdict"><h1>It made {size(made)}</h1><p class="sub">Collections freed {size(m.freed(t0, t1))}{gc.n ? ` and stopped it for ${ms(gc.us)}, ${pct(gc.us / (t1 - t0 || 1))} of the time` : ''}.{m.freedByUs(t0, t1) >= 1e5 ? ` The collections that perfly ran freed ${size(m.freedByUs(t0, t1))} more.` : ''}</p>
         <Show when={!snapshot() && data.rec.threads.some(t => t.runtime === 'node')}><p class="sub">Which variables keep memory at the end is not recorded. Record again with <code>--heap</code> to see it.</p></Show></div></Show>
     <Show when={big.length}><Title t="Large allocations" tag="measured" why={WHY_BIG} sub="function is likely" />
       <Some of={big} most={4} keep={`${p.keep}|big`}>{g => <Bar name={bigName(g.b)} note={`${g.n > 1 ? `×${g.n} ` : ''}${g.b.root >= 0 ? data.rec.roots[g.b.root].name : `no ${noun(1)}`}`} why={g.n > 1 ? `${g.n} times. The largest is ${size(g.b.bytes)}, and a click shows it.` : undefined} bytes={g.bytes} top={big[0].bytes} pick={() => go({ s: `g:${g.b.i}` })} />}</Some></Show>
     <Show when={most().length}><Title t={m.hasHeap ? 'Made most' : 'Raised RAM most'} tag="measured" why={m.hasHeap ? 'The heap is read between the steps of the program. What it grew by counts for the event that ran.' : 'How far RAM rose above where it stood when the event began. Events that ran together share a rise.'} />
       <Some of={most()} most={5} keep={`${p.keep}|m`}>{e => <Bar name={e.name} note={`#${e.root}`} bytes={of(e)} top={top()} card={() => <RootCard i={e.root} />} pick={() => p.open(e)} />}</Some></Show>
-    <Show when={seesAllocs()} fallback={<p class="sub">This recorder does not see which function makes objects.</p>}><div class="pad0"><WhatAllocates most={8} /></div></Show>
+    <Show when={seesAllocs()} fallback={<p class="sub">This recorder does not see which function makes objects.</p>}><div class="pad0"><WhatAllocates most={8} t="Functions that made it" range={S.scope().range ?? undefined} /></div></Show>
     <Show when={m.hasHeap && (m.hasRam || out >= 5e6)}><Head t="Outside the heap" /><dl class="kv2 wide">
       <Show when={out >= 5e6}><dt>Buffers</dt><dd class="num">{size(out)} <span class="sub">at most</span></dd></Show>
       <Show when={m.hasRam}><dt>Most RAM</dt><dd class="num">{size(ram.v)} <span class="sub">at {ms(ram.t)}, with the recorder{m.rams.size > 1 ? `, ${m.rams.size} processes` : ''}</span></dd></Show></dl></Show></div>;
@@ -134,7 +136,7 @@ function Moment(p: { t: number; open: (e: Ev) => void }) {
   // With nothing there at all, the program was not running.
   const none = () => now === 0 ? p.t > Math.min(...data.rec.memory.map(x => x.t)) ? 'The program had ended.' : 'Nothing was read yet.' : undefined;
   return <><div class="fixhead"><span class="kick gap"><Tag k="measured" />{clock(p.t)}</span><div class="save"><div><strong class="num">{size(now)}</strong></div><span class="sub">{heap ? 'on the heap in all' : 'of RAM in all, with the recorder'}</span></div></div>
-    <Show when={known && now > 0} fallback={<p class="sub">{none() ?? (m.collections(0, p.t).some(g => g.detail === 'major') ? 'No full collection ran near this time, so what stays is not known.' : 'No full collection had run yet, so what stays is not known.')}</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
+    <Show when={known && now > 0} fallback={<p class="sub">{none() ?? (m.fulls(0, p.t).length ? 'No full collection ran near this time, so what stays is not known.' : 'No full collection had run yet, so what stays is not known.')}</p>}><div class="cbar tall"><span style={{ width: `${stays / now * 100}%`, background: 'var(--c-memory)' }} /><span style={{ width: `${100 - stays / now * 100}%`, background: 'color-mix(in srgb, var(--c-memory) 38%, var(--panel))' }} /></div>
       <dl class="kv2 wide"><dt>Stays</dt><dd class="num">{size(stays)} <span class="sub">{heap ? 'after a full collection' : 'the lowest from here on'}</span></dd><dt>Can go</dt><dd class="num">{size(Math.max(0, now - stays - unknown))}</dd>
         <Show when={unknown >= 1e5}><dt>Not known</dt><dd class="num">{size(unknown)} <span class="sub">no full collection ran near it</span></dd></Show></dl></Show>
     <Show when={snapshot() && now > 0}><p class="sub">What was in it then is not known. {snapshot()!.ended ? 'Each snapshot is from the end of its process. ' : `The snapshot is at ${ms(END())}, the end. `}<button class="link" onClick={showKept}>Show the snapshot</button></p></Show>

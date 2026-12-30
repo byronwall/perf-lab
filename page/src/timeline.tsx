@@ -10,6 +10,7 @@ import { Canvas, Dot, hideTip, RootCard, ticks, tip } from './ui.tsx';
 import { queue, type Steps } from './queue.ts';
 import { bigName, bigs, bigsIn, Chevron, closeLane, heapLines, laneName, laneOpen, madeBy, mem, openLaneNow, peakAll, MemoryAt, Tag, toMark, tracked, WHY_BIG } from './memory.tsx';
 import { showKept, snapshot } from './kept.tsx';
+import { knownHow } from './walk.tsx';
 import { chartTop, heightOf, openLane, ROW, ROWS, type Maker } from './lane.ts';
 import { size } from '../../src/memory.ts';
 import { chosen, evs, inView, litEvs, passes, stepMode, type Ev } from './evs.ts';
@@ -73,7 +74,7 @@ export function Timeline(p: { h: number }) {
   const picked = () => eventOf(at('s'));
   const seen = createMemo(() => { const l = litEvs(), w = win(); return evs().filter(e => e.t1 >= w[0] && e.t0 <= w[1]).map(e => ({ e, on: passes(e) && (!l || l.has(e.i)) })); });
   const stalls = createMemo(() => { const w = win(), len = w[1] - w[0]; return runs().filter(e => e.t1 > w[0] && e.t0 < w[1] && e.t1 - e.t0 >= Math.max(1000, len / 1500)); });
-  const bins = createMemo(() => { const w = win(), n = 700; return threadList().map(i => { const run = new Float32Array(n), gc = new Float32Array(n), g = a.graph; for (let j = g.trAt[i]; j < g.trAt[i + 1]; j++) { const r = data.rec.runs[j]; if (r.t1 > w[0] && r.t0 < w[1]) cover(run, r.t0, r.t1, w); } for (let j = g.tpAt[i]; j < g.tpAt[i + 1]; j++) { const q = data.rec.pauses[j]; if (q.kind === 'gc' && q.t1 > w[0] && q.t0 < w[1]) cover(gc, q.t0, q.t1, w); } return { run, gc }; }); });
+  const bins = createMemo(() => { const w = win(), n = 700; return threadList().map(i => { const run = new Float32Array(n), gc = new Float32Array(n), g = a.graph; for (let j = g.trAt[i]; j < g.trAt[i + 1]; j++) { const r = data.rec.runs[j]; if (r.t1 > w[0] && r.t0 < w[1]) cover(run, r.t0, r.t1, w); } for (let j = g.tpAt[i]; j < g.tpAt[i + 1]; j++) { const q = data.rec.pauses[j]; if (q.kind === 'gc' && !q.ours && q.t1 > w[0] && q.t0 < w[1]) cover(gc, q.t0, q.t1, w); } return { run, gc }; }); });
   const heap = createMemo(() => tracked() ? mem().bins(win()[0], win()[1], 700, heapLines()) : undefined);
   const lines = createMemo(() => anyWaits() ? { b: mean(waits().b, win(), 700), h: mean(waits().h, win(), 700) } : undefined);
 
@@ -202,9 +203,9 @@ export function Timeline(p: { h: number }) {
   return <div class="stack" ref={box}><Canvas h={p.h} draw={draw} label={`${count(inView().length)} ${noun()} over time`} />
     <Canvas h={p.h} draw={over} label="The recording over time. Left and right step through the longest events, Enter opens one. Drag to zoom." class="overplot" keys={keys} onBlur={() => setHover(undefined)} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerLeave={() => { setHover(undefined); hideTip(); }} />
     <Show when={M()}><button class="lanebtn" classList={{ open: laneOpen() }} aria-expanded={laneOpen()} style={{ top: `${laneOpen() ? my() - 1 : my() - 2}px`, height: `${laneOpen() ? 34 : M() + 4}px` }} onClick={() => laneOpen() ? closeLane() : openLaneNow()}><b><Chevron open={laneOpen()} />{laneName()}</b><span class="num">to {size(peakAll().v)}</span></button></Show>
-    <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left: each takes the lowest of itself and the next two, and the line is straight from one to the next. There is no line between two that are more than a quarter of the recording apart.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on.'} />
+    <Show when={laneOpen()}><div class="lanekey" style={{ top: `${my() - 1}px` }}><i class="sw pale" />{laneName()} in all<i class="sw" />{mem().hasHeap ? 'Left after a full collection' : 'Never lower after this'}<Tag k="measured" why={mem().hasHeap ? 'The heap as it was read, and what the full collections left: each takes the lowest of itself and the next two, and the line is straight from one to the next. There is no line between two that are more than a quarter of the recording apart.' : 'The RAM of the process, with the recorder, and the lowest that it was from each time on. On macOS it also has what macOS compressed, so a fall is memory that the program let go.'} />
       <Show when={bigs().length}><span class="tri">▲</span>Large allocation, and its function<Tag k="likely" why={WHY_BIG} /></Show>
-      <Show when={snapshot()}><button class="snap" onClick={showKept}>{data.rec.kept.length > 1 && (snapshot()!.ended || snapshot()!.earlier) ? 'Snapshots' : 'Snapshot at the end'}<Tag k="exact" /></button></Show></div></Show></div>;
+      <Show when={snapshot()}><button class="snap" onClick={showKept}>{data.rec.kept.length > 1 && (snapshot()!.ended || snapshot()!.earlier) ? 'Snapshots' : 'Snapshot at the end'}<Tag k={knownHow()} /></button></Show></div></Show></div>;
 }
 
 /** The whole recording, small. While an event is open it says where that is, and a click goes back to the timeline as it was. While the

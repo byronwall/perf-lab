@@ -170,7 +170,7 @@ async function check(c: Case) {
     clean(W); const seen = await run(['node', CLI, 'why', '--no-heap', '--all', '--out', rec, '--', 'node', file], W);
     const plain = (l: [string, string][] | undefined) => l?.map(([a, b]) => `${a}: ${b}`);
     assert.deepEqual([seen.code, plain(seen.said)], [alone.code, plain(alone.said)], 'the program does the same with the recorder');
-    assert.doesNotMatch(seen.out, /^ +(?! |CPU samples).* is not recorded/m); // a busy machine can miss the clock marker of the samples
+    assert.doesNotMatch(seen.out, /^ +(?! ).* is not recorded/m);
     for (const f of readdirSync(rec)) assert.ok(!readFileSync(join(rec, f), 'latin1').includes('secret-word'), `${f} has a secret`);
     const most = truth(seen.said!), text = seen.out.slice(seen.out.indexOf('Asked again')), json = JSON.parse((await run(['node', CLI, 'explain', rec, '--json'], W)).out);
     // `each` is a question about many requests. Another perfly can say names with the full folder.

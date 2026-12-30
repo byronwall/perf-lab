@@ -293,6 +293,24 @@ test('a stall is one run, also when garbage collection cuts it, and has the name
   assert.deepEqual(world(true, true), world(true));
 });
 
+test('the time that perfly held the thread is never the work of the program', () => {
+  // A's callback was ready at 12. H ran 10-20, perfly held the thread 20-50, and the callback ran at 50.
+  const b = builder(), A = b.root('A', 0, 52), H = b.root('H', 10, 20), a1 = b.entry(A, 0), F = b.io(A, 'fs', 1, 12, a1), h1 = b.entry(H, 10);
+  b.run(a1, 0, 1); b.run(h1, 10, 20); b.run(F, 50, 52);
+  b.rec.pauses.push({ thread: 0, kind: 'gc', t0: ms(20), t1: ms(50), detail: 'major', before: 9e6, after: 1e6, ours: true });
+  Object.assign(b.rec.roots[A], { first: a1, last: F }); Object.assign(b.rec.roots[H], { first: h1, last: h1 });
+  const a = analyze(b.done()), L = a.ledger(A);
+  assert.deepEqual(L.segs.map(s => [s.t0 / 1000, s.t1 / 1000, s.cause, s.by.root]), [[0, 1, 'run', A], [1, 12, 'fs', A], [12, 20, 'queued', H], [20, 50, 'recorder', -1], [50, 52, 'run', A]]);
+  assert.equal(a.findings().some(f => f.kind === 'gc' || f.kind === 'unknown'), false);
+  assert.deepEqual(a.stalls().map(s => [s.root, s.waited]), [[H, ms(8)]]);
+  // Without H, its 10 ms go. The 30 of perfly stay in both, so no saving counts them.
+  assert.equal(a.gate(A).off, 0);
+  const r = a.replay([{ away: { root: H } }]); assert.equal(r.of(A).saves, ms(10));
+  // Its samples in the code of A, 0.5 ms here, are the same cause, and its number is the sum.
+  const both = analyze({ ...a.rec, recorder: [{ thread: 0, t: ms(52), us: 500 }] }).ledger(A);
+  assert.deepEqual([both.totals.recorder, both.totals.run], [ms(30.5), ms(2.5)]);
+});
+
 test('GC inside a run, and a wait whose end is only an interval', () => {
   const make = (hog: number) => {
     const b = builder(), R = b.root('GET /x', 0, 60), H = b.root('GET /hog', hog, 50), e = b.entry(R, 0), h = b.entry(H, hog), q = b.io(R, 'net', 10, -1, e);

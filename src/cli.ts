@@ -33,9 +33,10 @@ const HELP = `perfly: says what every request, click or command waited for, and 
                                           After each step perfly waits until the page and its workers are quiet. A question of the page in
                                           a dialog gets a no, until a step 'answer yes'.
       --heap                              Says which variables keep the memory of a Node program when it ends, from a heap snapshot. The program
-                                          waits for it. A program that you or perfly stops, such as a server, has it without this.
-      --no-heap                           Takes no heap snapshot of a program that is stopped.
-      --light                             Costs less: no source line for each await, and no heap snapshot without --heap.
+                                          waits for it. A program that you or perfly stops, such as a server, has it without this. Python needs
+                                          no option: it says what its module variables hold.
+      --no-heap                           Takes no heap snapshot, and does not read the variables of Python.
+      --light                             Costs less: no source line for each await, and no heap snapshot or variables of Python without --heap.
       --page                              Also writes the recording as a page, DIR/page.html. --open shows it too.
       --native                            Also records a native program (C, C++, Rust, Swift, Go): its stacks, and what each thread waits for.
                                           A program that Apple signs refuses it, and runs as normal.

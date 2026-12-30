@@ -2,13 +2,15 @@
 import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import type { View } from './kept.ts';
+import { linesOf } from './places.ts';
+import { hostOf } from './sources.ts';
 
 export type Declared = { /** As the file declares it: it can be exported with another name. */ name: string; line: number; adds: number[] };
-const ADDS = new Set(['set', 'add', 'push', 'unshift', 'splice', 'append', 'enqueue']);
 
 /** One file, with what each name in it means. No other file is read. */
 export function names(file: string) {
-  const program = ts.createProgram([file], { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] });
+  const options: ts.CompilerOptions = { allowJs: true, noLib: true, noResolve: true, target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowImportingTsExtensions: true, noEmit: true, types: [] };
+  const program = ts.createProgram([file], options, hostOf(options));
   const source = program.getSourceFile(file); if (!source) return () => undefined;
   const checker = program.getTypeChecker(), lineOf = (n: ts.Node) => source.getLineAndCharacterOfPosition(n.getStart()).line + 1;
   const functionOf = (n: ts.Node | undefined) => ts.findAncestor(n, x => ts.isFunctionLike(x) || ts.isSourceFile(x) || ts.isClassStaticBlockDeclaration(x))!;
@@ -69,21 +71,10 @@ export function names(file: string) {
     return s && s.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(s) : s ?? checker.getSymbolsInScope(source, ts.SymbolFlags.Value).find(s => s.name === name);
   };
 
-  /** Lines such as `x.set(…)`, `x.y.push(…)`, `x[k] = …` and `x = …`. */
-  const adds = (s: ts.Symbol) => {
-    const lines = new Set<number>();
-    for (const n of uses(s)) {
-      let top: ts.Node = n; while ((ts.isPropertyAccessExpression(top.parent) || ts.isElementAccessExpression(top.parent) || ts.isNonNullExpression(top.parent)) && top.parent.expression === top) top = top.parent;
-      const up = top.parent, call = ts.isCallExpression(up) && up.expression === top && ts.isPropertyAccessExpression(top) && ADDS.has(top.name.text);
-      const assign = ts.isBinaryExpression(up) && up.left === top && up.operatorToken.kind >= ts.SyntaxKind.FirstAssignment && up.operatorToken.kind <= ts.SyntaxKind.LastAssignment && ![ts.SyntaxKind.NullKeyword, ts.SyntaxKind.FalseKeyword].includes(up.right.kind) && !(ts.isIdentifier(up.right) && up.right.text === 'undefined');
-      if (call || assign) lines.add(lineOf(up));
-    }
-    return [...lines].sort((a, b) => a - b);
-  };
-
   return (name: string, view: View | undefined, top: boolean): Declared | undefined => {
     // The top level of a module is a function that begins at 0.
     const fn = view && ran(view.code) && (functionAt(view) ?? (view.inside && view.line + view.column === 0 ? source : undefined)), s = top ? exported(name) : fn ? (view.inside ? within(fn, name) : around(fn, name, view.hidden)) : undefined, d = s && (s.valueDeclaration ?? s.declarations?.[0]);
-    return d && d.getSourceFile() === source ? { name: s.name, line: lineOf(d), adds: adds(s) } : undefined;
+    if (!d || d.getSourceFile() !== source) return;
+    return { name: s.name, line: lineOf(d), adds: linesOf({ source, checker, meaning, uses }, s) };
   };
 }

@@ -125,7 +125,9 @@ export function hot(g: Graph, only?: Where): Hot {
     const { where, frame, file, line, pack } = place(at), from = [...e.from].reduce((a, b) => b[1] > a[1] ? b : a)[0];
     return { where, frame, file, line, pack, us: e.us, share: e.us / sampled, from: Number.isNaN(from) ? '' : place(from).where };
   });
-  const recorder = rec.meta.apart && rec.threads.reduce((a, _, i) => !only?.threads || only.threads.includes(i) ? a + recorderIn(rec, i, only?.t0 ?? -Infinity, only?.t1 ?? Infinity) : a, 0);
+  // Its samples, and the collections that it caused.
+  const from = only?.t0 ?? -Infinity, to = only?.t1 ?? Infinity, looked = (i: Id) => !only?.threads || only.threads.includes(i);
+  const recorder = rec.meta.apart && rec.threads.reduce((a, _, i) => looked(i) ? a + recorderIn(rec, i, from, to) : a, 0) + rec.pauses.reduce((a, p) => p.ours && looked(p.thread) ? a + Math.max(0, Math.min(p.t1, to) - Math.max(p.t0, from)) : a, 0);
   const runsOn = !python.includes(true) ? 'Node' : python.every(p => p) ? 'Python' : 'Node or Python';
   return { sampled, gc, runtime, loading, ...(recorder === undefined ? {} : { recorder }), native, runsOn, floor, rows: list, self, packs: [...packs].map(([name, us]) => ({ name, us, share: us / sampled })).sort((a, b) => b.us - a.us) };
 }
