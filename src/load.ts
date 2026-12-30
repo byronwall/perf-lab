@@ -72,7 +72,8 @@ export function load(folder: string, heaps = true): Recording {
 type Part = [number, number]; // from, to
 /** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
  *  the times of the parent, and of the parent's parent. A part of it in which the parent or a process below it ran code or had a request open is
- *  time of the program, and stays. So does a timer that began before: it would have taken as long with no child. */
+ *  time of the program, and stays. So does a timer that began before and ran
+ *  one time: it would have taken as long with no child. One that repeats can do so only because the child is still there. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
   const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), keys = new Set(files.map(([key]) => key)), parent = new Map(files.map(([key, p]) => [key, keys.has(`${p.ppid}`) ? `${p.ppid}` : undefined]));
   const main = (key: string) => key.replace(/^(\d+)-\d+$/, '$1'); // a worker thread is a part of its process
@@ -82,7 +83,8 @@ function without(files: [string, ProcessFile][], took: Map<string, number>) { //
   const from = Math.min(...[...waits.values()].flat().map(w => w[0]));
   if (waits.size) for (const [key, p] of files) {
     const mine = [...p.runs, ...p.roots.filter(r => r.kind !== 'command')].filter(x => x.t1 > from).map((x): Part => [x.t0, x.t1]);
-    for (const n of p.runs) { const x = p.nodes[n.node]; if (x?.kind === 'timer' && n.t0 > from) for (const w of waits.get(main(key)) ?? []) if (x.init < w[0]) mine.push([x.init, n.t0]); }
+    const ran = new Map<number, number>(); for (const n of p.runs) ran.set(n.node, (ran.get(n.node) ?? 0) + 1);
+    for (const n of p.runs) { const x = p.nodes[n.node]; if (x?.kind === 'timer' && ran.get(n.node) === 1 && n.t0 > from) for (const w of waits.get(main(key)) ?? []) if (x.init < w[0]) mine.push([x.init, n.t0]); }
     for (const k of [main(key), ...above(main(key))]) if (waits.has(k)) add(used, k, mine);
   }
   for (const [key, list] of waits) {

@@ -364,6 +364,7 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   };
   const timer = { kind: 'timer', name: 'setTimeout', init: E + 50, trigger: -1, root: -1, stack: -1, resource: -1, settled: -1, settler: -1 };
   assert.equal(ends({}), 170); assert.equal(ends({ nodes: [timer], runs: [{ node: 0, thread: 0, t0: E + 350, t1: E + 360 }] }), 400);
+  assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'one that repeats keeps only its runs');
 });
 
 test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {
