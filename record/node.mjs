@@ -98,7 +98,7 @@ const notTheirs = new Map(), PORT = isMainThread ? -1 : 2;
 const hook = createHook({
   init,
   before(id) { if (writing) return; if (!deep++) began = now(); if (id === ourTimer) { inOurs = id; return; } if (id === PORT && executionAsyncResource() instanceof MessagePort) notTheirs.set(id, Infinity); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep) slice(t); },
+  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep && !full) slice(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
 });
@@ -369,7 +369,7 @@ function perhaps() {
 function slice(t) {
   const at = due(t); late = at + 1200; if (t < at) return;
   try {
-    const m = process.memoryUsage(), a = now(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, a); put(HELD, m.heapTotal, 0, 0, a);
+    const m = process.memoryUsage(), a = now(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, a); put(HELD, m.heapTotal, 0, 0, a); if (full) return;
     const head = pack(post('HeapProfiler.stopSampling').profile.head); sample();
     const heap = process.memoryUsage().heapUsed, end = now(); // with what the answer of the profiler left on it
     slices.push({ t0: sliceAt, t1: a, end, heap, before: m.heapUsed, head }); buffers += head.byteLength;
