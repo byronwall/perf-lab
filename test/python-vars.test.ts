@@ -364,7 +364,60 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   };
   const timer = { kind: 'timer', name: 'setTimeout', init: E + 50, trigger: -1, root: -1, stack: -1, resource: -1, settled: -1, settler: -1 };
   assert.equal(ends({}), 170); assert.equal(ends({ nodes: [timer], runs: [{ node: 0, thread: 0, t0: E + 350, t1: E + 360 }] }), 400);
-  assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'one that repeats keeps only its runs');
+  assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'with no `timers`, one that repeats keeps only its runs');
+  // The child reads from 100 to 330, and its end is the step 1 at 340. The program ends at 400.
+  const step = (x: object) => ({ ...timer, kind: 'reaction', init: E + 340, creator: 1, ...x }), every = { ...timer, creator: -1 }, exit = step({ kind: 'io', init: E + 10, creator: -1 });
+  const stopped = (turns: number[], by: number, at: number, more: object[] = [], also: [number, number][] = [], timers = {}) => ends({ ppid: undefined, nodes: [every, exit, ...more], runs: [...turns.map(t => [0, t]), [1, 340], ...also].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })), timers: { last: 1, ended: [[0, E + at, by]], open: [], child: [[1, 2]], asked: [], ...timers } });
+  assert.equal(stopped([150, 250, 350, 390], 0, 390), 400, 'it ended itself, later than the child');
+  assert.equal(stopped([150, 250], 0, 250), 320, 'it ended itself while the child read: only the 80 after that go out');
+  assert.equal(stopped([150, 250], 1, 340), 170, 'the end of the child ended it');
+  assert.equal(stopped([150, 250], 3, 341, [step({ kind: 'io', init: E + 5, creator: -1, settled: E + 60 }), step({ trigger: 2 })]), 170, 'the same after an await of what was done before');
+  assert.equal(stopped([150, 250], 1, 340, [{ ...every, init: E + 150, creator: 0 }], [[2, 185]]), 170, 'and a timer that its turn set');
+  assert.equal(stopped([150, 250], 0, 0, [], [], { ended: [], open: [0] }), 170, 'it still repeated when the end of the child ended the program');
+  assert.equal(stopped([150, 250, 341], 0, 0, [], [], { last: 0, ended: [], open: [0], idle: E + 345 }), 170, 'the same with `unref()`, when its own turn was the last step');
+  assert.equal(stopped([150, 250, 390], 0, 0, [], [], { last: 0, ended: [], open: [0] }), 400, 'its own turn ended the program');
+  const port = { ...exit, type: 'MESSAGEPORT' }, thread = { child: [] };
+  assert.equal(stopped([150, 250], 2, 345, [port], [[2, 345]], thread), 170, 'in a thread that did not start the child, a message can say that the child ended');
+  assert.equal(stopped([150, 250, 350, 390], 0, 390, [port], [], thread), 400, 'and there too, one that ended itself keeps its time');
+  const timeout = { ...every, kind: 'io', type: 'Event', stack: 0, io: { kind: 'other', detail: 'a wait that ended with a timeout' } }, woken = (by: number, at: number) => ends({ frames: [{ name: 'f', file: 'a.py', line: 1, kind: 'own' }], stacks: [[0]], runs: [[0, 250], [1, 340], [3, at]].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })),
+    nodes: [timeout, exit, step({ init: E + 250, creator: 0, settled: E + at, settler: by }), { ...timeout, kind: 'reaction', io: undefined, init: E + 250, creator: 0, trigger: 2 }], timers: { last: 1, ended: [], open: [], child: [[1, 2]], asked: [] } });
+  assert.equal(woken(0, 300), 320, 'a loop of timeouts that something else of the program woke keeps its timeouts'); assert.equal(woken(1, 340), 170, 'one that the end of the child woke does not');
+  assert.equal(stopped([150, 250, 350], 0, 354), 220, 'its first turn after the child can have looked for the end of it: it would have seen that at 150');
+});
+
+test('beside a child that reads its variables, a timer that repeats keeps its time, and one that goes on only until the child ends does not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), out = join(dir, 'out');
+  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = [{'id': i} for i in range(400_000)]\ntime.sleep(60)\n");
+  writeFileSync(join(dir, 'parent.cjs'), `process.on('SIGTERM', () => {});
+const child = require('node:child_process').spawn('${python}', ['worker.py'], { stdio: 'inherit' }); let n = 0;
+if (process.argv[2] === 'own') { const t = setInterval(() => { if (++n === 60) clearInterval(t); }, 50); }
+if (process.argv[2] === 'loop') (async () => { for (; n < 60; n++) await new Promise(r => setTimeout(r, 50)); })();
+if (process.argv[2] === 'line') (async () => { let t; const nap = ms => new Promise(r => { t = setTimeout(r, ms); }); await nap(1400); nap(60_000); if (child.exitCode === null) await require('node:events').once(child, 'exit'); clearTimeout(t); })();
+if (process.argv[2] === 'child') { const t = setInterval(() => n++, 50); child.on('exit', () => clearInterval(t)); }
+`);
+  writeFileSync(join(dir, 'parent.py'), `import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, lambda *a: None)
+child = subprocess.Popen([sys.executable, 'worker.py'])
+if sys.argv[1] == 'own':
+    for _ in range(60): time.sleep(.05)
+while child.poll() is None: time.sleep(.05)
+`);
+  writeFileSync(join(dir, 'line.py'), `import asyncio, signal, sys
+async def main():
+    child = await asyncio.create_subprocess_exec(sys.executable, 'worker.py'); asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: None)
+    await asyncio.sleep(1.4); await asyncio.wait_for(child.wait(), 60)
+asyncio.run(main())
+`);
+  try {
+    // `own`: how long the program's own timers take, in ms. In the two of 1,400 the wait for the child has a timer of its own, on the same line. In Node one helper sets both.
+    for (const [program, own] of [['node parent.cjs own', 3000], ['node parent.cjs loop', 3000], ['node parent.cjs line', 1400], ['node parent.cjs child', 0], [`${python} parent.py own`, 3000], [`${python} line.py`, 1400], [`${python} parent.py child`, 0]] as const) {
+      rmSync(out, { recursive: true, force: true }); await record(['/bin/sh', '-c', `cd '${dir}' && exec ${program}`], { out, seconds: 1 });
+      const rec = load(out), child = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!, took = child.walk!.took;
+      assert.ok(took > 150_000, `${program}: the child reads for long enough to tell: ${took}`);
+      if (own) assert.ok(rec.meta.end >= own * 1000 - 5000, `${program}: timers of ${own} ms are in ${rec.meta.end} us, and the child read for ${took}`);
+      else assert.ok(rec.meta.end - child.end < 0.75 * took, `${program}: it ended ${rec.meta.end - child.end} us after the child, which read for ${took}`);
+    }
+  } finally { rmSync(dir, { recursive: true }); }
 });
 
 test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {

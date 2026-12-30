@@ -104,6 +104,8 @@ fixes = array('q')   # node, column, value: what became known later
 runs = array('q')    # node, thread, t0, t1, turn
 holds = array('q')   # id, resource, root, request, grant, release, stack
 pauses = []
+cancelled = []  # node, time, node: a timer that the program cancelled before its turn, and who did it
+asked = {}  # by child, the node that first got the answer that it has ended, and when, and the same for the last answer that it has not
 readings = array('q')  # t, rss
 ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
@@ -1208,6 +1210,17 @@ def hook_asyncio(asyncio):
             except Exception as e:
                 fail(h, e)
         return __init__
+
+    def timer_cancel(orig):
+        def cancel(self):
+            try:
+                e = pend.get(id(self))
+                if e is not None and self._scheduled and not self._cancelled:
+                    cancelled.append((e[0], now(), state().node))
+            except Exception as e:
+                fail(h, e)
+            return orig(self)
+        return cancel
     with lock:
         timer_name = text('asyncio.TimerHandle')
 
@@ -1318,6 +1331,7 @@ def hook_asyncio(asyncio):
 
     patch(h, Handle, '__init__', handle_init)
     patch(h, events.TimerHandle, '__init__', timer_init)
+    patch(h, events.TimerHandle, 'cancel', timer_cancel)
     patch(h, Handle, '_run', handle_run)
     codes[id(Handle._run.__code__)] = STOP
     patch(h, Loop, '_add_callback', add_callback)
@@ -1325,6 +1339,8 @@ def hook_asyncio(asyncio):
     patch(h, Loop, 'set_task_factory', set_task_factory)
     attempt('asyncio locks', hook_locks, locks, queues)
     attempt('asyncio.start_server', hook_streams, streams)
+    from asyncio.subprocess import Process
+    patch(h, Process, 'returncode', lambda orig: property(asks(orig.fget)))
     try:
         from asyncio.selector_events import BaseSelectorEventLoop as S
     except ImportError as e:
@@ -2063,6 +2079,8 @@ def hook_mp_process(m):
     patch(h, P, 'start', start)
     patch(h, P, '_bootstrap', bootstrap)
     patch(h, P, 'join', blocking('child', 'Process.join', lambda a, k: f'process {a[0].name}'))
+    patch(h, P, 'is_alive', asks)
+    patch(h, P, 'exitcode', lambda orig: property(asks(orig.fget)))
 
 
 def hook_mp_queues(m):
@@ -2111,6 +2129,22 @@ def command(args):
     return ' '.join(parts)[:300], parts
 
 
+def asks(orig):
+    """A call that says whether a child has ended: None or True while it has not. A loop that asks waits for the child."""
+    def ask(self):
+        out = orig(self)
+        try:
+            pid = self.pid
+            row = asked.setdefault(pid, [-1, -1, -1, -1]) if pid is not None else None  # None: it has not started
+            if row and row[1] < 0:
+                i = 2 if out is None or out is True else 0
+                row[i], row[i + 1] = state().node, now()
+        except Exception as e:
+            gap(f'the end of a child: {e!r}')
+        return out
+    return ask
+
+
 def hook_subprocess(m):
     h, P = m.__name__, m.Popen
 
@@ -2144,6 +2178,7 @@ def hook_subprocess(m):
     def what(a, k):
         return children.get(a[0].pid, ('a child process',))[0], a[0].pid
     patch(h, P, '__init__', init)
+    patch(h, P, 'poll', asks)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
     attempt(h, hook_pipes, h, m, what)
@@ -2730,10 +2765,10 @@ def after_fork():
     tls = _thread._local()
     dumped = False
     START = now()
-    for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
+    for a in (nodes, fixes, runs, holds, samples, pauses, cancelled, readings, spans, roots, states, *messages.values()):
         del a[:]
     perfly_vars.forget()
-    for d in (running, open_holds, live, pend, readers, infos, children, parents):
+    for d in (running, open_holds, live, pend, readers, infos, children, parents, asked):
         d.clear()
     node_base[0] = next(node_ids)
     ROOT.set(CMD)
@@ -2822,6 +2857,17 @@ def line_at(code, lasti):
         if a <= lasti < b:
             return n or line
     return line
+
+
+def columns_at(key):
+    """The columns of the calls of the program's own code in a stack, innermost first. -1: not known."""
+    out = []
+    for j in range(0, len(key), 2):
+        code = codes[key[j]]
+        if frame_kind(code.co_filename) == 'own':
+            where = next(itertools.islice(code.co_positions(), key[j + 1] // 2, None), None)
+            out.append(-1 if where is None or where[2] is None else where[2])
+    return out
 
 
 def site_name(entry):
@@ -2986,6 +3032,10 @@ def write(unread):
         if r[HOLD] in hold_at:
             o['hold'] = hold_at[r[HOLD]]
         out_nodes.append(o)
+    # A wait that did not end with its timeout can be the last turn of a loop of those that did, so it counts by its type.
+    waits = {n['type'] for n in out_nodes if n['kind'] == 'timer' or n.get('io', {}).get('detail') == 'a wait that ended with a timeout'}
+    waited = {n['stack'] for n in out_nodes if n['type'] in waits}
+    columns = [(k, columns_at(keys[s])) for (s, off), k in stack_at.items() if k in waited]
     out_runs = sorted((runs[i:i + 5] for i in range(0, len(runs), 5)), key=lambda r: (r[1], r[2], r[3]))
     out_samples = sorted((samples[i:i + 5] for i in range(0, len(samples), 5)), key=lambda s: (s[0], s[1]))
     out_roots = []
@@ -3017,6 +3067,10 @@ def write(unread):
         'samples': [{'thread': s[0], 't': s[1], 'us': s[2], 'stack': stack_of(s[3], s[4])} for s in out_samples],
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'allocs': [],
+        'timers': {'last': at.get(last, -1), 'ended': [(at[c[0]], c[1], at.get(c[2], -1)) for c in cancelled if c[0] in at],
+                   'open': [at[ts.node] for ts in states if ts is not me and ts.running and ts.node in at],
+                   'child': [(i, n['io'].get('child', -1)) for i, n in enumerate(out_nodes) if 'io' in n and n['io']['kind'] == 'child'],
+                   'asked': [(at[n], t, pid, at.get(m, -1), u) for pid, (n, t, m, u) in asked.items() if n in at], 'columns': columns},
         'frames': frames, 'stacks': out_stacks,
         **({'unread': True} if unread else {}),
     }
