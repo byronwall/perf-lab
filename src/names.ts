@@ -63,12 +63,14 @@ function mapOf(path: string, end: number): { map: SourceMap; shift: number; dir:
   } catch { return; }
 }
 
-const NAMES = 'names.json';
+const NAMES = 'names.json', keyOf = (f: Frame) => `${f.file}\t${f.line}\t${f.col}\t${f.def === undefined ? '' : 'begins'}\t${f.name}`;
+const keptIn = (folder: string): Record<string, Place> => { try { return JSON.parse(readFileSync(join(folder, NAMES), 'utf8')).names; } catch { return {}; } };
+/** The place in the source of a frame as the recorder wrote it, after `nameFrames` looked. */
+export const placesOf = (folder: string) => { const kept = keptIn(folder); return (f: Frame): Place => Object.hasOwn(kept, keyOf(f)) ? kept[keyOf(f)] : { name: f.name, file: f.file, line: f.line }; };
 /** Gives the frames of a Node program the places in its source, and puts frames of one place together. The places are found once, when a
  *  recording is first read, and kept in its folder: the next build changes the maps. */
 export function nameFrames(folder: string, files: ProcessFile[]) {
-  const file = join(folder, NAMES), key = (f: Frame) => `${f.file}\t${f.line}\t${f.col}\t${f.def === undefined ? '' : 'begins'}\t${f.name}`;
-  let kept: Record<string, Place> = {}, more = false; try { kept = JSON.parse(readFileSync(file, 'utf8')).names; } catch {}
+  const file = join(folder, NAMES), key = keyOf, kept = keptIn(folder); let more = false;
   const names: Names = { maps: new Map(), texts: {}, missing: [] }, read = new Set<string>(), place = placer(names);
   for (const p of files) {
     const said = new Map<string, Set<string>>(), own = p.frames.filter(f => f.col !== undefined && f.kind === 'own');

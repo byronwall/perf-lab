@@ -18,6 +18,7 @@ import { attach } from './attach.ts';
 import { compare, compareText } from './compare.ts';
 import { cpuText, heapText, overview, root, slow } from './text.ts';
 import { draw } from './picture.ts';
+import { repeats, repeatsText } from './repeats.ts';
 
 const HELP = `perfly: says what every request, click or command waited for, and what a fix would save.
 
@@ -44,6 +45,8 @@ const HELP = `perfly: says what every request, click or command waited for, and 
   perfly page DIR [--open]              Writes the recording as one HTML file, DIR/page.html. Add --open to see it.
       --before DIR                        Puts an earlier recording in the same page, with a view of what changed.
   perfly cpu DIR [--json]               Lists all sampled functions by inclusive CPU time, with self time, WebAssembly time and top caller.
+  perfly repeats DIR [--json]           Runs the command of a Node recording once more, and lists the functions with much time that got the same
+                                          arguments again. For another command that does the same work: perfly repeats DIR -- CMD...
   perfly spans DIR [ATTR...] [--json]    Counts recorded spans and sums their durations by name and optional attributes.
   perfly root DIR N                     Prints where the time of request N went, step by step.
   perfly slow DIR NAME [--json]         Says why the slow ones of a kind are slow, such as 'GET /shop': the slowest 5% against the middle.
@@ -97,6 +100,7 @@ async function answer(out: string) {
     say(a.rec.threads.length > had ? `\nA process wrote its recording after this answer. With it:\n\n${overview(a, o.all ? Infinity : 6)}` : heapText(a.rec));
   }
   say(`\nRecording: ${out}`);
+  if (verb === 'why' && !o.drive && !o.url && !o.seconds && a.findings()[0]?.kind === 'own-code' && a.rec.threads.some(t => t.runtime === 'node')) say(`Repeats:   not counted. To run the command again and see which functions get the same arguments again: ${ME} repeats ${quote(out)}`);
   if (hasPage(out)) rmSync(join(out, 'page.html')); // of the recording before this one
   if (!o.page && !o.open) return say(`Page:      not written. To make and open it: ${ME} page ${quote(out)} --open`);
   try { const file = writePage(out, a); say(`Page:      ${file}`); if (o.open) openFile(file); } catch (e) { say(`No page: ${(e as Error).message}`); }
@@ -138,6 +142,7 @@ try {
     const table = cpuTable(load(pos[0]));
     say(o.json ? JSON.stringify(table, null, 1) : cpuText(table));
   }
+  else if (verb === 'repeats' && pos[0]) { const r = await repeats(pos[0], dash < 0 ? undefined : rest.slice(dash + 1), !!o.json, t => console.error(t)); say(o.json ? JSON.stringify(r, null, 1) : repeatsText(r, !!o.all)); }
   else if (verb === 'spans' && pos[0]) {
     const groups = spanGroups(load(pos[0]).spans, pos.slice(1));
     if (o.json) say(JSON.stringify(groups, null, 1));
