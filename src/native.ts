@@ -7,13 +7,13 @@
  *  sampler records: the call to the kernel that woke the thread has the same key as the call that waited. A wait for a thread to end is over when that thread ends.
  *  What a wait is comes from the name of the system function. Where that name does not decide it (a `read` can be a file, a pipe or
  *  a socket), the detail carries the tag `inferred`. */
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { wrote } from './load.ts';
-import { GUESS, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample, type Us } from './recording.ts';
+import { GUESS, TO_RECORD, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample, type Us } from './recording.ts';
 
 const NATIVE = resolve(import.meta.dirname, '../record/native'), SAMPLER = /\/native-sampler-\w+\.dylib$/;
 
@@ -386,11 +386,29 @@ function convert(text: Text, from: From): ProcessFile | string {
     nodes, runs, resources: [], holds: [], pauses: [], spans: [], frames, stacks, samples, memory: [], allocs: [] };
 }
 
+/** The command, with the program that is in an .app folder in place of the folder. */
+export function inApp([file, ...args]: string[]): string[] {
+  const dir = file.replace(/\/+$/, ''), plist = join(dir, 'Contents/Info.plist'); if (!dir.endsWith('.app') || !existsSync(plist)) return [file, ...args];
+  const name = spawnSync('plutil', ['-extract', 'CFBundleExecutable', 'raw', plist], { encoding: 'utf8' }).stdout?.trim();
+  return [name ? join(dir, 'Contents/MacOS', name) : file, ...args];
+}
+
+/** Why a program left no samples, and what to do. */
+function refused(cmd: string): string {
+  const file = cmd.includes('/') ? cmd : (process.env.PATH ?? '').split(':').map(d => join(d, cmd)).find(f => statSync(f, { throwIfNoEntry: false })?.isFile()) ?? cmd, name = basename(file);
+  const head = Buffer.alloc(200); try { const fd = openSync(file, 'r'); readSync(fd, head, 0, 200, 0); closeSync(fd); } catch { return 'the sampler left no samples'; }
+  const by = /^#!\s*(\S+)/.exec(head.toString('latin1'))?.[1]; if (by) return `${name} is a script, and ${by} drops the sampler. ${TO_RECORD}record the program itself, not the script that starts it`;
+  const sign = spawnSync('codesign', ['-dvv', file], { encoding: 'utf8' }).stderr ?? '';
+  if (/^Platform identifier=|^Authority=macOS Software Signing|^Authority=Software Signing$/m.test(sign)) return `${name} is a program of macOS, and those drop the sampler. ${TO_RECORD}record your own program itself${/^(sh|bash|zsh|env|dash|ksh|csh|tcsh)$/.test(name) ? `, not through ${name}` : ''}`;
+  if (/flags=\S*\bruntime\b/.test(sign)) return `${name} has the hardened runtime, which drops the sampler. ${TO_RECORD}if it is your own program, sign a copy without it: cp '${file}' '${file}-perfly' && codesign -f -s - '${file}-perfly'`;
+  return 'the sampler left no samples';
+}
+
 /** After the program ended: writes proc-<pid>.json for each process that the sampler was in and that has no recorder of its own.
  *  A program that refused the library still gets a file, with its length and the reason, so that the recording can be read. */
 export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: number; end: number; /** It ended with an error. */ bad: boolean; /** From nativeEnv, in the order in which the programs began. */ texts?: Text[]; /** Why there is no sampler. */ failed?: string }) {
   const byPid = new Map<number, { from: number; text: Text }[]>(), has = (pid: number) => wrote(out, pid);
-  let why = p.failed ?? 'the sampler left no samples. A program that Apple signs, one with the hardened runtime, and one that starts through a shell or /usr/bin/env all drop the sampler';
+  let why = p.failed ?? '';
   // A process has one more text for each program that took its place with an exec. The last one is shown.
   for (const text of p.texts ?? []) for (const l of lines(text)) { const [, from, pid] = l.split(' '); byPid.set(+pid, [...byPid.get(+pid) ?? [], { from: +from, text }]); break; }
   for (const [pid, all] of byPid) {
@@ -404,7 +422,7 @@ export function nativeDone(out: string, p: { pid: number; cmd: string[]; start: 
     if (typeof file === 'string' && pid === p.pid) why = file;
   }
   if (has(p.pid)) return; // the command itself is there. What its children recorded does not say how long it took, or how it ended
-  const file: ProcessFile = { pid: p.pid, argv: p.cmd, start: p.start, end: p.end, gaps: [`Native detail is missing: ${why}. Only the length of the run is known.`], parents: {}, threads: [{ name: basename(p.cmd[0]), pid: p.pid, runtime: 'native', loop: true }],
+  const file: ProcessFile = { pid: p.pid, argv: p.cmd, start: p.start, end: p.end, gaps: [`Native detail is missing: ${why || refused(p.cmd[0])}. Only the length of the run is known.`], parents: {}, threads: [{ name: basename(p.cmd[0]), pid: p.pid, runtime: 'native', loop: true }],
     roots: [{ kind: 'command', name: basename(p.cmd[0]), t0: p.start, t1: p.end, first: 0, last: 0, failed: p.bad, attrs: {}, parent: -1 }],
     // One run at the start and no more: the rest of the time has no known cause, which is the truth.
     nodes: [{ kind: 'entry', type: 'program start', init: p.start, creator: -1, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }], runs: [{ node: 0, thread: 0, t0: p.start, t1: p.start, turn: 0 }],

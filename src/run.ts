@@ -5,7 +5,7 @@ import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ours, saveInfo, wrote, type RunInfo } from './load.ts';
 import type { Again, HeapFile } from './recording.ts';
-import { nativeDone, nativeEnv } from './native.ts';
+import { inApp, nativeDone, nativeEnv } from './native.ts';
 
 const RECORD = resolve(import.meta.dirname, '../record');
 
@@ -57,6 +57,7 @@ export type Options = { out: string; title?: string; light?: boolean; /** A snap
 
 /** Runs a command with the recorder loaded, and returns its exit code, or the signal that ended it, when it has written its files. A heap snapshot can still be read then: see `heapsRead`. A program that we stopped returns 0. */
 export async function record(cmd: string[], o: Options): Promise<number | NodeJS.Signals> {
+  if (o.native) cmd = inApp(cmd);
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
   const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), again: o.again });

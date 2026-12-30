@@ -1,6 +1,6 @@
 /** Ranked findings over the whole recording. Each one says what happened, how it is known, what a fix would save and what then
  *  limits the saving. The same finding in many roots is one finding. */
-import type { Id, Us, Known } from '../recording.ts';
+import { TO_RECORD, type Id, type Us, type Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
 import { waitCause, arrival, handed, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
@@ -593,7 +593,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         ev(n > 1 ? `${plural(n, 'request')} have ${ms(x.total)} of unknown time in all.` : '');
         f.known = 'none'; f.how = 'No recorded event says what ended this wait.';
         f.saving = { us: 0, worst: 0, verdict: 'bound', replayed: false, text: 'Unknown.' };
-        f.next = idle >= 0.5 * top.us ? 'Record again while the machine does nothing else.' : 'Name the call with the SDK, or record the library that it uses.';
+        const todo = rec.meta.gaps.find(g => g.includes(TO_RECORD))?.split(TO_RECORD)[1].replace(/\. Only the length.*$/, '');
+        f.next = todo ? `${todo[0].toUpperCase()}${todo.slice(1)}.` : idle >= 0.5 * top.us ? 'Record again while the machine does nothing else.' : 'Name the call with the SDK, or record the library that it uses.';
       }
     }
     // Nothing says that this code or call can be faster, so the saving is given for each 10%. It ranks as if half could go.

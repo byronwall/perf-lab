@@ -75,6 +75,8 @@ export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'oth
 
 /** The end of the detail of a wait of a native pool thread whose work no record ties to one thread. Its creator is the work that the thread did before, which is a guess: the ledger marks all before it. */
 export const GUESS = 'the path before it is a guess [inferred]';
+/** In a gap: what comes after it, up to the last sentence, is what the person can do to see more. */
+export const TO_RECORD = 'To see inside: ';
 
 /** One async step: a thing that is created, may wait, and then runs. */
 export type Node = {
