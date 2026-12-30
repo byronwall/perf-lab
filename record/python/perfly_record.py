@@ -38,10 +38,10 @@ START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
 # The process that no recorded process started. Node and Python name a root to their child, and Python leaves its pid too, for the
-# children that get no root. After an exec the pid is the same, and so is the program.
+# children that get no root. Node leaves a mark for its children, also for one that it starts with spawnSync. After an exec the pid is the same, and so is the program.
 PID = os.getpid()
 PARENT = os.getppid()  # now, because it can end first
-FIRST = not os.environ.get('PERFLY_ROOT') and os.environ.setdefault('PERFLY_FIRST', str(PID)) == str(PID)
+FIRST = not os.environ.get('PERFLY_ROOT') and 'PERFLY_CHILD' not in os.environ and os.environ.setdefault('PERFLY_FIRST', str(PID)) == str(PID)
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
 SWITCHES = """PYTHONOPTIMIZE PYTHONDEBUG PYTHONINSPECT PYTHONUNBUFFERED PYTHONVERBOSE PYTHONCASEOK PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONINTMAXSTRDIGITS PYTHONIOENCODING
