@@ -45,7 +45,7 @@ const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescripto
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
@@ -328,7 +328,7 @@ function profile() { certificates(); session = new Session(); session.connect();
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
-function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); }
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); put(HELD, m.heapTotal, 0, 0, t); }
 function heap() { collector = new GCProfiler(); collector.start(); if (!LIGHT) post('HeapProfiler.startSampling', { samplingInterval: 131072, includeObjectsCollectedByMajorGC: true, includeObjectsCollectedByMinorGC: true }); }
 
 /** Our own objects are in the heap of the program: the spans with their names, and the stacks, which keep their functions and the objects of
@@ -510,6 +510,7 @@ function build(end, last) {
       case GRANT: H[a].grant = us(t); break;
       case RELEASE: H[a].release = us(t); break;
       case MEMORY: ownAt.push(heldStacks * taken / (errors.length || 1) + heldSpans * begun / (spans.length || 1)); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
+      case HELD: readings.at(-1).held = a; break;
     }
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);

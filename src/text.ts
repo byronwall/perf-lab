@@ -1,8 +1,8 @@
 /** The analysis as text, for a terminal and for an agent. */
-import { keeps, memory, placeOf, size, verdict } from './memory.ts';
+import { keeps, memory, outside, placeOf, size, verdict } from './memory.ts';
 import type { cpuTable } from './engine/cpu.ts';
 import type { Recording, Us } from './recording.ts';
-import { CAUSES, CAUSE_TEXT, handed, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
+import { CAUSES, CAUSE_TEXT, frameText, handed, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -73,6 +73,8 @@ export function overview(a: Analysis, most = 8, late = false): string {
   if (gs.length > 12) out.push(`${gs.length - 12} more kinds`);
   const m = memory(rec), end = rec.meta.end, gc = m.collections(0, end);
   if (m.hasHeap || m.hasRam) out.push('', `Memory: ${[m.hasHeap ? `heap up to ${size(m.peakHeap(0, end).v)}, ${size(m.madeAll(0, end))} allocated` : '', m.hasRam ? `RAM up to ${size(m.peakRam(0, end).v)} with the recorder` : '', gc.length ? `${gc.length} collection${gc.length > 1 ? 's' : ''} took ${ms(gc.reduce((s, p) => s + p.t1 - p.t0, 0))}` : ''].filter(Boolean).join(', ')}`);
+  const x = outside(rec);
+  if (x) out.push(`Outside of the JavaScript heap, RAM grew by ${size(x.grew)}. ${x.buffers >= 0.5 * x.grew ? 'Most of that is in buffers or WebAssembly memory' : 'That is memory of native code or of the runtime'}, which a heap snapshot does not show.${x.frame >= 0 ? ` Most of it came while ${frameText(rec, x.frame)} ran.` : ''}`);
   out.push(...late ? ['Which variables keep memory at the end: see the last lines. The heap snapshot is still being read.'] : onHeap(rec));
   const w = where(a); if (w.length) out.push('', ...w);
   const fs = a.findings();

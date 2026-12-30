@@ -131,6 +131,35 @@ export function memory(rec: Recording) {
     madeAll: (t0: Us, t1: Us) => heaps.reduce((s, _, th) => s + made(th, t0, t1), 0),
     peakHeap: (t0: Us, t1: Us) => peak(heaps, t0, t1), peakRam: (t0: Us, t1: Us) => peak([...rams.values()], t0, t1) };
 }
+/** How much more RAM a process of Node had outside of the JavaScript heap than at its start, when that is a large part of all its RAM. `frame`: the
+ *  function of the program that ran while most of it came, or -1. A heap snapshot shows nothing of it. */
+export function outside(rec: Recording): { grew: number; buffers: number; frame: Id } | undefined {
+  const own = ownCode(rec), pids = new Map<number, Recording['memory']>(); let best: { grew: number; buffers: number; frame: Id } | undefined;
+  for (const m of [...rec.memory].sort((x, y) => x.t - y.t)) if (m.held !== undefined && m.rss >= 0) (pids.get(rec.threads[m.thread].pid) ?? pids.set(rec.threads[m.thread].pid, []).get(rec.threads[m.thread].pid)!).push(m);
+  for (const l of pids.values()) {
+    const heap = new Map<Id, number>(), more = new Map<Id, number>(), sum = (m: Map<Id, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    // A thread that runs one long step tells its heap only after it, and the RAM of the process has that heap before. A reading of another
+    // thread in that time says nothing, so only times at which the heap of each thread is known count.
+    // Before a worker began, it had none.
+    const unsure = l.map(() => false), last = new Map<Id, number>(), pid = rec.threads[l[0].thread].pid, born = rec.nodes.filter(n => n.type === 'WORKER' && rec.threads[rec.runs.find(r => r.node === n.creator)?.thread ?? -1]?.pid === pid).map(n => n.init).sort((a, b) => a - b);
+    l.forEach((m, i) => { const k = last.get(m.thread); if (Math.abs(m.held! - (k === undefined ? 0 : l[k].held!)) > 20e6) { const nth = /^worker (\d+)$/.exec(rec.threads[m.thread].name)?.[1], t = k === undefined && nth ? born[+nth - 1] ?? 0 : 0; unsure.fill(true, k === undefined ? l.findIndex(x => x.t >= t) : k + 1, i); } last.set(m.thread, i); });
+    const at = l.map((m, i) => { heap.set(m.thread, m.held!); more.set(m.thread, m.buffers); return { m, out: m.rss - sum(heap), buffers: sum(more), known: !unsure[i] }; }).filter(x => x.known);
+    if (!at.length) continue;
+    const top = at.reduce((a, b) => b.out > a.out ? b : a), grew = top.out - at[0].out;
+    if (grew < 100e6 || grew < 0.4 * top.m.rss || grew <= (best?.grew ?? 0)) continue;
+    // Each rise is of the innermost function that, with what it calls, has nearly all samples since the reading before: a step can do more than one thing.
+    const S = rec.samples.filter(s => rec.threads[s.thread].pid === rec.threads[l[0].thread].pid).sort((a, b) => a.t - b.t), by = new Map<string, { f: Id; v: number }>(); let k = 0, high = at[0].out;
+    for (const p of at.slice(1)) {
+      const us = new Map<string, { f: Id; us: Us; deep: number }>(); let all = 0;
+      for (; k < S.length && S[k].t <= p.m.t; k++) { const st = (rec.stacks[S[k].stack] ?? []).filter(own); if (st.length) all += S[k].us; for (const [d, f] of new Map(st.map((f, d) => [fnOf(rec, f), [d, f] as const])).values()) { const x = us.get(fnOf(rec, f)) ?? us.set(fnOf(rec, f), { f, us: 0, deep: 0 }).get(fnOf(rec, f))!; x.us += S[k].us; x.deep = Math.max(x.deep, d); } }
+      const f = [...us.values()].filter(x => x.us >= 0.95 * all).sort((a, b) => b.deep - a.deep)[0]?.f, rise = Math.max(0, p.out - high); high = Math.max(high, p.out); if (f === undefined || !rise) continue;
+      const x = by.get(fnOf(rec, f)) ?? by.set(fnOf(rec, f), { f, v: 0 }).get(fnOf(rec, f))!; x.v += rise;
+    }
+    const most = [...by.values()].sort((a, b) => b.v - a.v)[0];
+    best = { grew, buffers: Math.max(0, top.buffers - at[0].buffers), frame: most && most.v >= 0.5 * grew ? most.f : -1 };
+  }
+  return best;
+}
 export type MemoryOf = ReturnType<typeof memory>;
 
 /* ---------- the snapshot at the end ---------- */
