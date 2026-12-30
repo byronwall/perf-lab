@@ -27,6 +27,11 @@ from weakref import ref as weakref
 clock = time.perf_counter_ns
 _sleep = time.sleep
 OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
+if sys.platform == 'darwin':  # the sampler needs it. In a busy program its thread would get the GIL for each step of the import only after 5 ms.
+    try:
+        import ctypes  # noqa: F401
+    except ImportError:
+        pass
 START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
@@ -2403,8 +2408,6 @@ def resident():
 def sampler(wake, gone):
     me = _thread.get_ident()
     try:
-        if wake.acquire(True, SAMPLE_S):
-            return
         try:
             cpu = thread_clock()
         except Exception as e:
