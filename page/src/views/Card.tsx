@@ -7,7 +7,7 @@ import { endsNote, NOT_WHY, partOf, sayPair, timeOf, type Change, type Compariso
 import type { Picture } from '../shape.ts';
 import { count, many, noun, tidy } from '../data.ts';
 import { colorOf, flipTheme, GROUP_OF, GROUP_TEXT, GROUPS, P, theme } from '../look.ts';
-import { CAUSE_OF, doIt, tenth } from '../fix.ts';
+import { CAUSE_OF, doIt, saved, tenth, thenOf } from '../fix.ts';
 import { AxisText, logScale, Spread } from '../dots.tsx';
 
 const W = 1200, H = 630, L = 40, R = W - 40, SANS = '"Inter Variable", Inter, ui-sans-serif, system-ui, sans-serif', MONO = '"IBM Plex Mono", ui-monospace, Menlo, monospace';
@@ -53,8 +53,8 @@ function Body(p: { x: Change; c: Comparison }) {
 
 /* ---------- one finding ---------- */
 function FindingCard(p: { d: Extract<Picture, { of: 'finding' }> }) {
-  const d = p.d, f = d.finding, cause = CAUSE_OF[f.kind], color = colorOf(cause), title = wrap(tidy(f.title), R - L, 28, 600, 2), y0 = 88 + (title.length - 1) * 35, exact = f.saving.replayed && f.saving.verdict === 'replay';
-  const LW = 640, big = f.saving.us > 0 ? `${exact ? '' : 'up to '}${ms(f.saving.us)}` : 'not known', y1 = y0 + 76, sum = f.certain.measured + f.certain.inferred + f.certain.bound || 1, e = d.example, then = e && f.saving.replayed && f.saving.worst > 0 ? e.us - f.saving.worst : undefined;
+  const d = p.d, f = d.finding, cause = CAUSE_OF[f.kind], color = colorOf(cause), title = wrap(tidy(f.title), R - L, 28, 600, 2), y0 = 88 + (title.length - 1) * 35;
+  const LW = 640, big = saved(f) || 'not known', y1 = y0 + 76, sum = f.certain.measured + f.certain.inferred + f.certain.bound || 1, e = d.example, then = e && f.saving.replayed && f.saving.worst > 0 ? e.us - f.saving.worst : undefined;
   let at = L; const sure = ([['measured', f.certain.measured, P().muted], ['inferred', f.certain.inferred, P().busy], ['at most', f.certain.bound, 'none']] as const).filter(s => s[1] > 0).map(([t, us, fill]) => { const r = { x: at, w: us / sum * LW, t, us, fill }; at += r.w; return r; });
   const y2 = y1 + 78, y3 = y2 + 78, bx = L + 48, bw = LW - 48 - 170, k = e ? bw / e.us : 0, proof = wrap(tidy((f.evidence.find(v => /samples|recorder saw/.test(v.text)) ?? f.evidence[0])?.text ?? ''), LW, 13, 400, 2);
   const RX = 740, RW = R - RX, PH = 236, lo = Math.log10(Math.max(50, Math.min(...d.spots.map(s => s[1])) * 0.8)), hi = Math.log10(Math.max(...d.spots.map(s => s[1]), 100) * 1.3), px = (t: number) => RX + 52 + t / d.end * (RW - 58), py = (us: number) => y1 + 14 + (1 - (Math.log10(Math.max(50, us)) - lo) / (hi - lo)) * (PH - 26), marks: number[] = [];
@@ -65,7 +65,7 @@ function FindingCard(p: { d: Extract<Picture, { of: 'finding' }> }) {
     <T x={L} y={y1} s={13} c={P().subtle}>{f.saving.replayed ? 'A replay of the recording says that a fix saves' : 'A fix saves'}</T><T x={L} y={y1 + 44} s={42} w={600}>{big}</T><T x={L + width(big, 42, 600) + 12} y={y1 + 44} s={15} c={P().muted}>{`over ${many(f.roots.length, noun(1))}, all added up${tenth(f) ? ', for each 10% off' : ''}`}</T>
     <T x={L} y={y2} s={13} c={P().subtle}>How the time is known</T><For each={sure}>{s => <rect x={s.x + (s.fill === 'none' ? 0.5 : 0)} y={y2 + 10} width={Math.max(2, s.w - 2)} height="10" rx="2" fill={s.fill} stroke={s.fill === 'none' ? P().faint : undefined} stroke-dasharray="3 2" />}</For><T x={L} y={y2 + 39} s={13} c={P().muted}>{sure.map(s => `${ms(s.us)} ${s.t}`).join(' · ')}</T>
     <Show when={e}>{e => <><T x={L} y={y3} s={13} c={P().subtle}>{fit(`The example: ${e().name} #${e().root}`, LW, 13)}</T><T x={L} y={y3 + 27} s={13}>Now</T><For each={bar(e().segs as [number, number, Cause][], k)}>{([a, b, c]) => <rect x={bx + a * k} y={y3 + 12} width={Math.max(0.6, (b - a) * k - ((b - a) * k > 3 ? 0.5 : 0))} height="21" fill={colorOf(c)} />}</For><T x={bx + bw + 10} y={y3 + 27} s={13} w={600}>{ms(e().us)}</T>
-      <T x={L} y={y3 + 55} s={13}>Then</T><Show when={then !== undefined} fallback={<T x={bx} y={y3 + 55} s={13} c={P().muted}>{fit(tidy(f.saving.text), LW - 48, 13)}</T>}><rect x={bx} y={y3 + 40} width={Math.max(1, then! * k)} height="21" fill={P().wait} stroke={P().strong} /><rect x={bx + then! * k + 2} y={y3 + 40.5} width={Math.max(0, (e().us - then!) * k - 2)} height="20" fill="none" stroke={P().faint} stroke-dasharray="4 3" /><T x={bx + bw + 10} y={y3 + 55} s={13} w={600}>{`${exact ? '' : '≥ '}${ms(then!)}, ${ms(f.saving.worst)} less`}</T></Show>
+      <T x={L} y={y3 + 55} s={13}>Then</T><Show when={then !== undefined} fallback={<T x={bx} y={y3 + 55} s={13} c={P().muted}>{fit(tidy(f.saving.text), LW - 48, 13)}</T>}><rect x={bx} y={y3 + 40} width={Math.max(1, then! * k)} height="21" fill={P().wait} stroke={P().strong} /><rect x={bx + then! * k + 2} y={y3 + 40.5} width={Math.max(0, (e().us - then!) * k - 2)} height="20" fill="none" stroke={P().faint} stroke-dasharray="4 3" /><T x={bx + bw + 10} y={y3 + 55} s={13} w={600}>{`${thenOf(f, e().us, then!)}${f.saving.most ? '' : `, ${ms(f.saving.worst)} less`}`}</T></Show>
       <Show when={e().at[1] > e().at[0]}><rect x={bx + e().at[0] * k} y={y3 + 9} width={Math.max(2, (e().at[1] - e().at[0]) * k)} height="27" fill="none" stroke={P().accent} stroke-width="2" /></Show></>}</Show>
     <Show when={title.length < 2}><For each={proof}>{(t, i) => <T x={L} y={y3 + 86 + i() * 19} s={13} c={P().muted}>{t}</T>}</For></Show>
     <T x={RX} y={y1} s={13} c={P().subtle}>{`${count(f.roots.length)} of ${many(d.events, noun(1))} lost time to it`}</T><For each={marks}>{v => <><line x1={RX + 52} x2={R} y1={py(v)} y2={py(v)} stroke={P().grid} /><T x={RX + 44} y={py(v) + 4} s={11} c={P().subtle} end>{ms(v)}</T></>}</For>

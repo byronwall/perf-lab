@@ -730,3 +730,55 @@ test('the recorder: its own work is not own code, and a change of the code does 
   assert.deepEqual(L.segs.map(s => [s.cause, s.t0, s.t1]), [['run', 0, ms(80)], ['recorder', ms(80), ms(100)]]);
   assert.equal(a.replay([{ speed: { root: r }, k: 2 }]).of(r).now, ms(60)); // half of the 80, and all of the 20
 });
+
+test('many calls of readFile, one after the other: the calls are one finding, and the saving is a range derived by hand', () => {
+  // Ten times: 1 ms of the program's code, then `await readFile`. Each call is 0.5 ms in the run that makes it, a wait of 2 ms for
+  // the thread pool, a callback of 0.1 ms and a promise step of 0.4 ms that settles the call. Then 1 ms of code at the end: 41 ms.
+  // By hand. Only the waits go: 10 x 2 ms = 20 ms. The calls go: 10 x (0.5 + 2 + 0.1 + 0.4) = 30 ms. The program's own code is 11 ms.
+  const b = builder(), R = b.root('job', 0, 41);
+  let u = b.entry(R, 0);
+  const first = u;
+  for (let k = 0, T = 0; k < 10; k++, T += 4) {
+    const p = b.promise(R, T + 1.05, u), a = b.io(R, 'fs', T + 1.1, -1, u), w = b.reaction(R, T + 1.4, u, p), c = b.reaction(R, T + 3.55, a, -1);
+    b.settle(p, T + 4, c);
+    b.rec.spans.push({ name: `readFile f${k}`, root: R, parent: -1, node: u, t0: ms(T + 1), t1: ms(T + 4), back: ms(T + 1.5), attrs: { io: 'fs' } });
+    b.run(u, T, T + 1.5); b.run(a, T + 3.5, T + 3.6); b.run(c, T + 3.6, T + 4);
+    u = w;
+  }
+  b.run(u, 40, 41);
+  Object.assign(b.rec.roots[R], { first, last: u });
+  const a = analyze(b.done()), fs = a.findings(), f = fs.find(x => x.kind === 'many-waits')!;
+  assert.equal(f.title, 'job awaits readFile 10 times: 30 ms of 41 ms.');
+  assert.equal(f.saving.text, 'Between 20 ms and 30 ms on this request, with those calls gone.');
+  near(f.saving.us / 1000, 20, 0.01, 'the low end'); near(f.saving.most!.us / 1000, 30, 0.01, 'the high end, for the page');
+  const o = a.replay(f.change!).of(R);
+  near((o.was - o.now) / 1000, 20, 0.01, 'only the waits go'); near((o.was - o.low) / 1000, 30, 0.01, 'the calls go');
+  assert.equal(fs.find(x => x.kind === 'own-code')!.title, 'job runs its own code for 11 ms of 41 ms.');
+  assert.equal(fs.filter(x => x.kind === 'many-waits' || x.kind === 'serial-awaits').length, 1);
+});
+
+test('a file call that is pending while its thread runs the program: that time is own code, at most, and not a wait for the file', () => {
+  // The last read has two steps. The second starts at 2 and is seen at 62. Between them the program handles other answers for 50 ms.
+  const b = builder(), R = b.root('job', 0, 63), u = b.entry(R, 0), one = b.io(R, 'fs', 0.1, 1, u), two = b.io(R, 'fs', 1.5, -1, one), other = b.timer(R, 0.8, 5, u);
+  b.rec.spans.push({ name: 'readFile f', root: R, parent: -1, node: u, t0: ms(0), t1: ms(62.5), back: ms(0.5), attrs: { io: 'fs' } });
+  b.run(u, 0, 1, 0, 0); b.run(one, 1, 2, 0, 1); b.run(other, 7, 57, 0, 2); b.run(two, 62, 63, 0, 3); Object.assign(b.rec.roots[R], { first: u, last: two });
+  const L = analyze(b.done()).ledger(R);
+  near(L.totals.self!, ms(50), 1, 'own code'); near(L.totals.fs!, ms(11.4), 1, 'the file: 0.9 for the first step, 0.5 and 5 before the program, 5 after it'); assert.equal(L.segs.find(s => s.cause === 'self')?.known, 'bound');
+});
+test('a hundred calls of readFile side by side: the code that handles the answers is own code, also in a queue behind many runs', () => {
+  // One run starts 100 calls, 0.02 ms each: 2 ms, and 1.5 ms of it is in the calls. All answers are there at 3 ms. Then, for each call, 0.1 ms of the
+  // runtime and 1 ms of the program: 113 ms. By hand, own code is 100.5 ms: the calls have the rest, also the last one, which has no end.
+  const b = builder(), R = b.root('job', 0, 113), u = b.entry(R, 0), cs: number[] = [], hs: number[] = [];
+  for (let k = 0; k < 100; k++) {
+    const at = k * 0.02, T = 3 + k * 1.1, p = b.promise(R, at + 0.005, u), a = b.io(R, 'fs', at + 0.01, 3, u), h = b.reaction(R, at + 0.018, u, p);
+    b.settle(p, T + 0.1, a); cs.push(a); hs.push(h);
+    b.rec.spans.push({ name: `readFile f${k}`, root: R, parent: -1, node: u, t0: ms(at), t1: k === 99 ? ms(113) : ms(T + 0.1), back: ms(at + 0.015), attrs: { io: 'fs' }, ...(k === 99 ? { atEnd: true as const } : {}) });
+  }
+  b.run(u, 0, 2);
+  for (let k = 0; k < 100; k++) { const T = 3 + k * 1.1; b.run(cs[k], T, T + 0.1); b.run(hs[k], T + 0.1, T + 1.1); }
+  Object.assign(b.rec.roots[R], { first: u, last: hs[99] });
+  const fs = analyze(b.done()).findings(), cost = (kind: string) => fs.filter(f => f.kind === kind).reduce((us, f) => us + f.cost[0].us, 0) / 1000;
+  near(cost('own-code'), 100.5, 0.1, 'the handlers');
+  assert.ok(cost('own-code') + cost('many-waits') <= 113.1, 'no time is counted twice');
+  assert.ok(fs.some(f => f.kind === 'many-waits' && f.evidence.some(e => e.text === '1 of the calls had no answer when the recording ended.')));
+});
