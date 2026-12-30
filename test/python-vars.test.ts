@@ -1,8 +1,8 @@
 // What a Python program's module variables hold, against sizes that the program itself says with sys.getsizeof.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { counted } from '../src/counted.ts';
@@ -355,12 +355,13 @@ if __name__ == '__main__':
   assert.deepEqual(worker.variables.map(v => [v.name, v.line, v.times, v.largest.entries]), [['Store.rows', 4, 1, 1], ['TABLE', 2, 1, 100]]);
 });
 
-test('a process that starts while perfly stops the program, such as a new worker of a Pool, does not stay', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), pid = join(dir, 'pid');
-  await record(['/bin/sh', '-c', `trap 'sleep 60 & echo $! > "${pid}"; exit' TERM; while :; do sleep 0.05; done`], { out: join(dir, 'out'), seconds: 0.3 });
+test('a worker that takes the place of a stopped one, as in a Pool, does not stay, and a command that saves something at the end does its work', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), pid = join(dir, 'pid'), saved = join(dir, 'saved');
+  await record(['/bin/sh', '-c', `trap 'sleep 61 & echo $! > "${pid}"; (sleep 0.5; echo yes > "${saved}") & exit' TERM; sleep 60 & wait`], { out: join(dir, 'out'), seconds: 0.3 });
   const late = +readFileSync(pid, 'utf8'), lives = () => { try { process.kill(late, 0); return true; } catch { return false; } };
-  rmSync(dir, { recursive: true });
   for (let i = 0; i < 50 && lives(); i++) await new Promise(ok => setTimeout(ok, 20)); // a process that was killed takes a moment to go
   const stays = lives(); if (stays) process.kill(late, 'SIGKILL'); // else the test itself would wait for it
-  assert.ok(late > 0); assert.equal(stays, false);
+  for (let i = 0; i < 100 && !existsSync(saved); i++) await new Promise(ok => setTimeout(ok, 20));
+  const done = existsSync(saved); rmSync(dir, { recursive: true });
+  assert.ok(late > 0); assert.deepEqual([stays, done], [false, true]);
 });

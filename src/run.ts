@@ -39,8 +39,8 @@ export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'aga
 export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (ours(out, f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** The processes of a group. Undefined: this system does not tell. */
-const group = (of: number): number[] | undefined => { try { return execFileSync('pgrep', ['-g', `${of}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim().split('\n').map(Number); } catch (e) { return (e as { status?: number }).status === 1 ? [] : undefined; } };
+/** The processes of a group, each with its command without the numbers in it: `multiprocessing` gives each worker other ones. Empty: this system does not tell. */
+const group = (of: number) => { try { return new Map([...execFileSync('ps', ['-axwwo', 'pid=,pgid=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1e8 }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)].filter(m => +m[2] === of).map(m => [+m[1], m[3].replace(/\d+/g, '')])); } catch { return new Map<number, string>(); } };
 /** Who still works on what each process held: `own` is the process itself, and `pid` is that one or its reader. A file with no pid in it is of a process
  *  that writes or replaces its pid at that moment. It must not count as pid 0: a signal to 0 goes to our own group and always arrives. */
 const working = (out: string) => readdirSync(out).filter(f => /^busy-\d+$/.test(f) && ours(out, f)).map(f => { const own = +f.slice(5), file = join(out, f), heap = join(out, `heap-${own}.json`); return { own, file, heap, pid: () => +readFileSync(file, 'utf8') || own, done: () => existsSync(heap) }; });
@@ -71,7 +71,7 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
   const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };
   let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, o.heap ?? !o.light, o.heap ? undefined : stopping), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
-  let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false, told: number[] | undefined;
+  let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false, told = new Map<number, string>();
   const sent = new Set<NodeJS.Signals>();
   // Ctrl-C and a kill from outside are not ours: the caller must see them. After SIGUSR2 the Node recorder writes its file, then kills its program.
   const byUs = (s: NodeJS.Signals) => stopped && (sent.has(s) || (s === 'SIGKILL' && sent.has('SIGUSR2') && wrote(o.out, p.pid)));
@@ -111,8 +111,11 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
     const code = await done;
     // A process that still reads its variables or writes its snapshot goes on until that is done. The reader of a snapshot can take longer: nobody waits for it here.
     for (const end = Date.now() + 60_000; Date.now() < end && working(o.out).some(w => !w.done() && w.pid() === w.own && alive(w.own));) await sleep(20);
-    // A Pool starts new workers for those that we stopped, for as long as its process still writes. They never got our signal and would stay. One that got it can take its time to end.
-    if (told) for (const pid of group(p.pid!) ?? []) if (!told.includes(pid)) try { process.kill(pid, 'SIGKILL'); } catch {}
+    // A Pool starts new workers for those that we stopped, for as long as its process still writes. They never got our signal and would stay. One that got it can take its
+    // time to end, and so can another command that the program starts at its end, for example to save something. So only what runs the command of a process
+    // that the program had before goes, and a copy of the program itself is no worker by that alone.
+    told.delete(p.pid!);
+    if (told.size) for (const [pid, cmd] of group(p.pid!)) if (!told.has(pid) && [...told.values()].includes(cmd)) try { process.kill(pid, 'SIGKILL'); } catch {}
     if (native) nativeDone(o.out, { pid: p.pid!, cmd, start: began, end: endedAt, bad: code !== 0, ...('end' in native ? await native.end() : native) });
     return failed ? 1 : code;
   } finally {
