@@ -50,7 +50,7 @@ export type Meta = {
   pace?: [t: Us, loop: number, made?: number][];
 };
 
-export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser' | 'native'; /** The main loop, or a worker. */ loop: boolean };
+export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser' | 'native'; /** Native: a thread of the pool of the system. It can take one job after another between two samples, so who gave it a job is never certain. */ pool?: true; /** The main loop, or a worker. */ loop: boolean };
 
 /** The thing a person waits for: a request, a click, a command, a job. */
 export type Root = {
@@ -72,6 +72,9 @@ export type Root = {
 };
 
 export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'other';
+
+/** The end of the detail of a wait of a native pool thread whose work no record ties to one thread. Its creator is the work that the thread did before, which is a guess: the ledger marks all before it. */
+export const GUESS = 'the path before it is a guess [inferred]';
 
 /** One async step: a thing that is created, may wait, and then runs. */
 export type Node = {

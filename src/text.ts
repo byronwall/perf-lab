@@ -2,7 +2,7 @@
 import { keeps, memory, placeOf, size, verdict } from './memory.ts';
 import type { cpuTable } from './engine/cpu.ts';
 import type { Recording, Us } from './recording.ts';
-import { CAUSE_TEXT, CAUSES, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
+import { CAUSES, CAUSE_TEXT, handed, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
 
 const pad = (s: string, n: number) => s.length > n ? s.slice(0, n - 1) + '…' : s.padEnd(n);
 const num = (s: string, n: number) => s.padStart(n);
@@ -130,6 +130,8 @@ export function root(a: Analysis, i: number): string {
   for (const s of L.segs) out.push(`${num(ms(s.t0 - L.t0), 10)}${num(ms(s.t1 - s.t0), 11)}  ${pad(CAUSE_TEXT[s.cause] + (s.known === 'measured' ? '' : ` (${s.known === 'none' ? 'not known' : s.known})`), 26)}${a.culprit(s)}`);
   out.push('', mix(L.totals as Record<string, number>, 9));
   const m = memory(a.rec); if (m.hasHeap) out.push(`Allocated about ${size(m.byRoot()[i])}`);
+  const by = handed(a.rec, L).slice(0, 4);
+  if (by.length) out.push('Waits that the code above ended:', ...by.map(w => `${num(ms(w.t0 - L.t0), 10)}${num(ms(w.t1 - w.t0), 11)}  ${w.who}: ${w.what}`));
   const off = L.off.filter(o => o.slack > 0).sort((x, y) => y.t1 - y.t0 - (x.t1 - x.t0)).slice(0, 4);
   if (off.length) out.push(`Not on the path: ${off.map(o => `${CAUSE_TEXT[o.cause]} ${ms(o.t1 - o.t0)} (${ms(o.slack)} to spare)`).join(', ')}`);
   return out.join('\n');

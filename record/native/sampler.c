@@ -22,11 +22,14 @@
      E <time> <microseconds since the Unix epoch at that time>
      N <address, hex> <name>                   one of the 6 innermost functions of a sample, by dladdr: it says what a thread waits for
      T <thread id> <pthread, hex>              the first thread: main, or the one that called fork
-     A <time> <pthread, hex>                   a thread was made
+     A <time> <pthread, hex> <thread id>       a thread was made, by that one
      B <time> <thread id> <pthread, hex>       a thread began
      X <time> <thread id>                      a thread ended
-     S <time> <until> <thread id> <cpu us> <waits 0|1> <x1, hex> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
-                                               x1: that register. In pthread_join it is an address in the pthread of the thread that it waits for
+     K <time> <thread id> <key, hex> <kind>    this thread woke another one, or asked for one. See `Wake-ups`
+     Q <time> <thread id>                      this thread ends the program
+     S <time> <until> <thread id> <cpu us> <waits 0|1> <x0, hex> <x1, hex> <native addresses, leaf first>|<python ids, leaf first; "-": C called Python here>
+                                               x0, x1: those registers. In a call that waits, one of them says for what. In pthread_join x1 is an address in the pthread
+                                               of the thread that it waits for
                                                until: the last tick that found the thread with the same stack and no more CPU
      M                                         more than MAX_THREADS threads lived at once, and some were not sampled
      F                                         the memory is full, and the sampler stopped
@@ -205,7 +208,7 @@ static int python_stack(uint64_t tid, int is_only, int *ids) {
 
 /* ---- One tick ---- */
 static struct { uint64_t tid, cpu, stack; char *until; int seen; } last[MAX_THREADS];
-static struct { uint64_t time, tid, cpu, arg; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
+static struct { uint64_t time, tid, cpu, arg0, arg; int waits, native, py, ids[MAX_PY]; uint64_t pcs[MAX_NATIVE]; } hit[MAX_THREADS];
 
 /* The slot of each thread of this tick, or -1. The slots of threads that are gone are free before a new thread takes one: two ticks together can
    have more threads than the table. */
@@ -240,6 +243,7 @@ static uint64_t stack_top(uint64_t sp) {
 
 #define NAMED 4096
 static uint64_t named[NAMED];
+static volatile mach_port_t main_queue; /* where a message wakes the run loop of the main thread */
 static int many;
 /* 0: no other thread is left. */
 static int tick(void) {
@@ -267,7 +271,7 @@ static int tick(void) {
                 ok |= thread_info(t, THREAD_BASIC_INFO, (thread_info_t)&b, &n);
                 if (!ok) {
                     __typeof__(hit[0]) *h = &hit[hits++];
-                    h->time = now(); h->tid = id.thread_id; h->waits = waits; h->arg = s.__x[1];
+                    h->time = now(); h->tid = id.thread_id; h->waits = waits; h->arg0 = s.__x[0]; h->arg = s.__x[1];
                     h->cpu = (uint64_t)(b.user_time.seconds + b.system_time.seconds) * 1000000 + b.user_time.microseconds + b.system_time.microseconds;
                     h->native = 0;
                     h->pcs[h->native++] = arm_thread_state64_get_pc(s);
@@ -300,7 +304,11 @@ static int tick(void) {
         uint64_t pc = hit[i].pcs[k] & 0x7fffffffffff; unsigned slot = (unsigned)((pc >> 2) * 2654435761u) % NAMED;
         if (named[slot] == pc) continue;
         named[slot] = pc; Dl_info d;
-        if (dladdr((void *)pc, &d) && d.dli_sname) { PUT("N %llx %s\n", pc, d.dli_sname); send_line(); }
+        if (dladdr((void *)pc, &d) && d.dli_sname) {
+            PUT("N %llx %s\n", pc, d.dli_sname); send_line();
+            /* The run loop has asked for this port itself. Before that, the question would make the port, and then a child of a fork that uses its main queue would crash. */
+            if (!main_queue && !strcmp(d.dli_sname, "__CFRunLoopRun")) { mach_port_t (*port)(void) = (mach_port_t (*)(void))dlsym(RTLD_DEFAULT, "_dispatch_get_main_queue_port_4CF"); if (port) main_queue = port(); }
+        }
     }
     slots(hits);
     for (int i = 0; i < hits; i++) {
@@ -310,6 +318,7 @@ static int tick(void) {
         for (int k = 0; k < hit[i].native; k++) stack = (stack ^ hit[i].pcs[k]) * 1099511628211ull;
         for (int k = 0; k < hit[i].py; k++) stack = (stack ^ (uint64_t)hit[i].ids[k]) * 1099511628211ull;
         stack = (stack ^ (uint64_t)hit[i].waits) * 1099511628211ull;
+        stack = (stack ^ hit[i].arg0) * 1099511628211ull;
         stack = (stack ^ hit[i].arg) * 1099511628211ull;
         last[at].cpu = hit[i].cpu;
         char until[24];
@@ -318,7 +327,7 @@ static int tick(void) {
         if (!cpu && last[at].until && last[at].stack == stack) { memcpy(last[at].until, until, 20); continue; }
         int head = snprintf(line, sizeof line, "S %llu ", hit[i].time);
         used = (size_t)head;
-        PUT("%s %llu %llu %d %llx ", until, hit[i].tid, cpu, hit[i].waits, hit[i].arg);
+        PUT("%s %llu %llu %d %llx %llx ", until, hit[i].tid, cpu, hit[i].waits, hit[i].arg0, hit[i].arg);
         for (int k = 0; k < hit[i].native; k++) PUT(k ? ",%llx" : "%llx", hit[i].pcs[k]);
         PUT("|");
         for (int k = 0; k < hit[i].py; k++) if (hit[i].ids[k]) PUT(k ? ",%d" : "%d", hit[i].ids[k]); else PUT(k ? ",-" : "-");
@@ -364,6 +373,11 @@ static void image(const struct mach_header *h, intptr_t slide) {
     errno = e;
 }
 
+/* These write a number before `c`, the start of a line that is written from its end. */
+static char *dec(char *c, uint64_t v) { do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' '; return c; }
+static char *hex(char *c, uint64_t v) { do *--c = "0123456789abcdef"[v & 15]; while (v >>= 4); *--c = ' '; return c; }
+static uint64_t self(void) { uint64_t id = 0; pthread_threadid_np(NULL, &id); return id; }
+
 static pthread_introspection_hook_t before;
 /* This also runs in the first moment of a forked child, where a lock of libc can still belong to a thread that is not there, and the kernel
    library stops a program that takes such a lock. So it calls nothing that takes a lock: no snprintf. */
@@ -371,18 +385,54 @@ static void thread_event(unsigned event, pthread_t t, void *at, size_t n) {
     char what = event == PTHREAD_INTROSPECTION_THREAD_CREATE ? 'A' : event == PTHREAD_INTROSPECTION_THREAD_START ? 'B' : event == PTHREAD_INTROSPECTION_THREAD_TERMINATE ? 'X' : 0;
     if (what && map && getpid() == owner) {
         int e = errno;
-        uint64_t id = 0, v;
-        char l[96], *c = l + sizeof l; /* the line is written from its end */
+        char l[96], *c = l + sizeof l;
         *--c = '\n';
-        if (what != 'X') { v = (uint64_t)t; do *--c = "0123456789abcdef"[v & 15]; while (v >>= 4); *--c = ' '; }
-        if (what != 'A') { pthread_threadid_np(NULL, &id); v = id; do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' '; }
-        v = now(); do *--c = (char)('0' + v % 10); while (v /= 10); *--c = ' ';
+        if (what == 'A') c = dec(c, self());
+        if (what != 'X') c = hex(c, (uint64_t)t);
+        if (what != 'A') c = dec(c, self());
+        c = dec(c, now());
         *--c = what;
         emit(c, (size_t)(l + sizeof l - c));
         errno = e;
     }
     if (before) before(event, t, at, n);
 }
+
+/* ---- Wake-ups ----
+   A thread that waits is woken by a call to the kernel of another one. The kernel gets such a call only when somebody waits, so there are few.
+   Both calls have the same key: the address of the lock or of the condition, the port of the semaphore, or the id of the queue. dyld sends the calls of all
+   libraries here (__interpose), also those that libdispatch and libpthread make. Each goes on as a jump, so no frame of ours is on the stack in a wait.
+     a   the key is what the other thread waits for
+     m   something is on the main queue, and the run loop of the main thread waits for it. The key is a port
+     q   a thread for a queue is asked for: a new one, or one that is idle. No key
+     e   both a and q */
+static void woke(uint64_t key, char kind) {
+    if (!map || getpid() != owner) return;
+    int e = errno;
+    char l[96], *c = l + sizeof l;
+    *--c = '\n'; *--c = kind; *--c = ' ';
+    c = dec(hex(c, key), self());
+    c = dec(c, now());
+    *--c = 'K';
+    emit(c, (size_t)(l + sizeof l - c));
+    errno = e;
+}
+#define WAKES(ret, name, params, args, note) \
+    extern ret name params; \
+    static ret my_##name params { note; __attribute__((musttail)) return name args; } \
+    __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *mine, *theirs; } at_##name = {(const void *)my_##name, (const void *)name};
+WAKES(int, __ulock_wake, (uint32_t op, void *at, uint64_t v), (op, at, v), woke((uint64_t)at, op & 0x100 ? 'b' : 'a')) /* 0x100: wakes all */
+WAKES(uint32_t, __psynch_cvsignal, (void *cv, uint64_t a, uint32_t b, int c, void *mu, uint64_t d, uint64_t e, uint32_t f), (cv, a, b, c, mu, d, e, f), woke((uint64_t)cv, 'a'))
+WAKES(uint32_t, __psynch_cvbroad, (void *cv, uint64_t a, uint64_t b, uint64_t c, void *mu, uint64_t d, uint64_t e), (cv, a, b, c, mu, d, e), woke((uint64_t)cv, 'b'))
+WAKES(uint32_t, __psynch_mutexdrop, (void *mu, uint32_t a, uint32_t b, uint64_t c, uint32_t d), (mu, a, b, c, d), woke((uint64_t)mu, 'a'))
+WAKES(uint32_t, __psynch_rw_unlock, (void *rw, uint32_t a, uint32_t b, uint32_t c, uint64_t d), (rw, a, b, c, d), woke((uint64_t)rw, 'a'))
+WAKES(kern_return_t, semaphore_signal, (semaphore_t s), (s), woke(s, 'a'))
+WAKES(kern_return_t, semaphore_signal_all, (semaphore_t s), (s), woke(s, 'b'))
+WAKES(int, kevent_id, (uint64_t id, const void *c, int n, void *e, int m, void *d, size_t *s, unsigned f), (id, c, n, e, m, d, s, f), woke(id, 'e'))
+/* 0x20: asks for threads. 0x100: the thread has done the work of a queue that has an id, which is before the list. */
+WAKES(int, __workq_kernreturn, (int op, void *list, int a, int b), (op, list, a, b), if (op == 0x20 || op == 0x30) woke(0, 'q'); else if (op == 0x100 && list) woke(((uint64_t *)list)[-1], 'r'))
+WAKES(mach_msg_return_t, mach_msg, (mach_msg_header_t *m, mach_msg_option_t o, mach_msg_size_t s, mach_msg_size_t r, mach_port_name_t p, mach_msg_timeout_t t, mach_port_name_t n), (m, o, s, r, p, t, n),
+    if ((o & MACH_SEND_MSG) && main_queue && m->msgh_remote_port == main_queue) woke(main_queue, 'm'))
 
 /* A fork copies the locks as they are. If our thread held one of libc or dyld at that moment, nothing in the child could take it, and the child
    would stop at its next printf. So a fork waits until our thread is between two ticks. */
@@ -436,6 +486,16 @@ __attribute__((constructor)) static void start(void) {
         pthread_atfork(before_fork, parent_forked, after_fork);
     }
     errno = e;
+}
+
+/* It runs in the thread that called exit. */
+__attribute__((destructor)) static void stop(void) {
+    if (!map || getpid() != owner) return;
+    char l[64], *c = l + sizeof l;
+    *--c = '\n';
+    c = dec(dec(c, self()), now());
+    *--c = 'Q';
+    emit(c, (size_t)(l + sizeof l - c));
 }
 #else
 /* An Intel program stops at its start when it cannot load an inserted library. So this file is also built for Intel, where it only leaves a note. */

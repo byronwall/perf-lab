@@ -2,7 +2,7 @@
  *  limits the saving. The same finding in many roots is one finding. */
 import type { Id, Us, Known } from '../recording.ts';
 import { frameText, fnName, frameKey, runHolding, firstRun, spot, stackOf, where as placeOf, offCpu, type Graph, type Cause } from './graph.ts';
-import { waitCause, arrival, type Ledger, type Seg } from './ledger.ts';
+import { waitCause, arrival, handed, type Ledger, type Seg } from './ledger.ts';
 import { fnsIn, mix, ranIn } from './stalls.ts';
 import { advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
@@ -158,6 +158,16 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     if (T > 0) walk(0, -1);
     return out.sort((a, b) => b.us - a.us);
   };
+  /** The sampled time of one function, with what it calls, on the path between two times. */
+  const timeIn = (L: Ledger, fn: Id, from: Us, to: Us, guess = false): Us => {
+    let us = 0;
+    for (const s of L.segs) {
+      const a = Math.max(s.t0, from), b = Math.min(s.t1, to); if (s.cause !== 'run' || s.via || s.thread < 0 || b <= a || (guess && !s.guess)) continue;
+      let lo = tsAt[s.thread], hi = tsAt[s.thread + 1]; while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= a) lo = m + 1; else hi = m; }
+      for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < b; lo++) if (rec.stacks[samples[lo].stack]?.some(x => g.fn[x] === fn)) us += Math.min(samples[lo].t, b) - Math.max(samples[lo].t - samples[lo].us, a);
+    }
+    return us;
+  };
   /** The run that began a wait, and the run that began that one: `Promise.all` starts each branch in one run, `asyncio.gather` in one run each. */
   const began = (n: Id): Id[] => { const c = nodes[n].creator, r = runHolding(g, c, nodes[n].init), up = c >= 0 ? runHolding(g, nodes[c].creator, nodes[c].init) : -1; return [r, up].filter(x => x >= 0); };
   const where = (n: Id) => placeOf(g, n);
@@ -311,7 +321,8 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 
   /** The pieces with none twice: two waits of one request can be behind the same run. */
   const uniq = (l: [Id, Us, Us, Id][]) => { const o = [...l].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); let k = 0; for (const w of o) { const e = o[k - 1]; if (k && e[0] === w[0] && w[1] < e[2]) { if (w[2] > e[2]) o[k++] = [w[0], e[2], w[2], w[3]]; } else o[k++] = w; } o.length = k; return o; };
-  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(); // judge: the requests that a replay is read on, when they are not those of the finding
+  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, number>(); // doubt: the share of the time that is on the path only by a guess
+  // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
     if (x.total < 500 || (x.kind === 'unknown' && !list.some(([r, p]) => p.us >= 0.1 * elapsed(r)))) continue;
@@ -418,12 +429,24 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           ev(deep !== fr ? `Most of that is in ${frameText(rec, deep)}.` : '', { frame: deep });
           const path = paths.get(`${ex}|${fr}`) ?? '';
           ev(path.includes('→') ? `The calls go ${path}.` : '');
+          const h = handed(rec, byRoot.get(ex)!).find(w => timeIn(byRoot.get(ex)!, fr, w.t0, w.t1) >= 0.5 * top.us);
+          ev(h ? `${h.who} waited ${ms(h.t1 - h.t0)} while it ran: ${h.what}.` : '', h ? { root: ex, node: h.node, t0: h.t0, t1: h.t1 } : undefined);
           ev(n > 1 ? `${plural(n, 'request')} spend ${ms(x.total)} there in all.` : '');
           f.known = 'inferred'; f.how = 'The recorder timed each run on the path. Samples divide that time between functions.';
           f.change = [{ speed: { fn: fr }, k: 10 / 9 }];
           f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${fname}.`; tenth.add(f);
           f.limits = `The rest of the path: ${ms(E - top.us)}.`;
           f.next = `Make ${fname} do less, or call it less often. CPU is the path here.`;
+          // The walk came to this code through a thread of a native pool whose work no record ties to one thread. Then it is the likely cause, and not a known one.
+          const L = byRoot.get(ex)!, at = L.segs.findLast(g => g.guess)?.t1 ?? -1;
+          const by = at < 0 ? 0 : Math.min(top.us, timeIn(L, fr, L.t0, L.t1, true)), sure = top.us - by;
+          if (by >= 1000) {
+            doubt.set(f, by / top.us);
+            f.title = sure < 0.5 * top.us ? `${name} may spend ${ms(top.us)} of ${ms(E)} in ${fname}: the path to it is a guess.` : `${name} spends ${ms(sure)} of ${ms(E)} in ${fname}, and may spend ${ms(by)} more: the path to that part is a guess.`;
+            ev(`After ${ms(at - L.t0)} a thread of the pool got work, and no record says which thread gave it. The path before that goes on through what that thread did before, which is a guess. Other code that ran before then can be the cause in place of this.`, { root: ex, t0: L.t0, t1: at });
+            f.how = 'Samples divide the time between functions. Which code is on the path before the guess is not known.';
+            f.next = `Find what gives the pool its work at that time. If it is this code, make ${fname} do less.`;
+          }
           break;
         }
         // One stretch of code, also when GC or a new callback cuts it into pieces.
@@ -628,34 +651,46 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   let left = opts.replays ?? Math.max(2, Math.min(12, Math.floor(1.2e6 / Math.max(1, runs.length))));
   for (const f of out) {
     if (!f.change || f.minor || left-- <= 0) continue;
-    const on = judge.get(f) ?? { ex: f.exemplar, roots: f.roots }, r = replay(f.change), o = r.of(on.ex);
+    const on = judge.get(f) ?? { ex: f.exemplar, roots: f.roots }, r = replay(f.change), o = r.of(on.ex), guess = doubt.has(f);
+    /** What the change saves on a request. With a guess on the path the least is nothing, so it is the most that the replay allows. */
+    const saves = (x: typeof o) => Math.max(0, guess && x.verdict === 'bound' ? x.was - x.low : x.saves);
     if (o.verdict === 'invalid') { f.limits = o.why; continue; }
     if (o.verdict === 'bound' && f.change.some(c => 'capacity' in c) && o.was - o.low < 0.01 * o.was) continue; // the replay cannot show it: the time in the ledger stays, as the most
     let us = 0;
     // The sum over the requests counts each saved time once: a caller (a page load) saves what the request that it called saves,
     // so it adds only what it saves above that.
     const got = new Map<Id, Us>(), under = new Map<Id, Us>();
-    for (const i of on.roots) { const x = r.of(i); if (x.verdict !== 'invalid') got.set(i, Math.max(0, x.saves)); }
+    for (const i of on.roots) { const x = r.of(i); if (x.verdict !== 'invalid') got.set(i, saves(x)); }
     for (const [i, v] of got) { const p = roots[i].parent ?? -1; if (p >= 0 && got.has(p)) under.set(p, Math.max(under.get(p) ?? 0, v)); }
     for (const [i, v] of got) us += Math.max(0, v - (under.get(i) ?? 0));
     const more = us > 1.05 * f.cost.reduce((v, c) => v + c.us, 0);
     // A bound: the time lies between two replays. "Up to" names the better one.
     const best = o.verdict === 'bound' ? Math.max(0, o.was - o.low) : o.saves;
-    const range = o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
+    const range = !guess && o.verdict === 'bound' && o.saves > 0 && best > 1.05 * o.saves;
     // The unchanged replay of this request is a little off: the saving is good to about that much.
     const about = o.verdict === 'replay' && o.off > 0.01 * o.was;
     // The replay can show no gain for the example request, or a small loss: other work takes the time that is free.
     if (best <= 0) f.saving = { us: Math.max(us, 0), worst: 0, verdict: o.verdict, replayed: true, text: us > 0 ? `None on this request in the replay: other work takes the free time. ${ms(us)} over all requests.` : 'None in the replay: other work takes the free time.' };
-    else f.saving = { us: Math.max(us, 0), worst: o.saves > 0 ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
+    else f.saving = { us: Math.max(us, 0), worst: o.saves > 0 && !guess ? o.saves : best, verdict: o.verdict, replayed: true, text: f.saving.text.replace(/^(Up to )?[\d,.]+ ms/, range ? `Between ${ms(o.saves)} and ${ms(best)}` : `${o.verdict === 'bound' ? 'Up to ' : about ? 'About ' : ''}${ms(best)}`) + (about ? ` The replay of this request is ${Math.round(100 * o.off / o.was)}% off.` : '') };
     f.weight = Math.max(0, (tenth.has(f) ? 5 * f.saving.us : f.saving.us) - (about ? o.off : 0));
     if (o.verdict === 'bound') f.limits = o.why;
     else if (runs.length <= 200_000) { const lim = r.limit(on.ex); if (lim && lim.now >= 0.1 * o.now) f.limits = `Then ${CAUSE_TEXT[lim.cause]} takes ${ms(lim.now)} of the ${ms(o.now)}${lim.now > 1.01 * lim.was ? `. It was ${ms(lim.was)}` : ''}.`; }
     // More than the time in the ledgers: a request that waited behind another late request also runs sooner.
     if (more) f.limits = `${f.limits} Over all requests the fix can save more than the time lost here: a request that waited behind another late request also runs sooner.`.trim();
   }
+  // What is on the path only by a guess can save nothing. So each number of such a finding is the most, and it ranks as if half of the guess is right.
+  for (const [f, share] of doubt) {
+    f.weight *= 1 - share / 2; if (f.saving.worst <= 0) continue;
+    f.saving.verdict = 'bound'; f.saving.text = `Up to ${f.saving.text.replace(/^(Up to |About )/, '')} ${share > 0.5 ? 'It can be nothing: the path to this code is a guess.' : 'It can be less: the path to a part of this code is a guess.'}`;
+  }
   // With no replay, a time is the time in the ledgers: the most that a fix can save. Say so.
   for (const f of out) if (!f.saving.replayed && f.saving.us > 0 && /^[\d,.]+ ms/.test(f.saving.text)) { f.saving.text = `Up to ${f.saving.text}`; f.saving.verdict = 'bound'; }
   out.sort(rank);
+  // Code that is known to be on the path goes before code that is there by a guess, when it takes more than the known part of that code and at least half of all of it.
+  for (const [f, share] of doubt) if (!f.minor) {
+    const at = out.indexOf(f), us = (x: Finding) => x.cost.reduce((a, c) => a + c.us, 0), to = out.findLastIndex(x => x.kind === 'own-code' && !x.minor && !doubt.has(x) && us(x) >= us(f) * Math.max(0.5, 1.05 * (1 - share)));
+    if (to > at) { out.splice(at, 1); out.splice(to, 0, f); }
+  }
   out.forEach((f, i) => f.id = `F${i + 1}`);
   return out;
 }
@@ -663,17 +698,21 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 /** A wait of a native thread that another thread or process can end, with no record of who did. A sleep and a call to the disk end by themselves. */
 function unended(g: Graph, s: Seg): boolean {
   const n = s.node < 0 ? undefined : g.rec.nodes[s.node], th = !n || s.thread >= 0 ? -1 : g.rec.runs[firstRun(g, s.node)]?.thread ?? -1;
-  return th >= 0 && g.rec.threads[th].runtime === 'native' && (s.cause === 'io' || s.cause === 'net' || (n!.io?.detail ?? n!.type).endsWith('[inferred]'));
+  return th >= 0 && g.rec.threads[th].runtime === 'native' && (s.cause === 'io' || s.cause === 'net' || s.cause === 'child' || (n!.io?.detail ?? n!.type).endsWith('[inferred]'));
 }
 
 /** For each thread, the times in which its code can be on a path and the recording does not know it: a time that nothing explains, a wait
  *  for an answer that may have been there while the thread was busy, a native wait that nobody is seen to end, and a time in no run, such as a module that the runtime starts with
- *  no step around it. Nobody can say that such code saves nothing. The findings and the page both ask here. */
+ *  no step around it. Before a job of a pool thread on the path, all other code can be what gave it that job. Nobody can say that such code saves nothing. The findings and the page both ask here. */
 export function maybe(g: Graph, ledgers: Ledger[]): [Us, Us][][] {
   const { runs, threads } = g.rec, out: [Us, Us][][] = threads.map(() => []);
+  for (const L of ledgers) {
+    const job = L.segs.filter(s => s.thread >= 0 && threads[s.thread].pool).reduce((t, s) => Math.max(t, s.t1), -1);
+    if (job >= 0) for (const w of out) w.push([L.segs.reduce((t, s) => Math.min(t, s.t0), Infinity), job]);
+  }
   for (const L of ledgers) for (const s of L.segs) {
     const [a, b] = s.span ?? [s.t0, s.t1];
-    if (s.cause === 'unknown' || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
+    if (s.cause === 'unknown' || s.guess || unended(g, s)) for (const w of out) w.push([a, b]); else if (s.stall > 0) out[runs[firstRun(g, s.node)].thread].push([a, b]);
   }
   threads.forEach((x, th) => { if (!x.loop) return; let t = 0; for (let i = g.trAt[th]; i < g.trAt[th + 1]; i++) { if (runs[i].t0 > t) out[th].push([t, runs[i].t0]); t = Math.max(t, runs[i].t1); } out[th].push([t, Infinity]); });
   return out;
