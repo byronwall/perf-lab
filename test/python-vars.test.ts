@@ -392,7 +392,7 @@ test('beside a child that reads its variables, a timer that repeats keeps its ti
 const child = require('node:child_process').spawn('${python}', ['worker.py'], { stdio: 'inherit' }); let n = 0;
 if (process.argv[2] === 'own') { const t = setInterval(() => { if (++n === 60) clearInterval(t); }, 50); }
 if (process.argv[2] === 'loop') (async () => { for (; n < 60; n++) await new Promise(r => setTimeout(r, 50)); })();
-if (process.argv[2] === 'line') (async () => { await new Promise(r => setTimeout(r, 1400)); const t = setTimeout(() => {}, 60_000); if (child.exitCode === null) await require('node:events').once(child, 'exit'); clearTimeout(t); })();
+if (process.argv[2] === 'line') (async () => { let t; const nap = ms => new Promise(r => { t = setTimeout(r, ms); }); await nap(1400); nap(60_000); if (child.exitCode === null) await require('node:events').once(child, 'exit'); clearTimeout(t); })();
 if (process.argv[2] === 'child') { const t = setInterval(() => n++, 50); child.on('exit', () => clearInterval(t)); }
 `);
   writeFileSync(join(dir, 'parent.py'), `import signal, subprocess, sys, time
@@ -409,7 +409,7 @@ async def main():
 asyncio.run(main())
 `);
   try {
-    // `own`: how long the program's own timers take, in ms. In the two of 1,400 the wait for the child has a timer of its own, on the same line.
+    // `own`: how long the program's own timers take, in ms. In the two of 1,400 the wait for the child has a timer of its own, on the same line. In Node one helper sets both.
     for (const [program, own] of [['node parent.cjs own', 3000], ['node parent.cjs loop', 3000], ['node parent.cjs line', 1400], ['node parent.cjs child', 0], [`${python} parent.py own`, 3000], [`${python} line.py`, 1400], [`${python} parent.py child`, 0]] as const) {
       rmSync(out, { recursive: true, force: true }); await record(['/bin/sh', '-c', `cd '${dir}' && exec ${program}`], { out, seconds: 1 });
       const rec = load(out), child = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!, took = child.walk!.took;

@@ -107,12 +107,18 @@ function without(files: [string, ProcessFile][], took: Map<string, number>, site
   };
 }
 /** The waits of the timers that are the program's own: with no child they would have taken as long. A timer is not, when the end of a child ended it, or made the program end
- *  while it still went on. A loop that sets a new timer at the same place after each one is one timer. The place is a call: its line and its column. Two timers that
- *  one call sets, as in a helper that each `sleep` goes through, have one place, and nothing tells them from a loop. One that looks for the end of the child would have
+ *  while it still went on. A loop that sets a new timer at the same place after each one is one timer. The place is the calls that led there, each with its line and column,
+ *  as far as both have them: the first turn of a loop can come from further out. Two timers that one call sets with the same calls before it are one loop, and nothing tells them apart. One that looks for the end of the child would have
  *  found it at its first turn after the child stopped, so it keeps its time up to there. `unsure`: one had turns while the child read, and ended itself at its first
  *  turn after the child. It can have looked in a way that no recorder sees, such as a variable, or its work was done just then. It counts as one that looks. */
 function ownTimers(p: ProcessFile, { last, ended, open, child, asked, idle = 0, columns }: Timers, pids: Set<number>, waits: Part[], sites: Id[][]) {
-  const from = Math.min(...waits.map(w => w[0])), cols = new Map(columns), site = (i: Id) => { const s = p.nodes[i].stack, l = p.stacks[s] ?? [], own = l.findLastIndex(f => p.frames[f].kind === 'own'); return `${sites[s]?.at(own)} ${cols.get(i)}`; };
+  const from = Math.min(...waits.map(w => w[0])), cols = new Map(columns), paths = new Map<Id, string>();
+  /** The calls in the program's own code that led to a timer, innermost first. */
+  const path = (i: Id) => {
+    let out = paths.get(i); if (out !== undefined) return out;
+    const s = p.nodes[i].stack, l = p.stacks[s] ?? [], own = l.flatMap((f, j) => p.frames[f].kind === 'own' ? [sites[s][j]] : []).reverse();
+    out = (own.length ? own : l.slice(-1)).map((f, j) => `${f}:${cols.get(s)?.[j]} `).join(''); paths.set(i, out); return out;
+  };
   const isTimer = (x: Node) => x.kind === 'timer' || x.io?.detail === 'a wait that ended with a timeout', turns = new Map<Id, number[]>();
   for (const r of p.runs) if (r.t0 > from && isTimer(p.nodes[r.node])) { const l = turns.get(r.node); if (l) l.push(r.t0); else turns.set(r.node, [r.t0]); }
   // Another thread of Node started the child. What tells this one that the child has ended is a message, which can be a step with no known cause, or its own end.
@@ -137,10 +143,10 @@ function ownTimers(p: ProcessFile, { last, ended, open, child, asked, idle = 0, 
   // A loop that asks whether the child is there does so once in each turn. All its timers since the last "yes" found the child gone.
   const looked = new Set<Id>(); for (const [n, t, pid, , u] of asked) if (pids.has(pid) && u >= 0) {
     const l: Id[] = []; for (let k = cause(n, t).timer; k >= 0 && p.nodes[k].init >= u; k = made(k).timer) l.push(k);
-    if (l.length && new Set(l.map(site)).size === l.length) { l.forEach(k => looked.add(k)); saw.set(n, t); }
+    if (l.length && new Set(l.map(path)).size === l.length) { l.forEach(k => looked.add(k)); saw.set(n, t); }
   }
   known.clear(); // they did not know of `saw`
-  const same = (i: Id, k: Id) => { const x = p.nodes[i], y = p.nodes[k]; return !!y && isTimer(y) && y.type === x.type && x.stack >= 0 && site(k) === site(i); }, types = new Set([...turns.keys()].map(k => p.nodes[k].type));
+  const same = (i: Id, k: Id) => { const x = p.nodes[i], y = p.nodes[k]; return !!y && isTimer(y) && y.type === x.type && x.stack >= 0 && (path(k).startsWith(path(i)) || path(i).startsWith(path(k))); }, types = new Set([...turns.keys()].map(k => p.nodes[k].type));
   const stops = new Map(ended.map(([n, t, by]): [Id, [Id, number]] => [n, [by, t]])), still = new Set(open), next = new Map<Id, Id[]>(), later = new Set<Id>();
   p.nodes.forEach((x, i) => { if (x.stack < 0 || x.init < from || !types.has(x.type)) return; for (let k = made(i).timer; k >= 0; k = made(k).timer) if (same(i, k)) { const l = next.get(k); later.add(i); if (l) l.push(i); else next.set(k, [i]); break; } });
   const ends = far ? [] : p.runs.filter(r => r.t0 > from && childs.has(r.node)).map(r => r.t0); if (!ends.length) ends.push(...waits.map(w => w[1]));

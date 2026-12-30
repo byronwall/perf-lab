@@ -2859,13 +2859,15 @@ def line_at(code, lasti):
     return line
 
 
-def column_at(key):
-    """The column of the innermost call of the program's own code in a stack, or None."""
-    own = [j for j in range(0, len(key), 2) if frame_kind(codes[key[j]].co_filename) == 'own']
-    if not own:
-        return None
-    where = next(itertools.islice(codes[key[own[0]]].co_positions(), key[own[0] + 1] // 2, None), None)
-    return where and where[2]
+def columns_at(key):
+    """The columns of the calls of the program's own code in a stack, innermost first. -1: not known."""
+    out = []
+    for j in range(0, len(key), 2):
+        code = codes[key[j]]
+        if frame_kind(code.co_filename) == 'own':
+            where = next(itertools.islice(code.co_positions(), key[j + 1] // 2, None), None)
+            out.append(-1 if where is None or where[2] is None else where[2])
+    return out
 
 
 def site_name(entry):
@@ -3015,7 +3017,7 @@ def write(unread):
 
     names = {i: s for s, i in strings.items()}
     io_names = {i: key for key, i in ios.items()}
-    out_nodes, columns, column = [], [], functools.lru_cache(None)(column_at)
+    out_nodes = []
     for n in order:
         r = rows[n]
         o = {'kind': KINDS[r[KIND]], 'type': names.get(r[TYPE], ''), 'init': r[INIT], 'creator': at.get(r[CREATOR], -1), 'trigger': at.get(r[TRIGGER], -1),
@@ -3029,11 +3031,11 @@ def write(unread):
                 o['io']['done'] = r[DONE]
         if r[HOLD] in hold_at:
             o['hold'] = hold_at[r[HOLD]]
-        if (o['kind'] == 'timer' or r[IOCOL] in io_names and io_names[r[IOCOL]][1] == 'a wait that ended with a timeout') and r[STACK] in keys:
-            c = column(keys[r[STACK]])
-            if c is not None:
-                columns.append((len(out_nodes), c))
         out_nodes.append(o)
+    # A wait that did not end with its timeout can be the last turn of a loop of those that did, so it counts by its type.
+    waits = {n['type'] for n in out_nodes if n['kind'] == 'timer' or n.get('io', {}).get('detail') == 'a wait that ended with a timeout'}
+    waited = {n['stack'] for n in out_nodes if n['type'] in waits}
+    columns = [(k, columns_at(keys[s])) for (s, off), k in stack_at.items() if k in waited]
     out_runs = sorted((runs[i:i + 5] for i in range(0, len(runs), 5)), key=lambda r: (r[1], r[2], r[3]))
     out_samples = sorted((samples[i:i + 5] for i in range(0, len(samples), 5)), key=lambda s: (s[0], s[1]))
     out_roots = []
