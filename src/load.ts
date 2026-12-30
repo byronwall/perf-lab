@@ -2,7 +2,7 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { join } from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import { isNames, nameFrames } from './names.ts';
-import type { Again, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
+import type { Again, HeapFile, Id, Node, ProcessFile, Recording, Span, Timers } from './recording.ts';
 
 export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
 
@@ -61,6 +61,7 @@ export function load(folder: string, heaps = true): Recording {
   const files = new Map<string, HeapFile>(), zero = Math.min(...processes.map(([, p]) => p.start));
   for (const [key] of processes) { const file = join(folder, `heap-${key}.json`); if (existsSync(file)) files.set(key, JSON.parse(readFileSync(file, 'utf8'))); }
   const cut = without(processes, new Map([...files].flatMap(([key, h]) => 'kept' in h && h.kept.walk ? [[key, h.kept.walk.took]] : []))), rec = merge(processes, info, cut);
+  rec.meta.gaps.push(...cut.unsure);
   let next = 0;
   if (heaps) for (const [key, p] of processes) {
     const h = files.get(key), root = next; next += p.roots.length; if (!h) continue; // `root`: where the events of this process begin
@@ -72,19 +73,26 @@ export function load(folder: string, heaps = true): Recording {
 type Part = [number, number]; // from, to
 /** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
  *  the times of the parent, and of the parent's parent. A part of it in which the parent or a process below it ran code or had a request open is
- *  time of the program, and stays. So does a timer that began before and ran
- *  one time: it would have taken as long with no child. One that repeats can do so only because the child is still there. */
+ *  time of the program, and stays. So does the time of its own timers: see `ownTimers`. A recording from before `timers` does not say which those are.
+ *  There, and in a thread of Node that did not start the child, a timer that began before and ran one time counts as its own, and one that repeats does not. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
   const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), keys = new Set(files.map(([key]) => key)), parent = new Map(files.map(([key, p]) => [key, keys.has(`${p.ppid}`) ? `${p.ppid}` : undefined]));
   const main = (key: string) => key.replace(/^(\d+)-\d+$/, '$1'); // a worker thread is a part of its process
   const add = (to: Map<string, Part[]>, key: string, parts: Part[]) => to.set(key, (to.get(key) ?? []).concat(parts));
   const above = (key: string) => { const out: string[] = []; for (let k = parent.get(key); k && !out.includes(k); k = parent.get(k)) out.push(k); return out; };
-  for (const [key, p] of files) { const us = took.get(key); if (us) for (const k of above(key)) add(waits, k, [[p.end, p.end + us]]); }
+  const pids = new Map<string, Set<number>>(), unsure: string[] = []; // of the children that a process waited for
+  for (const [key, p] of files) { const us = took.get(key); let child = p.pid; if (us) for (const k of above(key)) { add(waits, k, [[p.end, p.end + us]]); pids.set(k, (pids.get(k) ?? new Set()).add(child)); child = +k; } }
   const from = Math.min(...[...waits.values()].flat().map(w => w[0]));
   if (waits.size) for (const [key, p] of files) {
     const mine = [...p.runs, ...p.roots.filter(r => r.kind !== 'command')].filter(x => x.t1 > from).map((x): Part => [x.t0, x.t1]);
-    const ran = new Map<number, number>(); for (const n of p.runs) ran.set(n.node, (ran.get(n.node) ?? 0) + 1);
-    for (const n of p.runs) { const x = p.nodes[n.node]; if (x?.kind === 'timer' && ran.get(n.node) === 1 && n.t0 > from) for (const w of waits.get(main(key)) ?? []) if (x.init < w[0]) mine.push([x.init, n.t0]); }
+    const its = waits.get(main(key)), of = pids.get(main(key)) ?? new Set();
+    if (its && p.timers && (p.ppid !== undefined || p.timers.child.some(([, pid]) => of.has(pid)))) {
+      const own = ownTimers(p, p.timers, of, its); mine.push(...own.parts);
+      if (own.unsure) unsure.push(`Whether a timer of process ${key} waited for its Python child is not known: it ended at its first turn after the child. It counts as one that waited. If it did not, it took up to ${Math.round(Math.max(...its.map(([a, b]) => b - a)) / 1000)} ms longer than it says here.`);
+    } else if (its) {
+      const ran = new Map<number, number>(); for (const n of p.runs) ran.set(n.node, (ran.get(n.node) ?? 0) + 1);
+      for (const n of p.runs) { const x = p.nodes[n.node]; if (x?.kind === 'timer' && ran.get(n.node) === 1 && n.t0 > from) for (const w of its) if (x.init < w[0]) mine.push([x.init, n.t0]); }
+    }
     for (const k of [main(key), ...above(main(key))]) if (waits.has(k)) add(used, k, mine);
   }
   for (const [key, list] of waits) {
@@ -92,9 +100,42 @@ function without(files: [string, ProcessFile][], took: Map<string, number>) { //
     waits.set(key, joined(list).flatMap(([a, b]) => { const out: Part[] = []; for (const [c, d] of stays) if (d > a && c < b) { if (c > a) out.push([a, c]); a = d; } return a < b ? [...out, [a, b]] : out; }));
   }
   return {
+    unsure,
     at: (key: string, t: number) => waits.get(main(key))?.reduce((x, [a, b]) => x - Math.max(0, Math.min(t, b) - a), t) ?? t,
     inside: (key: string, t: number) => !!waits.get(main(key))?.some(([a, b]) => t > a && t < b),
   };
+}
+/** The waits of the timers that are the program's own: with no child they would have taken as long. A timer is not, when the end of a child ended it, or made the program end
+ *  while it still went on. A loop that sets a new timer at the same place after each one is one timer. One that looks for the end of the child would have
+ *  found it at its first turn after the child stopped, so it keeps its time up to there. `unsure`: one had turns while the child read, and ended itself at its first
+ *  turn after the child. It can have looked in a way that no recorder sees, such as a variable, or its work was done just then. It counts as one that looks. */
+function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, pids: Set<number>, waits: Part[]) {
+  const from = Math.min(...waits.map(w => w[0])), site = (s: Id) => { const l = p.stacks[s] ?? []; return l.findLast(f => p.frames[f].kind === 'own') ?? l.at(-1); };
+  const isTimer = (x: Node) => x.kind === 'timer' || x.io?.detail === 'a wait that ended with a timeout';
+  const childs = new Set(child.filter(([, pid]) => pid < 0 || pids.has(pid)).map(([n]) => n)), saw = new Map<Id, number>();
+  /** The step that led to this one, and when. */
+  const why = (x: Node): [Id, number] => { const s = p.nodes[x.trigger]; return s && s.settled >= 0 ? [s.settler, s.settled] : [x.creator, x.init]; };
+  /** The steps that led to what step `n` did at `t`, back to when the first child began to read. */
+  function* causes([n, t]: [Id, number]) { for (const seen = new Set<Id>(); n >= 0 && t >= from && !seen.has(n); [n, t] = why(p.nodes[n])) { seen.add(n); yield [n, t]; } }
+  const byChild = (of: [Id, number]) => { for (const [k, t] of causes(of)) if (childs.has(k) || (saw.get(k) ?? Infinity) <= t) return true; return false; };
+  const looked = new Set<Id>(); // the turns of a loop that asked before, and then found the child gone
+  for (const [n, t, pid, before, u] of asked) if (pids.has(pid) && u >= 0) for (const [k] of causes([n, t])) if (isTimer(p.nodes[k])) { if (u >= from || p.nodes[k].creator === before) { looked.add(k); saw.set(n, t); } break; }
+  // `own`: 2 is the program's own, 1 looks for the end of the child, 0 went on only until the child ended.
+  const turns = new Map<Id, number[]>(), stops = new Map(ended.map(([n, t, by]): [Id, [Id, number]] => [n, [by, t]])), still = new Set(open), next = new Map<Id, Id[]>(), later = new Set<Id>(), own = new Map<Id, number>(), parts: Part[] = [];
+  for (const r of p.runs) if (r.t0 > from && isTimer(p.nodes[r.node])) { const l = turns.get(r.node); if (l) l.push(r.t0); else turns.set(r.node, [r.t0]); }
+  const same = (x: Node, y: Node | undefined) => !!y && isTimer(y) && y.type === x.type && x.stack >= 0 && site(y.stack) === site(x.stack);
+  p.nodes.forEach((x, i) => { if (x.stack >= 0 && x.init >= from) for (const [k] of causes([x.creator, x.init])) if (same(x, p.nodes[k])) { const l = next.get(k); later.add(i); if (l) l.push(i); else next.set(k, [i]); break; } });
+  const ends = p.runs.filter(r => r.t0 > from && childs.has(r.node)).map(r => r.t0); if (!ends.length) ends.push(...waits.map(w => w[1]));
+  let unsure = false;
+  for (let i = p.nodes.length - 1; i >= 0; i--) { // what comes next in a loop first
+    const x = p.nodes[i], ran = turns.get(i), then = next.get(i), stop = stops.get(i); if (!isTimer(x) || !ran && x.init < from) continue;
+    const went = !ran || still.has(i) && (p.ppid === undefined || same(x, p.nodes[x.creator])); // a thread of Python can go on with something else
+    let is = byChild([x.creator, x.init]) ? 0 : then && !stop ? Math.max(...then.map(k => own.get(k) ?? (byChild(why(p.nodes[k])) ? 0 : 2))) : (stop ? byChild(stop) : went && byChild([last, p.end])) ? 0 : 2;
+    const end = ran?.at(-1) ?? 0, before = ran?.at(-2) ?? (later.has(i) ? x.init : 0), itself = stop ? stop[1] >= end && stop[1] - end < 1000 : !then && !went;
+    if (is === 2 && looked.has(i)) is = 1; else if (is === 2 && itself && before > from && ends.some(e => before < e && end > e)) { is = 1; unsure = true; }
+    own.set(i, is); if (ran && (is === 2 || is === 1 && x.init < from)) parts.push([x.init, is === 2 ? end : ran[0]]);
+  }
+  return { parts, unsure };
 }
 /** In order, with what overlaps made one. */
 function joined(parts: Part[]) {

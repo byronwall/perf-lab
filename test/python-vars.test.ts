@@ -367,6 +367,33 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   assert.equal(ends({ nodes: [timer], runs: [150, 250].map(t => ({ node: 0, thread: 0, t0: E + t, t1: E + t + 10 })) }), 190, 'one that repeats keeps only its runs');
 });
 
+test('beside a child that reads its variables, a timer that repeats keeps its time, and one that goes on only until the child ends does not', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), out = join(dir, 'out');
+  writeFileSync(join(dir, 'worker.py'), "import time\nROWS = [{'id': i} for i in range(400_000)]\ntime.sleep(60)\n");
+  writeFileSync(join(dir, 'parent.cjs'), `process.on('SIGTERM', () => {});
+const child = require('node:child_process').spawn('${python}', ['worker.py'], { stdio: 'inherit' }); let n = 0;
+if (process.argv[2] === 'own') { const t = setInterval(() => { if (++n === 60) clearInterval(t); }, 50); }
+if (process.argv[2] === 'loop') (async () => { for (; n < 60; n++) await new Promise(r => setTimeout(r, 50)); })();
+if (process.argv[2] === 'child') { const t = setInterval(() => n++, 50); child.on('exit', () => clearInterval(t)); }
+`);
+  writeFileSync(join(dir, 'parent.py'), `import signal, subprocess, sys, time
+signal.signal(signal.SIGTERM, lambda *a: None)
+child = subprocess.Popen([sys.executable, 'worker.py'])
+if sys.argv[1] == 'own':
+    for _ in range(60): time.sleep(.05)
+while child.poll() is None: time.sleep(.05)
+`);
+  try {
+    for (const [program, own] of [['node parent.cjs own', true], ['node parent.cjs loop', true], ['node parent.cjs child', false], [`${python} parent.py own`, true], [`${python} parent.py child`, false]] as const) {
+      rmSync(out, { recursive: true, force: true }); await record(['/bin/sh', '-c', `cd '${dir}' && exec ${program}`], { out, seconds: 1 });
+      const rec = load(out), child = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!, took = child.walk!.took;
+      assert.ok(took > 150_000, `${program}: the child reads for long enough to tell: ${took}`);
+      if (own) assert.ok(rec.meta.end >= 60 * 50_000 - 5000, `${program}: 60 turns of 50 ms are in ${rec.meta.end} us, and the child read for ${took}`);
+      else assert.ok(rec.meta.end - child.end < 0.75 * took, `${program}: it ended ${rec.meta.end - child.end} us after the child, which read for ${took}`);
+    }
+  } finally { rmSync(dir, { recursive: true }); }
+});
+
 test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), out = join(dir, 'out');
   writeFileSync(file, `import multiprocessing as mp, time

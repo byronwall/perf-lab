@@ -46,7 +46,7 @@ const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescripto
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15, CLEAR = 16, FROM = 17;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
@@ -89,7 +89,7 @@ function init(id, type, trigger, resource) {
   put(INIT, id, n, trigger, now());
   // A promise that nobody awaits yet has no trigger of its own, and needs no stack.
   const s = quiet.has(n) || (n === PROMISE && (LIGHT || errors.length >= MOST_AWAITS || trigger === executionAsyncId())) ? -1 : stack(init, n === PROMISE ? 10 : 24);
-  if (s >= 0 || type === 'Timeout') put(INIT, id, -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1);
+  if (s >= 0 || type === 'Timeout') put(INIT, id, type === 'Timeout' && resource?._repeat ? -2 : -1, s, type === 'Timeout' ? resource?._idleTimeout ?? -1 : -1); // -2: it repeats
 }
 let deep = 0, began = 0, ran = 0; // how many callbacks run inside each other, when the outer one began, and how long they all ran
 /** The steps that are not the program's: the recorder asked for them, or Node did, on its own port to a worker. They can come after all that the program did.
@@ -273,9 +273,16 @@ function hooks() {
       const o = a[0], c = command(o), s = openSpan(c.text, c.attrs), r = ref(), env = field(o, 'envPairs');
       if (r && Array.isArray(env) && !isProxy(env)) env.push(`PERFLY_ROOT=${r}`);
       let input; this.once('exit', code => closeSpan(s, { exit: code ?? 'signal', ...(input?.bytesWritten || input?.writableLength ? {} : keyOf(c, field(o, 'stdio'))) })); this.once(errorMonitor, () => closeSpan(s));
-      try { const out = spawn.apply(this, a); input = this.stdin; if (s >= 0 && this.pid) spans[s].attrs.pid = this.pid; return out; } catch (e) { closeSpan(s); throw e; }
+      try { const out = spawn.apply(this, a); input = this.stdin; if (s >= 0 && this.pid) spans[s].attrs.pid = this.pid; if (this.pid) for (const x of [this, ...this.stdio ?? []]) { const id = x?._handle?.getAsyncId?.(); if (id > 0) put(FROM, id, this.pid, 0, now()); } return out; } catch (e) { closeSpan(s); throw e; }
     } }.perflyCall;
     Object.defineProperties(w, Object.getOwnPropertyDescriptors(spawn)); P.spawn = w;
+  });
+  attempt('The end of timers', () => { // async_hooks tells it later, and not who did it
+    const timers = get('node:timers'), t = later(() => {}, 0), ID = Object.getOwnPropertySymbols(t).find(s => s.description === 'asyncId'); clearTimeout(t); if (!ID) throw new Error('this Node keeps no number in a timer');
+    for (const m of ['clearTimeout', 'clearInterval']) {
+      const f = timers[m], w = like({ perflyCall(t) { if (!writing && t) { if (typeof t === 'number' || typeof t === 'string') put(CLEAR, +t, 0, 0, now()); else if (typeof t === 'object' && !isProxy(t) && t._destroyed === false) put(CLEAR, t[ID], 1, 0, now()); } return f(t); } }.perflyCall, f);
+      if (globalThis[m] === f) globalThis[m] = w; timers[m] = w;
+    }
   });
   attempt('Commands that the program waits for', () => {
     // execSync, execFileSync and spawnSync all end here, where Node has read the options of the program, once.
@@ -455,7 +462,7 @@ function kindOf(type) {
  *  thousand do. A step that began to wait clearly later than the callback's own node stays: until then the code ran. What is lost is the line of each await in between, and the split between the request's own code and
  *  the queue behind that same code; the samples still name the functions. */
 const SMALL = +(process.env.PERFLY_SMALL ?? 150_000);
-function compact(nodes, runs, roots, spans) {
+function compact(nodes, runs, roots, spans, timers) {
   const into = new Int32Array(nodes.length).fill(-1), times = new Uint32Array(nodes.length), keep = new Uint8Array(nodes.length);
   for (const r of runs) times[r.node]++;
   const out = []; let last;
@@ -471,6 +478,7 @@ function compact(nodes, runs, roots, spans) {
   nodes.forEach((n, i) => { if (keep[i]) for (const k of [n.creator, n.trigger, n.settler]) need(k); });
   for (const r of roots) if (r) { r.first = to(r.first); r.last = to(r.last); need(r.first); need(r.last); }
   for (const s of spans) if (s) { s.node = to(s.node); need(s.node); }
+  timers.last = to(timers.last); need(timers.last); for (const e of timers.ended) { e[2] = to(e[2]); need(e[2]); }
   const at = new Int32Array(nodes.length).fill(-1); let n = 0;
   for (let i = 0; i < nodes.length; i++) if (keep[i]) { at[i] = n; // a joined step can still be the promise that another one waits for
     nodes[n++] = nodes[i]; }
@@ -479,6 +487,7 @@ function compact(nodes, runs, roots, spans) {
   for (const r of runs) r.node = id(r.node);
   for (const r of roots) if (r) { r.first = id(r.first); r.last = id(r.last); }
   for (const s of spans) if (s) s.node = id(s.node);
+  timers.last = id(timers.last); for (const e of timers.ended) { e[0] = id(e[0]); e[2] = id(e[2]); } for (const c of timers.child) c[0] = id(c[0]); timers.open = timers.open.map(id);
 }
 
 function build(end, last) {
@@ -502,6 +511,7 @@ function build(end, last) {
   // callback) becomes its own node, made by the outer one at that moment, and what follows in the outer run becomes another.
   const boot = make('entry', 'program start', START, -1, -1), stackNow = ATTACH ? [] : [{ id: 1, exec: 1, node: boot, root: -1 }], R = roots.map(() => null), S = [], H = holds.map(() => null);
   byId.set(1, boot); const ended = new Map(), lastOf = new Map(); let following = -1, burst = 0; // when each node last stopped, and the last node of each root
+  const repeats = new Set(), cleared = new Map(), children = [];
   let ran = boot, open = ATTACH ? null : { node: boot, t0: 0, turn: 0 }, turn = 0, booting = !ATTACH;
   const close = t => { if (open) { if (t > open.t0) { runs.push({ node: open.node, thread: T, t0: us(open.t0), t1: us(t), turn: open.turn }); ended.set(ran = open.node, us(t)); lastOf.set(nodes[open.node].root, open.node); } open = null; } };
   const start = (node, t) => { open = { node, t0: t, turn }; };
@@ -513,7 +523,7 @@ function build(end, last) {
     const op = c[i], a = c[i + 1], b = c[i + 2], x = c[i + 3], t = c[i + 4];
     switch (op) {
       case INIT: {
-        if (b < 0) { if (x >= taken) taken = x + 1; const n = nodes[byId.get(a)]; n.stack = parsed(x); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
+        if (b < 0) { if (x >= taken) taken = x + 1; const n = nodes[byId.get(a)]; n.stack = parsed(x); if (b === -2) repeats.add(byId.get(a)); n.delay = t < 0 ? -1 : Math.round(t * 1000); break; }
         const type = typeNames[b], [kind, io] = b === PROMISE ? ['reaction'] : kindOf(type), from = top() ?? { node: starting(t) ? ran : -1, root: -1, exec: 0 };
         const n = make(kind, type, t, from.node, SHARED.test(type) ? -1 : from.root, io); byId.set(a, n);
         if (b === PROMISE && x !== from.exec) { const q = nodes[n].trigger = byId.get(x) ?? -1; if (following >= 0 && top()?.node === following && q >= 0) { const by = nodes[q].creator, e = ended.get(by); if (by >= 0 && nodes[by].root === nodes[following].root && e >= us(burst) - 1000) { nodes[following].creator = by; nodes[following].init = e; } following = -1; } }
@@ -558,6 +568,8 @@ function build(end, last) {
       case RELEASE: H[a].release = us(t); break;
       case MEMORY: ownAt.push(heldStacks * taken / (errors.length || 1) + heldSpans * begun / (spans.length || 1)); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
       case HELD: readings.at(-1).held = a; break;
+      case CLEAR: { const n = byId.get(a); if (nodes[n]?.kind === 'timer' && !cleared.has(n) && (b || repeats.has(n) || !ended.has(n))) cleared.set(n, [n, us(t), top()?.node ?? -1]); break; } // by its number, it can be one that ran already
+      case FROM: if (byId.has(a)) children.push([byId.get(a), b]); break;
     }
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
@@ -573,7 +585,9 @@ function build(end, last) {
     R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: process.exitCode ? { exit: process.exitCode } : {}, parent: -1 });
   }
 
-  if (nodes.length > SMALL) compact(nodes, runs, R, S);
+  const turns = new Map(); for (const r of runs) if (nodes[r.node].kind === 'timer') turns.set(r.node, (turns.get(r.node) ?? 0) + 1);
+  const timers = { last: lastNode, ended: [...cleared.values()], open: [...new Set([...repeats, ...turns.keys()])].filter(n => !cleared.has(n) && (repeats.has(n) || turns.get(n) > 1)), child: children, asked: [] }; // `refresh` can start one again that does not repeat
+  if (nodes.length > SMALL) compact(nodes, runs, R, S, timers);
 
   const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
   attempt('CPU samples', () => {
@@ -618,7 +632,7 @@ function build(end, last) {
     let s; for (s of slices) walk(JSON.parse(s.head), []);
   });
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
-    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder };
+    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder, timers };
 }
 
 if (OUT) {

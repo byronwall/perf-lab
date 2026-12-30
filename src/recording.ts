@@ -193,7 +193,15 @@ export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder
   /** Python: the process that started it. */ ppid?: number;
   /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
-  messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
+  messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] };
+  /** Node and Python: how each timer ended, and which steps waited for a child process. Only this tells whether a timer went on because a child was there. */ timers?: Timers };
+export type Timers = {
+  /** The step with which the program ended. */ last: Id;
+  /** A timer that the program cancelled before its next turn, when, and the step that did it. */ ended: [timer: Id, t: Us, by: Id][];
+  /** What still went on when the program ended. Node: a timer that repeats. Python: the last step of a thread that did not end. */ open: Id[];
+  /** The steps that the end or the output of a child process began, with its pid. -1: not known. */ child: [step: Id, pid: number][];
+  /** Python: the program asked whether a child process had ended, as with `poll()`, and for the first time the answer was yes. Then the last time that it was no. */ asked: [step: Id, t: Us, pid: number, step: Id, t: Us][];
+};
 
 /** One word of a shell command. */
 export const quote = (w: string) => /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(w) ? w : `'${w.replaceAll("'", `'\\''`)}'`;
