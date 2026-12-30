@@ -118,18 +118,20 @@ function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, 
   if (far) p.nodes.forEach((x, i) => { if (/^(MESSAGEPORT|WORKER)$/.test(x.type) || x.kind === 'entry' && x.init >= from) childs.add(i); });
   type Cause = { timer: Id; child: boolean }; // the last timer before it, and whether the end of a child is before it: both only since the first child began to read
   const none: Cause = { timer: -1, child: false }, known = new Map<Id, Cause>();
+  /** The step that led to this one, and when. */
+  const why = (x: Node): [Id, number] => { const s = p.nodes[x.trigger]; return s && s.settled >= x.init ? [s.settler, s.settled] : [x.creator, x.init]; };
   /** What led to that which step `n` did at `t`. */
   const cause = (n: Id, t: number): Cause => {
     const path: Id[] = []; let out: Cause | undefined;
     while (!out) {
-      if (n < 0 || t < from) out = none; else if (childs.has(n) || (saw.get(n) ?? Infinity) <= t) out = { timer: -1, child: true };
+      if (n < 0 || t < from) out = none; else if (childs.has(n) || saw.has(n) && saw.get(n)! <= t) out = { timer: -1, child: true };
       else if (known.has(n)) out = isTimer(p.nodes[n]) ? { timer: n, child: known.get(n)!.child } : known.get(n)!;
-      else { known.set(n, none); path.push(n); const x = p.nodes[n], s = p.nodes[x.trigger]; [n, t] = s && s.settled >= x.init ? [s.settler, s.settled] : [x.creator, x.init]; } // `none`: a step that led to itself
+      else { known.set(n, none); path.push(n); [n, t] = why(p.nodes[n]); } // `none`: a step that led to itself
     }
     for (const n of path.reverse()) { known.set(n, out); if (isTimer(p.nodes[n])) out = { timer: n, child: out.child }; }
     return out;
   };
-  const made = (i: Id) => { const x = p.nodes[i]; return cause(x.creator, x.init); };
+  const made = (i: Id) => { const x = p.nodes[i]; return cause(x.creator, x.init); }; // who set it, and not who ended its wait
   // A loop that asks whether the child is there does so once in each turn. All its timers since the last "yes" found the child gone.
   const looked = new Set<Id>(); for (const [n, t, pid, , u] of asked) if (pids.has(pid) && u >= 0) {
     const l: Id[] = []; for (let k = cause(n, t).timer; k >= 0 && p.nodes[k].init >= u; k = made(k).timer) l.push(k);
@@ -145,7 +147,7 @@ function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, 
   for (let i = p.nodes.length - 1; i >= 0; i--) { // what comes next in a loop first
     const x = p.nodes[i], ran = turns.get(i), then = next.get(i), stop = stops.get(i); if (!isTimer(x) || !ran && x.init < from) continue;
     const went = !ran || still.has(i) && (p.ppid === undefined || same(x, p.nodes[x.creator])), by = stop && cause(...stop); // a thread of Python can go on with something else
-    let is = by ? by.child ? 0 : 2 : then ? Math.max(...then.map(k => own.get(k) ?? (cause(k, Infinity).child ? 0 : 2))) : went && (far || cause(last, p.end).child) ? 0 : 2;
+    let is = by ? by.child ? 0 : 2 : then ? Math.max(...then.map(k => own.get(k) ?? (cause(...why(p.nodes[k])).child ? 0 : 2))) : went && (far || cause(last, p.end).child) ? 0 : 2;
     if (is === 2 && looked.has(i)) is = 1;
     const end = ran?.at(-1) ?? 0, before = ran?.at(-2) ?? (later.has(i) ? x.init : 0);
     if (is === 2 && (by ? by.timer === i : !then && !went) && before > from && ends.some(e => before < e && end > e)) { is = 1; unsure = true; }

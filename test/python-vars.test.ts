@@ -373,6 +373,9 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   assert.equal(stopped([150, 250], 1, 340), 170, 'the end of the child ended it');
   assert.equal(stopped([150, 250], 3, 341, [step({ kind: 'io', init: E + 5, creator: -1, settled: E + 60 }), step({ trigger: 2 })]), 170, 'the same after an await of what was done before');
   assert.equal(stopped([150, 250], 1, 340, [{ ...every, init: E + 150, creator: 0 }], [[2, 185]]), 170, 'and a timer that its turn set');
+  const timeout = { ...every, kind: 'io', type: 'Event', stack: 0, io: { kind: 'other', detail: 'a wait that ended with a timeout' } }, woken = (by: number, at: number) => ends({ frames: [{ name: 'f', file: 'a.py', line: 1, kind: 'own' }], stacks: [[0]], runs: [[0, 250], [1, 340], [3, at]].map(([node, t]) => ({ node, thread: 0, t0: E + t, t1: E + t })),
+    nodes: [timeout, exit, step({ init: E + 250, creator: 0, settled: E + at, settler: by }), { ...timeout, kind: 'reaction', io: undefined, init: E + 250, creator: 0, trigger: 2 }], timers: { last: 1, ended: [], open: [], child: [[1, 2]], asked: [] } });
+  assert.equal(woken(0, 300), 320, 'a loop of timeouts that something else of the program woke keeps its timeouts'); assert.equal(woken(1, 340), 170, 'one that the end of the child woke does not');
   assert.equal(stopped([150, 250, 350], 0, 354), 220, 'its first turn after the child can have looked for the end of it: it would have seen that at 150');
 });
 
