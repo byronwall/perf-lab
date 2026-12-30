@@ -2859,6 +2859,15 @@ def line_at(code, lasti):
     return line
 
 
+def column_at(key):
+    """The column of the innermost call of the program's own code in a stack, or None."""
+    own = [j for j in range(0, len(key), 2) if frame_kind(codes[key[j]].co_filename) == 'own']
+    if not own:
+        return None
+    where = next(itertools.islice(codes[key[own[0]]].co_positions(), key[own[0] + 1] // 2, None), None)
+    return where and where[2]
+
+
 def site_name(entry):
     name, site, fallback, _, _ = entry
     if name or not site:
@@ -3006,7 +3015,7 @@ def write(unread):
 
     names = {i: s for s, i in strings.items()}
     io_names = {i: key for key, i in ios.items()}
-    out_nodes = []
+    out_nodes, columns, column = [], [], functools.lru_cache(None)(column_at)
     for n in order:
         r = rows[n]
         o = {'kind': KINDS[r[KIND]], 'type': names.get(r[TYPE], ''), 'init': r[INIT], 'creator': at.get(r[CREATOR], -1), 'trigger': at.get(r[TRIGGER], -1),
@@ -3020,6 +3029,10 @@ def write(unread):
                 o['io']['done'] = r[DONE]
         if r[HOLD] in hold_at:
             o['hold'] = hold_at[r[HOLD]]
+        if (o['kind'] == 'timer' or r[IOCOL] in io_names and io_names[r[IOCOL]][1] == 'a wait that ended with a timeout') and r[STACK] in keys:
+            c = column(keys[r[STACK]])
+            if c is not None:
+                columns.append((len(out_nodes), c))
         out_nodes.append(o)
     out_runs = sorted((runs[i:i + 5] for i in range(0, len(runs), 5)), key=lambda r: (r[1], r[2], r[3]))
     out_samples = sorted((samples[i:i + 5] for i in range(0, len(samples), 5)), key=lambda s: (s[0], s[1]))
@@ -3055,7 +3068,7 @@ def write(unread):
         'timers': {'last': at.get(last, -1), 'ended': [(at[c[0]], c[1], at.get(c[2], -1)) for c in cancelled if c[0] in at],
                    'open': [at[ts.node] for ts in states if ts is not me and ts.running and ts.node in at],
                    'child': [(i, n['io'].get('child', -1)) for i, n in enumerate(out_nodes) if 'io' in n and n['io']['kind'] == 'child'],
-                   'asked': [(at[n], t, pid, at.get(m, -1), u) for pid, (n, t, m, u) in asked.items() if n in at]},
+                   'asked': [(at[n], t, pid, at.get(m, -1), u) for pid, (n, t, m, u) in asked.items() if n in at], 'columns': columns},
         'frames': frames, 'stacks': out_stacks,
         **({'unread': True} if unread else {}),
     }

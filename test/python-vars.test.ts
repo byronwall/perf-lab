@@ -392,6 +392,7 @@ test('beside a child that reads its variables, a timer that repeats keeps its ti
 const child = require('node:child_process').spawn('${python}', ['worker.py'], { stdio: 'inherit' }); let n = 0;
 if (process.argv[2] === 'own') { const t = setInterval(() => { if (++n === 60) clearInterval(t); }, 50); }
 if (process.argv[2] === 'loop') (async () => { for (; n < 60; n++) await new Promise(r => setTimeout(r, 50)); })();
+if (process.argv[2] === 'line') (async () => { await new Promise(r => setTimeout(r, 1400)); const t = setTimeout(() => {}, 60_000); if (child.exitCode === null) await require('node:events').once(child, 'exit'); clearTimeout(t); })();
 if (process.argv[2] === 'child') { const t = setInterval(() => n++, 50); child.on('exit', () => clearInterval(t)); }
 `);
   writeFileSync(join(dir, 'parent.py'), `import signal, subprocess, sys, time
@@ -401,12 +402,19 @@ if sys.argv[1] == 'own':
     for _ in range(60): time.sleep(.05)
 while child.poll() is None: time.sleep(.05)
 `);
+  writeFileSync(join(dir, 'line.py'), `import asyncio, signal, sys
+async def main():
+    child = await asyncio.create_subprocess_exec(sys.executable, 'worker.py'); asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, lambda: None)
+    await asyncio.sleep(1.4); await asyncio.wait_for(child.wait(), 60)
+asyncio.run(main())
+`);
   try {
-    for (const [program, own] of [['node parent.cjs own', true], ['node parent.cjs loop', true], ['node parent.cjs child', false], [`${python} parent.py own`, true], [`${python} parent.py child`, false]] as const) {
+    // `own`: how long the program's own timers take, in ms. In the two of 1,400 the wait for the child has a timer of its own, on the same line.
+    for (const [program, own] of [['node parent.cjs own', 3000], ['node parent.cjs loop', 3000], ['node parent.cjs line', 1400], ['node parent.cjs child', 0], [`${python} parent.py own`, 3000], [`${python} line.py`, 1400], [`${python} parent.py child`, 0]] as const) {
       rmSync(out, { recursive: true, force: true }); await record(['/bin/sh', '-c', `cd '${dir}' && exec ${program}`], { out, seconds: 1 });
       const rec = load(out), child = rec.kept.find(k => k.variables[0]?.name === 'ROWS')!, took = child.walk!.took;
       assert.ok(took > 150_000, `${program}: the child reads for long enough to tell: ${took}`);
-      if (own) assert.ok(rec.meta.end >= 60 * 50_000 - 5000, `${program}: 60 turns of 50 ms are in ${rec.meta.end} us, and the child read for ${took}`);
+      if (own) assert.ok(rec.meta.end >= own * 1000 - 5000, `${program}: timers of ${own} ms are in ${rec.meta.end} us, and the child read for ${took}`);
       else assert.ok(rec.meta.end - child.end < 0.75 * took, `${program}: it ended ${rec.meta.end - child.end} us after the child, which read for ${took}`);
     }
   } finally { rmSync(dir, { recursive: true }); }

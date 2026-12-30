@@ -202,6 +202,7 @@ export type Timers = {
   /** The steps that the end or the output of a child process began, with its pid. -1: not known. */ child: [step: Id, pid: number][];
   /** Python: the program asked whether a child process had ended, as with `poll()`, and for the first time the answer was yes. Then the last time that it was no. */ asked: [step: Id, t: Us, pid: number, step: Id, t: Us][];
   /** Node: when it had nothing more to wait for, so it was about to end by itself. A timer in `open` that began before that did not hold the program: it had `unref()`. */ idle?: Us;
+  /** Python: the column of the call that set each timer, in the code of the program. For Node it is in the frame. */ columns?: [timer: Id, column: number][];
 };
 
 /** One word of a shell command. */
