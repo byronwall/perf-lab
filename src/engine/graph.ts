@@ -75,7 +75,12 @@ export function graph(rec: Recording): Graph {
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
   const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), calls = new Set<Id>(), spanOf = new Map<Id, Id>();
   const fn = new Int32Array(rec.frames.length), named = new Map<string, Id>();
-  rec.frames.forEach((f, i) => { const k = `${f.kind}|${f.file}|${f.name}`; fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
+  // Two functions of one file can have one name. A frame with no beginning is a line of the one that begins last before it.
+  const key = (f: Recording['frames'][number]) => `${f.kind}|${f.file}|${f.name}`, defs = new Map<string, Set<number>>();
+  for (const f of rec.frames) if (f.def !== undefined) (defs.get(key(f)) ?? defs.set(key(f), new Set()).get(key(f))!).add(f.def);
+  const which = (f: Recording['frames'][number]) => { const d = defs.get(key(f)); return !d || d.size < 2 ? key(f) : `${key(f)}|${f.def ?? Math.max(...[...d].filter(x => x <= f.line))}`; };
+  rec.frames.forEach((f, i) => { if (f.def === f.line && !NO_NAME.test(f.name) && !named.has(which(f))) named.set(which(f), i); }); // a function is shown where it begins
+  rec.frames.forEach((f, i) => { const k = which(f); fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
   for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) { (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); calls.add(last); } last = f; } }
   const kids = new Map<Id, Id[]>();
   rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
