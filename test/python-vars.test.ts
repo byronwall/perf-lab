@@ -165,6 +165,25 @@ subprocess.Popen([sys.executable, 'worker.py']).wait()
   assert.ok(rec.meta.end - worker.end < worker.walk!.took, `the walk of ${worker.walk!.took} is not in the recording`);
 });
 
+test('a child of spawnSync in Node does not read its variables', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'quick.py'), out = join(dir, 'out');
+  writeFileSync(file, "ROWS = ['x' * 1000]\n");
+  execFileSync(process.execPath, ['-e', `require('node:child_process').execFileSync(${JSON.stringify(python)}, [${JSON.stringify(file)}])`], { env: recorderEnv(out, true, true) });
+  const { kept, threads } = load(out);
+  rmSync(dir, { recursive: true });
+  assert.ok(threads.some(t => t.runtime === 'python')); assert.deepEqual(kept.filter(k => k.variables.length), []);
+});
+
+test('a program that is at its end when perfly stops it keeps its exit code', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'fail.py'), out = join(dir, 'out');
+  writeFileSync(file, "import sys\nROWS = [{'id': i} for i in range(900_000)]\nsys.exit(7)\n");
+  const p = spawn(python, [file], { env: recorderEnv(out, false, true) }), ended = new Promise(ok => p.on('exit', (code, signal) => ok(code ?? signal)));
+  while (p.exitCode === null && !(existsSync(out) && readdirSync(out).includes(`busy-${p.pid}`))) await new Promise(ok => setTimeout(ok, 5));
+  p.kill('SIGTERM'); const code = await ended, [k] = load(out).kept;
+  rmSync(dir, { recursive: true });
+  assert.equal(code, 7); assert.equal(k.variables[0].name, 'ROWS');
+});
+
 // Each count is known from the source: 60 rounds, and in each one all events run at the same time.
 const EVENTS = `import asyncio, collections, multiprocessing, signal, threading
 import perfly

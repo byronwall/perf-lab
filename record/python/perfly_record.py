@@ -2757,7 +2757,7 @@ def hook_signals():
     S = signal.SIGTERM
 
     def on_term(signum, frame):
-        dump()
+        dump(True)
         real(S, signal.SIG_DFL)
         os.kill(os.getpid(), S)
     real, read = signal.signal, signal.getsignal
@@ -2850,19 +2850,24 @@ def ending():
     return os.path.exists(os.path.join(OUT, 'stopping'))
 
 
-def dump():
-    """Write the file once. Later events are lost, which only a signal or os._exit can cause."""
+def dump(told=False):
+    """`told`: by a signal, which then ends this process. Write the file once. Later events are lost, which only a signal or os._exit can cause."""
     if dumped or not OUT:
         return
     if cmd['name'] is None and any('multiprocessing.forkserver' in a for a in sys.orig_argv):
         return  # it only starts the other processes
     first = FIRST and os.getpid() == PID
-    if first or threading.current_thread() is not threading.main_thread():
+    if first and told or threading.current_thread() is not threading.main_thread():
         return save(first)
     # perfly tells all processes to stop, and then the parent of this one tells it too. It ends after its file is written.
+    # The first process can be at its end when perfly tells it to stop, and must keep its exit code. A second signal ends it.
     import signal
+
+    def again(*a):
+        if first:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
     try:
-        old = signal.signal(signal.SIGTERM, lambda *a: None)
+        old = signal.signal(signal.SIGTERM, again)
     except ValueError:  # another interpreter in this process
         old = None
     try:
