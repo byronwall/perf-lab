@@ -41,7 +41,7 @@ export async function repeats(dir: string, cmd: string[] | undefined, quiet: boo
   }
   // A function is found again by its line, so its file must be the one that was recorded.
   const edited = [...new Set(fns.filter(f => statSync(f.file, { throwIfNoEntry: false })?.mtimeMs! * 1000 > f.began).map(f => f.file))];
-  if (edited.length) throw new Error(`${edited.map(f => f.split('/').at(-1)).join(', ')} changed after the recorded program began, so its functions can be others now. Record it again first: perfly why -- ${cmd.map(quote).join(' ')}`);
+  if (edited.length) throw new Error(`${edited.map(f => f.split('/').at(-1)).join(', ')} changed after the recorded program began, so its functions can be others now. Record it again first: perfly why -- ${cmd.map(quote).join(' ')}. A program that writes this code itself, each time it runs, cannot be counted: build the code in a step of its own, then record the program that uses it.`);
   const tmp = mkdtempSync(join(tmpdir(), 'perfly-repeats-')), ask = join(tmp, 'ask');
   try {
     writeFileSync(ask, JSON.stringify({ out: tmp, functions: fns.map(({ file, line, col, us }) => ({ file, line, col, most: us / SHORT })) }));
