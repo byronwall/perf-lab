@@ -13,7 +13,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, ren
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { wrote } from './load.ts';
-import { GUESS, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample } from './recording.ts';
+import { GUESS, type Frame, type Id, type IoKind, type Node, type ProcessFile, type Run, type Sample, type Us } from './recording.ts';
 
 const NATIVE = resolve(import.meta.dirname, '../record/native'), SAMPLER = /\/native-sampler-\w+\.dylib$/;
 
@@ -264,7 +264,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   const order = [...byThread].sort((a, b) => +(b[0] === first) - +(a[0] === first) || a[1][0].t - b[1][0].t), threads: ProcessFile['threads'] = [], nodes: Node[] = [], runs: Run[] = [], samples: Sample[] = [];
   const mainNodes: { t: number; node: Id }[] = []; let last = -1, lastNs = 0, guessed = 0, outside = 0, several = 0, stripped = false;
   const life = order.map(([tid, list], thread): Life => Object.assign(lives.get(tid) ?? { at: 0, made: list[0].t, born: list[0].t - 1e6 }, { thread }));
-  const joins: { node: Id; thread: number; by: number }[] = [], woken: { node: Id; wake: Wake }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
+  const loopWait = new Set<Id>(), joins: { node: Id; thread: number; by: number }[] = [], woken: { node: Id; wake: Wake }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
   /** The thread that a pthread_join waits for: x1 points into its pthread. A later thread can get the same address, so it is the last one made before the wait. */
   const joined = (s: Raw) => { const at = all.findLast(l => l.at <= s.x1 && s.x1 < l.at + 4096 && l.made <= s.since); return at && at.thread >= 0 ? at.thread : undefined; };
   order.forEach(([tid, list], th) => {
@@ -274,7 +274,7 @@ function convert(text: Text, from: From): ProcessFile | string {
     const maker = th ? mainNodes.findLast(m => m.t <= born)?.node ?? 0 : -1;
     let cur = nodes.push({ kind: th ? 'immediate' : 'entry', type: th ? 'thread start' : 'program start', init: us(born), creator: maker, trigger: -1, root: 0, stack: -1, settled: -1, settler: -1, delay: -1 }) - 1, runFrom = born, prev = born;
     const first = cur; if (th === 0) mainNodes.push({ t: born, node: cur });
-    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean; /** The last sample has CPU: the thread wakes up, or looks and sleeps again. */ up?: boolean; /** It slept on after it used CPU, so it is more than one sleep. */ again?: boolean } | undefined; const slept = new Map<Id, Id[]>();
+    let open: { from: number; to: number; w: Wait; key: string; stack: Id; part?: boolean; /** The last sample has CPU: the thread wakes up, or looks and sleeps again. */ up?: boolean; /** It slept on after it used CPU, so it is more than one sleep. */ again?: boolean; loop: boolean } | undefined; const slept = new Map<Id, Id[]>();
     const close = (next = Infinity) => {
       if (!open) return; const o = open, e = o.w.by === undefined ? undefined : life[o.w.by].end; open = undefined;
       // The wait for a thread is over when that thread ends, which can be after the last sample of the wait. One that went on for longer than this wait, or than the thread that waited, ended nothing: a signal or a cancel did.
@@ -288,6 +288,7 @@ function convert(text: Text, from: From): ProcessFile | string {
       cur = nodes.push({ kind: o.w.kind, type: o.w.kind === 'timer' && !o.w.sure ? detail : o.w.type, init: us(o.from), creator: cur, trigger: -1, root: 0, stack: o.stack, settled: -1, settler: -1, delay: o.w.kind === 'timer' ? us(o.to) - us(o.from) : -1, ...(o.w.io ? { io: { kind: o.w.io, detail, done: us(o.to) } } : {}) }) - 1;
       runFrom = o.to; if (th === 0) mainNodes.push({ t: o.from, node: cur });
       if (o.w.kind === 'timer') { const l = slept.get(o.stack) ?? slept.set(o.stack, []).get(o.stack)!; l.push(cur); if (o.again) l.push(cur); }
+      if (o.loop && !wake) loopWait.add(cur);
       if (by !== undefined) joins.push({ node: cur, thread: th, by }); else if (wake) woken.push({ node: cur, wake });
       // No thread asked for this thread in that time, so the kernel gave it the work: a message from another process, a timer or a descriptor. Nothing says who had asked for that.
       // Such a thread mostly serves one source, and what it does with one event asks for the next. So the work it did before stays the cause, as a guess: GUESS says so to the engine.
@@ -300,7 +301,7 @@ function convert(text: Text, from: From): ProcessFile | string {
       if (s.ran) { close(s.t); prev = s.t; continue; }
       const w = s.w, stack = stackOf(s.pcs); if (w?.detail === JOIN) w.by = joined(s);
       if (s.cpu > 0) samples.push({ thread: th, t: us(s.t), us: s.cpu, stack });
-      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (open.up) open.again = true; open.up = s.cpu > 0; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part }; } }
+      if (w) { const key = `${w.type}|${stack}|${w.by}|${w.wake?.t}`; if (open && open.key === key && !s.part) { open.to = s.t; if (open.up) open.again = true; open.up = s.cpu > 0; } else { close(s.t); open = { from: Math.min(s.t, Math.max(prev, runFrom) + s.cpu * 1000), to: s.t, w, key, stack, part: s.part, loop: th === 0 && keyOf(s) === 'main queue' }; } }
       else close(s.t);
       prev = s.t;
     }
@@ -336,7 +337,40 @@ function convert(text: Text, from: From): ProcessFile | string {
   if (over && over.tid !== first) { const by = stepAt(over.tid, over.t); if (by >= 0) { last = by; lastNs = over.t; } }
   // Main can end first, with pthread_exit. Then the program ends with its last thread.
   if (!over && life[0].end !== undefined) for (const [th, e] of ends) { const t = life[th].end ?? order[th][1].at(-1)!.t; if (t > lastNs) { lastNs = t; last = e.node; } }
+  const roots: ProcessFile['roots'] = [{ kind: 'command', name: basename(prog) || 'command', t0: us(from.first ?? startNs), t1: 0, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }];
+  events();
   for (const f of frames) if (f.name.startsWith('0x')) { stripped = true; break; }
+  /** A thread that waits for the next event waits for nothing that the program does: the run loop of the main thread, or `accept`. What
+   *  follows such a wait, on any thread, up to the last code that ran for it, is one event: a click, a timer, a connection. */
+  function events() {
+    const opens = nodes.map((n, i) => n.kind === 'io' && (/^_*accept/.test(n.type) || loopWait.has(i)));
+    if (!opens.includes(true)) return;
+    // A thread of a pool that got its work from a thread that we did not see: that work is not known to be part of the event before it.
+    const stops = nodes.map((n, i) => opens[i] || (n.kind === 'io' && /^_*workq_kernreturn$/.test(n.type))), kids = nodes.map((): Id[] => []), first = new Map(runs.map(r => [r.node, r] as const).reverse());
+    nodes.forEach((n, i) => { const p = n.kind === 'reaction' && n.trigger >= 0 ? nodes[n.trigger].settler : -1, c = p >= 0 ? p : n.creator; if (c >= 0 && n.type !== 'wake-up' && n.type !== 'thread end') kids[c].push(i); });
+    const ownUs = new Map<Id, Us>(), names = new Map<Id, Map<string, Us>>(), at = byRun.map(() => 0);
+    for (const x of samples) {
+      const l = byRun[x.thread]; while (at[x.thread] < l.length - 1 && l[at[x.thread]].t1 < x.t) at[x.thread]++;
+      const node = l[at[x.thread]].node, f = stacks[x.stack].map(i => frames[i]).find(f => f.kind === 'own' && f.name !== 'main'); if (!f) continue;
+      ownUs.set(node, (ownUs.get(node) ?? 0) + x.us); const m = names.get(node) ?? new Map<string, Us>(); m.set(f.name, (m.get(f.name) ?? 0) + x.us); names.set(node, m);
+    }
+    const more: Run[] = [];
+    /** An event has the name of the outermost function of the program that took most of its CPU. The first one is often too short for a sample. */
+    const name = (l: Map<string, Us>[]) => { const all = new Map<string, Us>(); for (const m of l) for (const [k, us] of m) all.set(k, (all.get(k) ?? 0) + us); return [...all].sort((a, b) => b[1] - a[1])[0][0]; };
+    opens.forEach((yes, i) => {
+      const run = first.get(i); if (!yes || !run) return;
+      const all = [i], todo = [...kids[i]]; for (let k; (k = todo.pop()) !== undefined;) if (!stops[k]) { all.push(k); todo.push(...kids[k]); }
+      const did = all.filter(k => ownUs.has(k)).sort((a, b) => first.get(a)!.t0 - first.get(b)!.t0); if (did.reduce((a, k) => a + ownUs.get(k)!, 0) < 1000) return; // too short for the samples to say what it was
+      const end = all.reduce((a, k) => { const r = first.get(k); return r && r.t1 > a.t1 ? r : a; }, run), entry = nodes.length, root = roots.length;
+      roots.push({ kind: loopWait.has(i) ? 'interaction' : 'job', name: name(did.map(k => names.get(k)!)), t0: run.t0, t1: end.t1, first: entry, last: end.node === i ? entry : end.node, failed: false, attrs: {}, parent: -1 });
+      nodes.push({ kind: 'entry', type: 'event', init: run.t0, creator: i, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1 });
+      more.push({ ...run, node: entry }); run.t1 = run.t0;
+      for (const k of kids[i]) { const n = nodes[k]; if (n.creator === i) n.creator = entry; if (n.trigger >= 0 && nodes[n.trigger].settler === i) nodes[n.trigger].settler = entry; }
+      for (const k of all) if (k !== i) { nodes[k].root = root; if (nodes[k].trigger >= 0) nodes[nodes[k].trigger].root = root; }
+      if (last === i) last = entry;
+    });
+    runs.push(...more);
+  }
   const begin = us(from.first ?? startNs), seen = us(lastNs), stop = Math.max(seen, from.over ?? 0), gaps: string[] = ['A native program: waits are seen each millisecond, so a shorter wait is missing. Who ended a wait is known for locks, conditions, semaphores, queues and threads, and not for a call to another process.'];
   // We see when the command ends, and not when a process that it started ends, or how.
   if (from.child) gaps.push('A process that the command started is shown up to its last sample. It can have gone on after that, for example as another program, and an error at its end is not known.');
@@ -347,7 +381,8 @@ function convert(text: Text, from: From): ProcessFile | string {
   if (outside + several) gaps.push(`${outside + several} times a thread of the pool got work and no record says from which thread: ${outside} times no thread asked for one then (an event from outside, such as a message from another process or a timer), and ${several} times several did. The path before such a wait goes on through what that thread did before. That is a guess: all before it is marked inferred, and no code that ran before it is called useless.`);
   if (guessed) gaps.push(`${guessed} waits carry the tag [inferred]: the name of the system function does not decide what it waited for.`);
   if (stripped) gaps.push('The program has no symbols (stripped), so its own functions show as addresses.');
-  return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots: [{ kind: 'command', name: basename(prog) || 'command', t0: begin, t1: stop, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }],
+  roots[0].t1 = stop; roots[0].last = last;
+  return { pid, argv: [prog], start: begin, end: stop, gaps, parents: {}, threads, roots,
     nodes, runs, resources: [], holds: [], pauses: [], spans: [], frames, stacks, samples, memory: [], allocs: [] };
 }
 

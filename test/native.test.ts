@@ -139,3 +139,10 @@ test('who ended a wait: the first wake-up of a lone waiter, one sender or enough
   const SLEEP = '9014,9018,1400', nap = (from: number, to: number, cpu = 0) => s(from, to, 1, cpu, 0, SLEEP), again = (l: string[]) => read([...works(1, 1, 4), ...l, ...works(1, 31)]).nodes.some((n: any) => /again and again/.test(n.type));
   assert.equal(again([nap(5, 29), nap(30, 30, 3)]), false); assert.equal(again([nap(5, 15), nap(16, 29, 8), nap(30, 30, 3)]), true);
 });
+
+test('each event of a run loop is a request of its own, also when another queue does its work', { skip: !mac }, () => {
+  const bin = join(dir, 'events'); execFileSync('cc', ['-g', '-O1', '-fno-omit-frame-pointer', '-framework', 'CoreFoundation', '-o', bin, join(import.meta.dirname, 'native/events.c')]);
+  const rec = load(why('events', [bin]).out), roots = rec.roots.filter(r => r.kind === 'interaction');
+  assert.equal(roots.length, 6); for (const r of roots) assert.ok(r.t1 - r.t0 >= 28000, `${r.t1 - r.t0} us`);
+  assert.match(analyze(rec).findings()[0].title, /in slow_part/);
+});
