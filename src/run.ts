@@ -39,8 +39,8 @@ export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'aga
 export function empty(out: string) { mkdirSync(out, { recursive: true }); for (const f of readdirSync(out)) if (ours(out, f)) rmSync(join(out, f)); }
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-/** The processes of a group, each with its command without the numbers in it: `multiprocessing` gives each worker other ones. Empty: this system does not tell. */
-const group = (of: number) => { try { return new Map([...execFileSync('ps', ['-axwwo', 'pid=,pgid=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1e8 }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)].filter(m => +m[2] === of).map(m => [+m[1], m[3].replace(/\d+/g, '')])); } catch { return new Map<number, string>(); } };
+/** The processes of a group, each with its command. `multiprocessing` gives each worker other numbers, so for these they go out; in another command a number can be the file that it saves. Empty: this system does not tell. */
+const group = (of: number) => { try { return new Map([...execFileSync('ps', ['-axwwo', 'pid=,pgid=,command='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1e8 }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)].filter(m => +m[2] === of).map(m => [+m[1], m[3].includes('multiprocessing') ? m[3].replace(/\d+/g, '') : m[3]])); } catch { return new Map<number, string>(); } };
 /** Who still works on what each process held: `own` is the process itself, and `pid` is that one or its reader. A file with no pid in it is of a process
  *  that writes or replaces its pid at that moment. It must not count as pid 0: a signal to 0 goes to our own group and always arrives. */
 const working = (out: string) => readdirSync(out).filter(f => /^busy-\d+$/.test(f) && ours(out, f)).map(f => { const own = +f.slice(5), file = join(out, f), heap = join(out, `heap-${own}.json`); return { own, file, heap, pid: () => +readFileSync(file, 'utf8') || own, done: () => existsSync(heap) }; });

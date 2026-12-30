@@ -389,7 +389,7 @@ if __name__ == '__main__':
 
 test('a worker that takes the place of a stopped one, as in a Pool, does not stay, and a command that saves something at the end does its work', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), pid = join(dir, 'pid'), saved = join(dir, 'saved');
-  await record(['/bin/sh', '-c', `trap 'sleep 61 & echo $! > "${pid}"; (sleep 0.5; echo yes > "${saved}") & exit' TERM; sleep 60 & wait`], { out: join(dir, 'out'), seconds: 0.3 });
+  await record(['/bin/sh', '-c', `trap 'sleep 60 & echo $! > "${pid}"; (sleep 1 && echo yes > "${saved}") & exit' TERM; sleep 60 & wait`], { out: join(dir, 'out'), seconds: 0.3 });
   const late = +readFileSync(pid, 'utf8'), lives = () => { try { process.kill(late, 0); return true; } catch { return false; } };
   for (let i = 0; i < 50 && lives(); i++) await new Promise(ok => setTimeout(ok, 20)); // a process that was killed takes a moment to go
   const stays = lives(); if (stays) process.kill(late, 'SIGKILL'); // else the test itself would wait for it
