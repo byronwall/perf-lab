@@ -46,6 +46,12 @@ test('an .app folder runs its program, and a script or a hardened program says w
   assert.match(why('hard', [hard, dir]).p.stdout, /hardened runtime[^]*Next .*codesign -f -s -/);
 });
 
+test('each tick of a timer after dispatch_main is an event, and a tick that starts a request did not wait for the network', { skip: !mac }, () => {
+  const bin = join(dir, 'ticks'); execFileSync('cc', ['-g', '-O1', '-fno-omit-frame-pointer', '-fobjc-arc', '-framework', 'Foundation', '-o', bin, join(import.meta.dirname, 'native/ticks.m')]);
+  const ticks = why('ticks', [bin]); assert.equal(load(ticks.out).roots.filter(r => r.kind === 'job').length, 4); assert.match(ticks.p.stdout, /^F1 .* in redraw\./m);
+  for (const k of ['a', 'b', 'c']) assert.doesNotMatch(why(`net-${k}`, [bin, 'net']).p.stdout, /^ticks .*network [1-9]/m);
+});
+
 test('the recorder changes nothing in a program that closes every descriptor and takes SIGTERM with sigwait', { skip: !mac }, () => {
   const data = join(dir, 'daemon.dat'), r = why('daemon', [build('daemon'), data]);
   assert.equal(r.p.status, 0, r.p.stderr);

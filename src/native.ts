@@ -208,7 +208,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   };
   /** A thread that is that new has done nothing yet, so it stands for the one that made it. */
   const elder = (tid: string, after: number): string => { for (let k = 0; k < 100 && (lives.get(tid)?.born ?? 0) > after; k++) { const by = makers.get(tid)?.tid; if (!by) break; tid = by; } return tid; };
-  const makers = new Map<string, Wake | undefined>();
+  const makers = new Map<string, Wake | undefined>(), /** New threads of the pool that no thread asked for: the kernel made them for an event. */ unasked = new Set<string>();
   /** What a thread of the pool that got work waited for. The thread of a serial queue gives the id of the queue back when it is done, so that queue asked for it. Else it is any request for a thread. */
   const poolKey = (tid: string, from: number, until: number, to: number): [key: string, to: number] => { const l = back.get(tid) ?? []; let lo = 0, hi = l.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l[m].t <= from) lo = m + 1; else hi = m; } const w = l[lo]; return w?.t <= until ? [`${w.key}`, Math.min(to, w.t - 1)] : ['thread', to]; };
   /** That thread ran at that time, also when no sample shows it. */
@@ -235,8 +235,9 @@ function convert(text: Text, from: From): ProcessFile | string {
   const l2 = new Map<Part, number>(), later = new Map<string, Part>(); for (const p of [...parts.get('thread') ?? []].reverse()) { const n = later.get(p.tid); if (n) l2.set(p, n.seen); later.set(p.tid, p); }
   // A thread of a pool is made by the kernel, soon after a thread asked for one. It says itself that it was made.
   for (const tid of [...byThread.keys()].filter(t => t !== first && lives.has(t)).sort((a, b) => lives.get(a)!.born - lives.get(b)!.born)) {
-    const l = lives.get(tid)!, w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf(poolKey(tid, l.born, later.get(tid)?.seen ?? Infinity, l.born)[0], tid, l.born - SOON, l.born, l.born, true) ?? undefined;
-    makers.set(tid, w); if (w) didRun(w.tid, w.t);
+    const l = lives.get(tid)!, w = l.maker && l.maker !== tid ? { t: l.made, tid: l.maker, key: 0, kind: 'a' } : wakeOf(poolKey(tid, l.born, later.get(tid)?.seen ?? Infinity, l.born)[0], tid, l.born - SOON, l.born, l.born, true);
+    if (w === null) unasked.add(tid);
+    makers.set(tid, w ?? undefined); if (w) didRun(w.tid, w.t);
   }
   for (const [key, l] of parts) for (const p of l) {
     const pool = key === 'thread', next = pool ? l2.get(p) ?? Infinity : 0;
@@ -264,7 +265,7 @@ function convert(text: Text, from: From): ProcessFile | string {
   const order = [...byThread].sort((a, b) => +(b[0] === first) - +(a[0] === first) || a[1][0].t - b[1][0].t), threads: ProcessFile['threads'] = [], nodes: Node[] = [], runs: Run[] = [], samples: Sample[] = [];
   const mainNodes: { t: number; node: Id }[] = []; let last = -1, lastNs = 0, guessed = 0, outside = 0, several = 0, stripped = false;
   const life = order.map(([tid, list], thread): Life => Object.assign(lives.get(tid) ?? { at: 0, made: list[0].t, born: list[0].t - 1e6 }, { thread }));
-  const loopWait = new Set<Id>(), joins: { node: Id; thread: number; by: number }[] = [], woken: { node: Id; wake: Wake }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
+  const given = new Set<Id>(), loopWait = new Set<Id>(), joins: { node: Id; thread: number; by: number }[] = [], woken: { node: Id; wake: Wake }[] = [], ends = new Map<number, { first: Id; node: Id }>(), all = [...lives.values()].filter(l => l.at).sort((a, b) => a.at - b.at || a.made - b.made);
   /** The thread that a pthread_join waits for: x1 points into its pthread. A later thread can get the same address, so it is the last one made before the wait. */
   const joined = (s: Raw) => { const at = all.findLast(l => l.at <= s.x1 && s.x1 < l.at + 4096 && l.made <= s.since); return at && at.thread >= 0 ? at.thread : undefined; };
   order.forEach(([tid, list], th) => {
@@ -293,7 +294,7 @@ function convert(text: Text, from: From): ProcessFile | string {
       // No thread asked for this thread in that time, so the kernel gave it the work: a message from another process, a timer or a descriptor. Nothing says who had asked for that.
       // Such a thread mostly serves one source, and what it does with one event asks for the next. So the work it did before stays the cause, as a guess: GUESS says so to the engine.
       else if (o.w.outside && o.w.io && next < Infinity) { // a thread that still waits at its end got no work
-        nodes[cur].io!.detail = `gets work that no thread of the program gave, such as a message from another process or a timer: ${GUESS}`; outside++; }
+        nodes[cur].io!.detail = `gets work that no thread of the program gave, such as a message from another process or a timer: ${GUESS}`; outside++; given.add(cur); }
       // One of several threads that asked gave it this work, and nothing says which.
       else if (/^_*workq_kernreturn$/.test(o.w.type) && next < Infinity) { if (o.w.io) { nodes[cur].io!.detail = `gets work from one of several threads that asked: ${GUESS}`; several++; } else nodes[cur].creator = -1; }
     };
@@ -311,6 +312,12 @@ function convert(text: Text, from: From): ProcessFile | string {
     runs.push({ node: cur, thread: th, t0: us(runFrom), t1: Math.max(us(runFrom), us(lastT)), turn: 0 });
     if (th === 0) { last = cur; lastNs = Math.max(lastT, runFrom); } else ends.set(th, { first, node: cur });
   });
+  // The network code of the system runs the job that such a thread got. So an answer from the network ended the wait.
+  // It is outside the code of the program there. A program that starts a request calls it, and that says nothing about what came before.
+  const isNet = frames.map(f => /^(CFNetwork|Network|libnetwork\.dylib|libboringssl\.dylib|libquic\.dylib)$/.test(f.file ?? ''));
+  // Only the first sample counts: the thread can take a next job, for the network or not, with no idle sample between.
+  const netJob = (r: Run) => { const x = samples.find(x => x.thread === r.thread && x.t >= r.t0 && x.t <= r.t1), l = x ? stacks[x.stack] : [], at = l.findIndex(f => isNet[f]); return at >= 0 && !l.slice(0, at).some(f => frames[f].kind === 'own'); };
+  if (isNet.includes(true)) for (const r of runs) if (given.has(r.node) && netJob(r)) nodes[r.node].io = { ...nodes[r.node].io!, kind: 'net', detail: `an answer from the network: ${GUESS}` };
   // A wait for a thread to end is over because of what that thread did last, so the path goes on through it.
   for (const j of joins) {
     const e = ends.get(j.by), n = nodes[j.node]; if (!e) continue;
@@ -340,10 +347,12 @@ function convert(text: Text, from: From): ProcessFile | string {
   const roots: ProcessFile['roots'] = [{ kind: 'command', name: basename(prog) || 'command', t0: us(from.first ?? startNs), t1: 0, first: 0, last, failed: from.failed, attrs: {}, parent: -1 }];
   events();
   for (const f of frames) if (f.name.startsWith('0x')) { stripped = true; break; }
-  /** A thread that waits for the next event waits for nothing that the program does: the run loop of the main thread, or `accept`. What
-   *  follows such a wait, on any thread, up to the last code that ran for it, is one event: a click, a timer, a connection. */
+  /** A thread that waits for the next event waits for nothing that the program does: the run loop of the main thread, `accept`, or a thread
+   *  of the pool after `dispatch_main`, when the program lives only from what the kernel sends it. What follows such a wait, on any thread, up to the last code that ran for it, is one event: a click, a timer, a connection. */
   function events() {
-    const opens = nodes.map((n, i) => n.kind === 'io' && (/^_*accept/.test(n.type) || loopWait.has(i)));
+    const served = nodes.find(n => n.stack >= 0 && stacks[n.stack].some(f => frames[f].name === '_dispatch_sigsuspend'))?.init ?? Infinity; // dispatch_main has a thread that only waits there
+    const fresh = new Set([...unasked].map(tid => ends.get(threadOf.get(tid)!)!.first));
+    const opens = nodes.map((n, i) => n.kind === 'io' && (/^_*accept/.test(n.type) || loopWait.has(i) || (given.has(i) && n.io!.done! >= served)) || (fresh.has(i) && n.init >= served));
     if (!opens.includes(true)) return;
     // A thread of a pool that got its work from a thread that we did not see: that work is not known to be part of the event before it.
     const stops = nodes.map((n, i) => opens[i] || (n.kind === 'io' && /^_*workq_kernreturn$/.test(n.type))), kids = nodes.map((): Id[] => []), first = new Map(runs.map(r => [r.node, r] as const).reverse());
