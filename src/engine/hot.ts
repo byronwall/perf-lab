@@ -28,7 +28,9 @@ const LOADER = /^node:internal\/(modules\/|deps\/amaro|bootstrap\/realm)/, TYPE_
 /** Work of Node with functions whose names say nothing to a person. */
 const LOADING = "Node's loading of modules", TYPES = "Node's removal of types", BUILTIN = "Node's loading of its own modules", TOP = 'the top-level code of modules', WORDS = [LOADING, TYPES, BUILTIN, TOP];
 /** A chain is one row while the next function has this part of the time of its first one. */
-const TOGETHER = 0.85, MOST = 10, WHOLE = 0.9;
+const TOGETHER = 0.85, MOST = 10;
+/** A function with this part of the time is the program itself: it says nothing about where to look. */
+export const WHOLE = 0.9;
 
 export const wasm = (f: Pick<Frame, 'file'>) => f.file.startsWith('wasm://');
 export const packOf = (f: Frame): string => wasm(f) ? 'WebAssembly' : f.kind === 'own' ? '' : f.kind === 'sys' ? 'runtime' : (f.file.match(/.*(?:node_modules|site-packages)\/((?:@[^/]+\/)?[^/]+)\//)?.[1] ?? 'library');
