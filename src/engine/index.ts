@@ -1,27 +1,34 @@
 /** The analysis engine. `analyze(rec)` gives the CLI and the page the same answers. Nothing here reads a file or needs Node. */
 import type { Recording, Id, Us } from '../recording.ts';
 import { graph, where, CAUSES, type Cause } from './graph.ts';
-import { ledger, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
+import { ledger, without, deep, type Ledger, type Seg, type Deep } from './ledger.ts';
 import { replayer, type Change, type Replay } from './replay.ts';
 import { blame, type Blame } from './blame.ts';
-import { cohort, type Cohort, type CohortItem } from './cohort.ts';
-import { findings, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
-import { stalls, type Stall } from './stalls.ts';
+import { cohort, type Cohort, type CohortItem, type Sets } from './cohort.ts';
+import { whole, type Whole } from './whole.ts';
+import { hot, type Hot } from './hot.ts';
+import { findings, maybe, RUNTIME, CAUSE_TEXT, ms, type Finding } from './findings.ts';
+import { mix, stalls, type Stall } from './stalls.ts';
+import { again, type Asked } from './again.ts';
 
 export { graph, site, frameText, fnName, spot, stackOf, where, CAUSES, ready, pieces } from './graph.ts';
 export type { Cause, Graph, Res, Hd } from './graph.ts';
-export { ledger, steps, deep, arrival } from './ledger.ts';
+export { ledger, without, steps, deep, arrival, handed } from './ledger.ts';
 export type { Ledger, Seg, Off, Culprit, Step, Deep } from './ledger.ts';
 export { replayer } from './replay.ts';
 export type { Change, Replay, Outcome, Verdict, Limit } from './replay.ts';
 export { blame } from './blame.ts';
 export type { Blame, BlameRow, BlameGroup, How } from './blame.ts';
 export { cohort } from './cohort.ts';
-export type { Cohort, CohortRow, CohortItem } from './cohort.ts';
+export type { Whole, Place, Calls } from './whole.ts';
+export type { Hot, HotRow, HotSelf, Where } from './hot.ts';
+export { hot, advice, blocked, kinds, parts, shows, start, tags } from './hot.ts';
+export type { Cohort, CohortRow, CohortItem, Sets } from './cohort.ts';
 export { findings, CAUSE_TEXT, ms } from './findings.ts';
 export type { Finding, Evidence, Kind } from './findings.ts';
 export { stalls, fnsIn, mix, ranIn } from './stalls.ts';
 export type { Stall } from './stalls.ts';
+export type { Again, Asked } from './again.ts';
 
 /** Roots of one name. Times are of the roots that ended. */
 export type RootGroup = { name: string; roots: Id[]; open: number; failed: number; p50: Us; p95: Us; max: Us; /** Sum of every ledger, by cause. */ totals: Partial<Record<Cause, Us>> };
@@ -31,9 +38,9 @@ export type Analysis = ReturnType<typeof analyze>;
 
 /** Everything is made at first use and kept. One ledger costs time in proportion to its path; the replay plan is made once. */
 export function analyze(rec: Recording) {
-  const g = graph(rec), kept: Ledger[] = [], R = replayer(rec, i => of(i));
-  const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= ledger(rec, i) : ledger(rec, i, end);
-  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined;
+  const g = graph(rec), kept: Ledger[] = [], raw: Ledger[] = [], R = replayer(rec, i => raw[i] ??= ledger(rec, i)); // the recorder's work is in the length of a run, and the replay needs that whole
+  const of = (i: Id, end?: Us): Ledger => end === undefined ? kept[i] ??= without(g, ledger(rec, i)) : without(g, ledger(rec, i, end));
+  let all: Ledger[] | undefined, bl: Blame | undefined, fs: Finding[] | undefined, gs: RootGroup[] | undefined, st: Stall[] | undefined, ag: Asked | undefined, wh: Whole | undefined, ho: Hot | undefined;
   const ledgers = () => all ??= rec.roots.map((_, i) => of(i));
   /** Who or what a segment blames, in words: a root's name, a resource, a call, a place in the code. */
   const culprit = (s: Seg): string => {
@@ -42,6 +49,9 @@ export function analyze(rec: Recording) {
     if (s.via) return rec.roots[s.via.root].name;
     if (s.cause === 'queued' || s.cause === 'self') return s.by.root >= 0 ? rec.roots[s.by.root].name : s.by.node >= 0 ? 'code of no request' : 'nothing recorded';
     if (s.inside !== undefined) return rec.roots[s.inside].name;
+    if (s.cause === 'recorder') return 'perfly';
+    // Code that ran is the function that the samples name, or the place where it was made: not the call that it made or waited for.
+    if (s.cause === 'run') return (s.t1 - s.t0 >= 1000 && s.thread >= 0 && mix(g, s.thread, [[s.t0, s.t1 + (s.ours ?? 0)]]).name?.text) || where(g, s.node);
     // Never a type name of the runtime (TCPWRAP): the cause says as much in plain words.
     return (g.spanOf.has(s.node) ? rec.spans[g.spanOf.get(s.node)!].name : '') || nd?.io?.detail || where(g, s.node) || (nd && !RUNTIME.test(nd.type) && nd.type !== nd.kind ? nd.type : '');
   };
@@ -82,7 +92,7 @@ export function analyze(rec: Recording) {
       for (const k of x.in) touched.add(k);
       const c = mid(culprit(x)), who = x.in.length ? rec.roots[x.in[x.in.length - 1]].name : '', by = x.cause;
       const what = x.wire ? 'time between the two processes' : by === 'run' ? 'its own code' : by === 'self' ? 'its own code, one piece in the queue behind another' : by === 'queued' ? `time in the queue of the loop, behind ${c}`
-        : by === 'gc' ? 'garbage collection' : by === 'recorder' ? 'perfly itself, not the program' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
+        : by === 'gc' ? 'garbage collection' : by === 'recorder' ? 'the work of perfly itself, not of the program' : by === 'unknown' ? 'time that the recording cannot explain' : by === 'timer' ? `a timer${c ? ` (${c})` : ''}` : by === 'lock' || by === 'pool' || by === 'threadpool' ? `a wait for the ${by === 'threadpool' ? 'thread pool' : `${by} ${c}`}`
         : by === 'shared' || by === 'request' || by === 'process' ? `a wait for work of ${c}` : `a wait for ${CAUSE_TEXT[by]}${c ? ` (${c})` : ''}`;
       const text = who ? `inside ${who}, which it calls: ${what}` : what, e = parts.get(text);
       const at = x.in.length ? x.in[x.in.length - 1] : i;
@@ -123,6 +133,16 @@ export function analyze(rec: Recording) {
     }
     return prs = out.sort((x, y) => Math.abs(y.both - y.alone[0] - y.alone[1]) - Math.abs(x.both - x.alone[0] - x.alone[1]));
   };
+  /** The roots of one name that can be compared, and how many cannot. */
+  const sort = (name: string) => {
+    const x = { in: [] as Id[], out: { failed: 0, open: 0, nested: 0 } };
+    rec.roots.forEach((r, i) => {
+      if (r.name !== name) return;
+      let up = r.parent ?? -1; for (let k = 0; k < 100 && up >= 0 && rec.roots[up].name !== name; k++) up = rec.roots[up].parent ?? -1;
+      if (r.t1 < 0) x.out.open++; else if (r.failed) x.out.failed++; else if (up >= 0 && up !== i) x.out.nested++; else x.in.push(i);
+    });
+    return x;
+  };
   return {
     headline, pairs,
     rec, graph: g,
@@ -131,13 +151,17 @@ export function analyze(rec: Recording) {
     ledger: of, ledgers, culprit, groups,
     /** The ledger of a root with each call that another recorded process answered opened: that root's own segments in its place. */
     deep: (i: Id): Deep[] => deep(of(i), r => of(r), [], g),
+    /** Where the time of the whole recording is: code by CPU, and calls for files and commands. */
+    whole: (): Whole => wh ??= whole(g),
+    /** Where the CPU time of the whole recording is, in every kind of code. */
+    hot: (): Hot => ho ??= hot(g),
     blame: () => bl ??= blame(g, ledgers()),
     /** Each stretch in which one culprit held a thread while others were ready, by time waited. Their sum is the loop part of `blame()`. */
     stalls: (): Stall[] => st ??= stalls(g, ledgers()),
-    /** The slow 5% of the roots of one name against the middle. Failed and unfinished roots are left out. `ids`: only these roots. */
-    cohort: (name: string, ids?: Id[]): Cohort => cohort(name, (ids ?? rec.roots.map((_, i) => i)).flatMap((i): CohortItem[] => {
+    /** One set of roots of one name against another: the slowest 5% against the middle, or the sets that the caller picks. Left out: roots
+     *  that failed or did not end, and a root that another of the same name began, since its time is a part of that one's. */
+    cohort: (name: string, sets?: Sets): Cohort => cohort(name, sort(name).in.map((i): CohortItem => {
       const r = rec.roots[i];
-      if (!r || r.name !== name || r.t1 < 0 || r.failed) return [];
       const L = of(i), parts: Record<string, Record<string, number>> = {}, inner: Record<string, Record<string, number>> = {};
       for (const s of L.segs) {
         const p = parts[s.cause] ??= {}, k = culprit(s); p[k] = (p[k] ?? 0) + s.t1 - s.t0;
@@ -146,9 +170,15 @@ export function analyze(rec: Recording) {
         const q = inner[s.cause] ??= {};
         for (const x of deep({ ...L, segs: [s] }, of, [], g)) { if (!x.in.length && !x.wire) continue; const key = x.wire ? '\ntransit' : `${rec.roots[x.in[x.in.length - 1]].name}\n${x.cause}`; q[key] = (q[key] ?? 0) + x.t1 - x.t0; }
       }
-      return [{ root: i, elapsed: r.t1 - r.t0, totals: L.totals, parts, inner, attrs: r.attrs }];
-    })),
+      return { root: i, elapsed: r.t1 - r.t0, totals: L.totals, parts, inner, attrs: r.attrs };
+    }), sets),
+    /** Why roots of one name are not in `cohort`. */
+    left: (name: string) => sort(name).out,
     findings: (opts?: { replays?: number }): Finding[] => opts ? findings(g, ledgers(), R.replay, opts) : fs ??= findings(g, ledgers(), R.replay),
+    /** What was asked for many times. A list apart from `findings()`: its rank is by calls, and the findings stay as they are. */
+    again: (): Asked => ag ??= again(g),
+    /** Times of each thread in which its code can be on the path of these roots, and the recording does not know it. */
+    maybe: (ids: Id[]) => maybe(g, ids.map(i => of(i))),
     replay: (changes: Change[]): Replay => R.replay(changes),
     replayer: R,
     /** How far the unchanged replay of a root is from its recorded time: `off` in microseconds, `share` of that time. */

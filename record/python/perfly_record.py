@@ -29,6 +29,11 @@ import perfly_vars
 clock = time.perf_counter_ns
 _sleep = time.sleep
 OFF = min((time.time_ns() - clock() for _ in range(5)))  # turns the clock into nanoseconds since the epoch
+if sys.platform == 'darwin':  # the sampler needs it. In a busy program its thread would get the GIL for each step of the import only after 5 ms.
+    try:
+        import ctypes  # noqa: F401
+    except ImportError:
+        pass
 START = (clock() + OFF) // 1000
 OUT = os.environ.get('PERFLY_OUT', '')
 VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
@@ -39,6 +44,42 @@ PARENT = os.getppid()  # now, because it can end first
 FIRST = not os.environ.get('PERFLY_ROOT') and os.environ.setdefault('PERFLY_FIRST', str(PID)) == str(PID)
 SAMPLE_S = float(os.environ.get('PERFLY_SAMPLE_MS') or 5) / 1000
 MAX_NODES = int(os.environ.get('PERFLY_MAX_NODES') or 2_000_000)
+SWITCHES = """PYTHONOPTIMIZE PYTHONDEBUG PYTHONINSPECT PYTHONUNBUFFERED PYTHONVERBOSE PYTHONCASEOK PYTHONDONTWRITEBYTECODE PYTHONHASHSEED PYTHONINTMAXSTRDIGITS PYTHONIOENCODING
+PYTHONNOUSERSITE PYTHONFAULTHANDLER PYTHONTRACEMALLOC PYTHONPROFILEIMPORTTIME PYTHONASYNCIODEBUG PYTHONMALLOC PYTHONMALLOCSTATS PYTHONCOERCECLOCALE PYTHONDEVMODE PYTHONUTF8 PYTHONSAFEPATH
+PYTHONWARNDEFAULTENCODING PYTHONNODEBUGRANGES PYTHONPERFSUPPORT PYTHON_PERF_JIT_SUPPORT PYTHON_CPU_COUNT PYTHON_FROZEN_MODULES PYTHON_COLORS PYTHON_BASIC_REPL PYTHON_DISABLE_REMOTE_DEBUG
+PYTHON_GIL PYTHON_THREAD_INHERIT_CONTEXT PYTHON_CONTEXT_AWARE_WARNINGS PYTHON_JIT PYTHON_TLBC PYTHONWARNINGS PYTHONPATH PYTHONHOME PYTHONPLATLIBDIR PYTHONPYCACHEPREFIX PYTHONUSERBASE
+PYTHONBREAKPOINT PYTHONSTARTUP PYTHONEXECUTABLE""".split()
+X_SWITCHES = """dev utf8 faulthandler showrefcount showalloccount tracemalloc int_max_str_digits importtime pycache_prefix warn_default_encoding no_debug_ranges frozen_modules perf perf_jit cpu_count
+gil tlbc thread_inherit_context context_aware_warnings disable_remote_debug disable-remote-debug lazy_imports""".split()
+WORDS = 'on off true false yes no default random ignore error always once utf8 utf-8 warn debug malloc malloc_debug pymalloc pymalloc_debug mimalloc mimalloc_debug'.split()
+
+
+def note_settings():
+    """What changes the speed of the same code. A variable can hold a path or a secret, so only the switches that Python documents are read, and a value is kept only when it is a
+    number or a known word. Any other value leaves its name and a mark of 24 bits, which tells two values apart and does not give them back. `by`: the runtime and its flags."""
+    marks, settings = {}, {}
+
+    def value(name, v):
+        if v.isascii() and v.isdigit() and len(v) < 10 or v.lower() in WORDS:
+            return v
+        h = 0x811c9dc5
+        for b in os.fsencode(v):
+            h = (h ^ b) * 0x01000193 & 0xffffffff
+        marks[name] = f'{h >> 24 ^ h & 0xffffff:06x}'
+        return '(not stored)'
+    here = os.path.dirname(os.path.abspath(__file__))
+    for k in SWITCHES:
+        v = os.environ.get(k, '')
+        if k == 'PYTHONPATH':
+            v = os.pathsep.join(p for p in v.split(os.pathsep) if os.path.abspath(p) != here)
+        if v:
+            settings[k] = value(k, v)
+    by = [f'Python {sys.version.split()[0]}', *(['-' + 'O' * sys.flags.optimize] if sys.flags.optimize else []),
+          *(f'-X {k}' if v is True else f'-X {k}={value(f"-X {k}", v)}' for k, v in sys._xoptions.items() if k in X_SWITCHES)]
+    return {'by': ' '.join(by), 'settings': settings, 'marks': marks}
+
+
+NOTED = note_settings()
 MIN_WAIT = 100  # microseconds: a shorter blocking call stays part of the run
 OFF_CPU = '(off CPU)'
 HEADER = 'x-perfly-root'
@@ -71,7 +112,7 @@ roots = []
 resources = []       # [name or None, site, fallback name, kind, capacity]
 open_holds = {}      # hold id -> [resource, entry]
 strings = {}         # type names
-ios = {}             # (kind, detail) -> id
+ios = {}             # (kind, detail, pid of the child) -> id
 stacks = {}          # (code id, instruction, ...) innermost first -> id
 SKIP, STOP = object(), object()
 codes = {}           # code id -> code, which keeps the id valid; SKIP for the recorder's own code, STOP where a stack ends
@@ -261,8 +302,9 @@ def text(s):
     return strings.setdefault(s, len(strings))  # a lost race only repeats an id, and dump() reads by id of the string kept
 
 
-def io_id(kind, detail):
-    key = (kind, detail)
+def io_id(kind, detail, pid=-1):
+    """`pid`: the child of a wait. All waits for one child, for its end or for its next output, are one wait, not steps that could run together."""
+    key = (kind, detail, pid)
     i = ios.get(key)
     if i is None:
         with lock:
@@ -564,7 +606,7 @@ def waited(ts, t0, kind, type_, io=-1, settled=-1, settler=-1, settler_root=CMD,
             f = f.f_back
         attrs = {'blocks_loop': 1, 'site': f'{f.f_code.co_filename}:{f.f_lineno}'}
         if what:
-            attrs['kind'], attrs['detail'] = what
+            attrs['kind'], attrs['detail'] = what[:2]
         if hold >= 0:
             attrs['hold'] = hold
         spans.append((type_, root, ts.node, t0, t1, attrs))
@@ -614,7 +656,8 @@ def blocking(kind, type_, detail, parks=False):
                 ts.hide = False
                 try:
                     if (clock() + OFF) // 1000 - t0 >= MIN_WAIT:
-                        n = waited(ts, t0, IO, type_, (kind, detail(a, k)))
+                        what = detail(a, k)  # a text, or a text and the pid of the child that it waits for
+                        n = waited(ts, t0, IO, type_, (kind, what) if isinstance(what, str) else (kind, *what))
                         if ts.got and n is not None:
                             ts.got[2] = n
                 except Exception as e:
@@ -2089,16 +2132,46 @@ def hook_subprocess(m):
                 if not sampling[0]:
                     start_sampler()
                 line, parts = command(a[0] if a else k['args'])
+                for f in (self.stdout, self.stderr):
+                    f = getattr(getattr(f, 'buffer', f), 'raw', f)
+                    if type(f).__name__ == 'Pipe':
+                        f.pid = self.pid
                 children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERFLY_OUT')))
             except Exception as e:
                 gap(f'{h}: {e!r}')
         return __init__
 
     def what(a, k):
-        return children.get(a[0].pid, ('a child process',))[0]
+        return children.get(a[0].pid, ('a child process',))[0], a[0].pid
     patch(h, P, '__init__', init)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
+    attempt(h, hook_pipes, h, m, what)
+
+
+def hook_pipes(h, m, what):
+    """A read from the pipe of a child waits for the child. The file is C code that nobody can patch, so Popen opens a subclass of it."""
+    io = m.io
+    reads = blocking('child', 'subprocess', what)
+
+    class Pipe(io.FileIO):
+        pid = -1
+        readinto = reads(io.FileIO.readinto)
+        read = reads(io.FileIO.read)
+        readall = reads(io.FileIO.readall)
+
+    class IO:
+        """The module io, as subprocess sees it."""
+        def __getattr__(self, name):
+            return getattr(io, name)
+
+        def open(self, file, mode='r', buffering=-1, *a, **k):
+            if mode != 'rb' or not isinstance(file, int) or a or k:
+                return io.open(file, mode, buffering, *a, **k)
+            raw = Pipe(file)
+            return raw if buffering == 0 else io.BufferedReader(raw, buffering if buffering > 1 else io.DEFAULT_BUFFER_SIZE)
+    m.io = IO()
+    patched.setdefault(h, []).append((m, 'io', io))
 
 
 # ---------------------------------------------------------------- network and databases
@@ -2550,8 +2623,6 @@ def resident():
 def sampler(wake, gone):
     me = _thread.get_ident()
     try:
-        if wake.acquire(True, SAMPLE_S):
-            return
         try:
             cpu = thread_clock()
         except Exception as e:
@@ -2872,7 +2943,10 @@ def write(unread):
         key = (i, line_at(code, lasti))
         if key not in frame_at:
             frame_at[key] = len(frames)
-            frames.append({'name': code.co_qualname, 'file': code.co_filename, 'line': key[1], 'kind': frame_kind(code.co_filename)})
+            f = {'name': code.co_qualname, 'file': code.co_filename, 'line': key[1], 'kind': frame_kind(code.co_filename)}
+            if code.co_name.startswith('<') and code.co_name != '<module>':
+                f['def'] = code.co_firstlineno
+            frames.append(f)
         return frame_at[key]
 
     def stack_of(s, off=0):
@@ -2898,8 +2972,10 @@ def write(unread):
         o = {'kind': KINDS[r[KIND]], 'type': names.get(r[TYPE], ''), 'init': r[INIT], 'creator': at.get(r[CREATOR], -1), 'trigger': at.get(r[TRIGGER], -1),
              'root': root(r[ROOTCOL]), 'stack': stack_of(r[STACK]), 'settled': r[SETTLED], 'settler': at.get(r[SETTLER], -1), 'delay': r[DELAY]}
         if r[IOCOL] in io_names:
-            kind, detail = io_names[r[IOCOL]]
+            kind, detail, pid = io_names[r[IOCOL]]
             o['io'] = {'kind': kind, 'detail': detail}
+            if pid >= 0:
+                o['io']['child'] = pid
             if r[DONE] >= 0:
                 o['io']['done'] = r[DONE]
         if r[HOLD] in hold_at:
@@ -2916,13 +2992,13 @@ def write(unread):
         out_roots.append({'kind': r.kind, 'name': r.name, 't0': r.t0, 't1': r.t1, 'first': at.get(r.first, -1), 'last': at.get(r.last, -1),
                           'failed': bool(r.failed), 'attrs': r.attrs, 'parent': -1})
     for pid, (line, is_python) in children.items():
-        if is_python and not os.path.exists(os.path.join(OUT, f'proc-{pid}.json')):
+        if is_python and not any(os.path.exists(os.path.join(OUT, f'proc-{pid}.json{z}')) for z in ('', '.gz')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
     perfly_vars.stop()
     if perfly_vars.failed[0]:
         gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
     out = {
-        'pid': os.getpid(), 'ppid': PARENT, 'argv': sys.orig_argv, 'start': START, 'end': end, 'gaps': list(gaps),
+        'pid': os.getpid(), 'ppid': PARENT, 'argv': sys.orig_argv, **NOTED, 'start': START, 'end': end, 'gaps': list(gaps),
         'parents': {str(k): v for k, v in parents.items()},
         'messages': {k: [(m[0], m[1], at.get(m[2], -1), *m[3:]) for m in list(v)] for k, v in messages.items()},
         'threads': [{'name': ts.name or f'thread {ts.tid}', 'pid': os.getpid(), 'runtime': 'python', 'loop': ts.isloop} for ts in states],

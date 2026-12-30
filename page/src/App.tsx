@@ -40,15 +40,16 @@ export default function App() {
 }
 
 function Bar() {
-  const r = () => zoomed() ? shown() : undefined;
+  /* What changed reads the whole recordings, so it shows no filter. */
+  const r = () => zoomed() && !comparing() ? shown() : undefined;
   return <header class="bar">
     <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="3" fill="var(--ink)" /><rect x="3" y="4" width="4" height="2" fill="var(--c-work)" /><rect x="6" y="7" width="6" height="2" fill="var(--c-blocked)" /><rect x="10" y="10" width="3" height="2" fill="var(--c-outside)" /></svg>
     <strong class="title cut">{data.rec.meta.title}</strong>
     <span class="sub num">{many(evs().filter(e => !stepMode() || e.step).length, noun(1))} in {ms(data.rec.meta.end)}</span>
     <Show when={slowness() > 1.25}><span class="flag" onPointerMove={e => tip(e, () => <>A fixed piece of work took {slowness().toFixed(2)} times as long as on the quiet machine. Shares hold, but times are too long.</>, 280)} onPointerLeave={hideTip}>Machine busy: {slowness().toFixed(1)}×</span></Show>
     <span class="grow" />
-    <Show when={at('k')}>{k => <button class="chip" aria-label={`Remove ${k()}`} onClick={() => go({ k: undefined })}><span class="cut">Only {k()}</span><Cross /></button>}</Show>
-    <Show when={group()}>{g => <button class="chip" aria-label="Remove the color" onClick={() => go({ c: undefined })}><i class="dot" style={{ background: P()[g()] }} /><span class="cut">Only {GROUP_TEXT[g()].split(':')[0].toLowerCase()}</span><Cross /></button>}</Show>
+    <Show when={!comparing() && at('k')}>{k => <button class="chip" aria-label={`Remove ${k()}`} onClick={() => go({ k: undefined })}><span class="cut">Only {k()}</span><Cross /></button>}</Show>
+    <Show when={!comparing() && group()}>{g => <button class="chip" aria-label="Remove the color" onClick={() => go({ c: undefined })}><i class="dot" style={{ background: P()[g()] }} /><span class="cut">Only {GROUP_TEXT[g()].split(':')[0].toLowerCase()}</span><Cross /></button>}</Show>
     <Show when={r()}>{r => <button class="chip num when" aria-label="Show the whole time" onClick={() => go({ t: undefined })}><span>{ms(r()[0])} to {ms(r()[1])}</span><Cross /></button>}</Show>
     <Show when={data.compare}><Seg of={[['before', 'Before'], ['after', 'After']]} on={isBefore() ? 'before' : 'after'} pick={w => switchTo(w as 'before' | 'after')} /><button class="btn" classList={{ on: at('v') === 'compare' }} aria-pressed={at('v') === 'compare'} onClick={() => go({ v: at('v') === 'compare' ? undefined : 'compare', r: undefined, x: undefined, s: undefined, z: undefined })}>What changed</button></Show>
     <button class="btn" classList={{ on: isOpen() }} aria-pressed={isOpen()} onClick={() => go({ y: isOpen() ? 'off' : undefined }, 'replace')}>Inspector</button>

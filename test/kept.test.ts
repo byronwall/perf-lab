@@ -1,13 +1,16 @@
 // A program that keeps known amounts. The sizes come from the program: a text of n letters takes n + 16 bytes, and a number with a fraction takes 8.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { load } from '../src/load.ts';
+import { gunzipSync, gzipSync } from 'node:zlib';
+import { load, packFiles } from '../src/load.ts';
 import type { ByType } from '../src/recording.ts';
 import { heapsRead, recorderEnv } from '../src/run.ts';
+import { buildPage } from './build.ts';
 
 const PROGRAM = `const text = (n, c) => Buffer.alloc(n, c).toString();
 export const rows = Array.from({ length: 100 }, (_, i) => ({ row: i + 0.5, secret: text(9_984, 'zq' + i + ' ') }));
@@ -138,4 +141,62 @@ test('named jobs in `node -e`, which has no known context, do not lose the recor
   const rec = load(out), job = rec.roots.find(r => r.name === 'Job'), next = rec.roots.find(r => r.name === 'Next');
   assert.ok(job && job.t1 - job.t0 >= 58_000 && !job.failed);
   assert.equal(rec.nodes[rec.nodes[next!.first].creator].root, -1);
+});
+
+/** What `why` does with a program: how it ended, what it said, and the files it left. `stop`: ends it once it says "up". */
+async function why(options: string[], code: string, stop?: (p: ChildProcess) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly why-')), out = join(dir, 'rec'), file = join(dir, 'p.mjs'); writeFileSync(file, code); let said = '';
+  try {
+    const p = spawn(process.execPath, ['src/cli.ts', 'why', ...options, '--out', out, '--', process.execPath, file], { stdio: ['ignore', 'pipe', 'inherit'], detached: true }); // a group of its own, as in a terminal
+    p.stdout!.on('data', d => { if (!said.includes('up\n') && `${said}${d}`.includes('up\n')) stop?.(p); said += d; });
+    const [status, signal] = await once(p, 'close') as [number | null, string | null]; return { end: status ?? signal, said, files: readdirSync(out).map(f => f.replace(/\d+/, 'N')).sort() };
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+test('why: a command has a heap snapshot only when asked, a server that is stopped has one, and no page is written or named as written', async () => {
+  buildPage();
+  const plain = await why([], 'process.exitCode = 3'); assert.equal(plain.end, 3); assert.ok(!plain.files.some(f => /heap|busy|page/.test(f)), plain.files.join());
+  assert.match(plain.said, /Record again with --heap/); assert.match(plain.said, /Page: +not written. To make and open it: node \S*src\/cli.ts page '.*perfly why-.*' --open/);
+  const asked = await why(['--heap', '--page'], 'globalThis.big = [1.5]'); assert.ok(['heap-N.json', 'page.html'].every(f => asked.files.includes(f)), asked.files.join());
+  const lines = asked.said.split('\n'), at = (r: RegExp) => lines.findIndex(l => r.test(l)); assert.ok(at(/see the last lines/) > 0 && at(/^At the end: it keeps/) > at(/^Asked again/), asked.said);
+  // The server has a child that it ends itself: no snapshot of that one.
+  const server = await why([], `import { spawn } from 'node:child_process'; const c = spawn(process.execPath, ['-e', 'console.log("on"); setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    c.stdout.once('data', () => setTimeout(() => c.kill(), 1200)); c.once('exit', () => { setInterval(() => {}, 1000); console.log('up'); });`, p => process.kill(-p.pid!, 'SIGINT'));
+  assert.equal(server.end, 'SIGINT'); assert.equal(server.files.filter(f => f.startsWith('heap-')).length, 1, server.files.join());
+});
+test('why: a child that is stopped has a snapshot, also when it ended slowly after another signal, or after perfly', async () => {
+  const child = (slow: string, then: string) => `import { spawn } from 'node:child_process'; const c = spawn(process.execPath, ['-e', 'console.log("on"); ${slow} setInterval(() => {}, 1000)'], { stdio: ['ignore', 'pipe', 'inherit'] }); c.stdout.once('data', () => { ${then} });`;
+  const slow = (s: string, ms: number) => `process.on("${s}", () => setTimeout(() => process.exit(0), ${ms}));`, ctrlC = (p: ChildProcess) => process.kill(-p.pid!, 'SIGINT'), heaps = (r: { files: string[] }) => r.files.filter(f => f.startsWith('heap-')).length;
+  const [first, last] = await Promise.all([
+    why([], child(slow('SIGTERM', 1000), `setTimeout(() => { c.kill(); setTimeout(() => console.log('up'), 200); }, 1200); process.on('SIGINT', () => {}); c.once('exit', () => process.exit(0));`), ctrlC),
+    why([], child(slow('SIGINT', 500), `setTimeout(() => console.log('up'), 1200); process.on('SIGINT', () => setTimeout(() => c.kill(), 100)); c.once('exit', () => process.exit(0));`), ctrlC)]);
+  assert.deepEqual([heaps(first), heaps(last)], [2, 2], 'SIGTERM then Ctrl-C, and Ctrl-C then SIGTERM');
+  // The wrapper leaves at once and the server drains for longer than perfly runs.
+  const dir = mkdtempSync(join(tmpdir(), 'perfly drain-')), file = join(dir, 'p.mjs'), out = join(dir, 'rec'), snapshots = () => readdirSync(out).filter(f => f.startsWith('heap-')).length;
+  try {
+    writeFileSync(file, child(slow('SIGTERM', 1500), '')); spawnSync(process.execPath, ['src/cli.ts', 'why', '--seconds', '1.6', '--out', out, '--', process.execPath, file]);
+    for (let i = 0; i < 100 && snapshots() < 2; i++) await new Promise(r => setTimeout(r, 100));
+    assert.equal(snapshots(), 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+test('why: the older page stays until there is a new answer, and a page that is not from perfly always stays', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly page-')), page = join(dir, 'page.html'), run = (code: string, ...o: string[]) => spawnSync(process.execPath, ['src/cli.ts', 'why', ...o, '--out', dir, '--', process.execPath, '-e', code], { encoding: 'utf8' }).stdout;
+  try {
+    buildPage(); run('1', '--page'); assert.ok(existsSync(page)); run('process.kill(process.pid, "SIGKILL")'); assert.ok(existsSync(page)); run('1'); assert.ok(!existsSync(page));
+    writeFileSync(page, 'mine'); assert.match(run('1', '--page'), /No page: .* is not from perfly/); assert.equal(readFileSync(page, 'utf8'), 'mine');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a packed recording reads the same, and packing leaves alone what is still written, what is not ours, and the plain file until the packed one is whole', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly pack-')), at = (f: string) => join(dir, f), files = () => readdirSync(dir).sort();
+  try {
+    execFileSync(process.execPath, ['-e', 'setTimeout(() => {}, 20)'], { env: recorderEnv(dir) });
+    const [name] = files(), whole = readFileSync(at(name)), was = load(dir);
+    writeFileSync(at('proc-1.json'), whole.subarray(0, whole.length >> 1)); writeFileSync(at('proc-2.json'), '{"mine":1}'); writeFileSync(at(`${name}.gz`), 'mine');
+    assert.deepEqual([packFiles(dir).left, files()], [2, ['proc-1.json', 'proc-2.json', name, `${name}.gz`].sort()], 'cut off, and a file of the user in the way');
+    for (const f of ['proc-1.json', 'proc-2.json', `${name}.gz`]) rmSync(at(f));
+    copyFileSync(at(name), at('keep')); assert.equal(packFiles(dir).files, 1); assert.deepEqual(files(), ['keep', `${name}.gz`]);
+    assert.deepEqual(gunzipSync(readFileSync(at(`${name}.gz`))), whole); assert.deepEqual(load(dir), was);
+    // Killed between the two steps: both forms are there, and the process counts once.
+    copyFileSync(at('keep'), at(name)); assert.deepEqual(load(dir), was); writeFileSync(at(`${name}.gz.part`), gzipSync(whole).subarray(0, 900)); assert.deepEqual(load(dir), was);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

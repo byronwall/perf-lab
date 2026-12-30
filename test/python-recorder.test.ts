@@ -237,6 +237,34 @@ if __name__ == '__main__':
   rmSync(out, { recursive: true });
 });
 
+test('a read from the pipe of a child waits for the child: one wait for one child, and a step for each of several', () => {
+  const run = (body: string) => {
+    const out = mkdtempSync(join(tmpdir(), 'perfly-py-')), code = join(out, 'pipe.py');
+    writeFileSync(code, `import subprocess, sys, threading\nP = subprocess.PIPE\n${body}`);
+    const env = { ...process.env, PYTHONPATH: join(repo, 'record/python') }, plain = execFileSync(python, [code], { encoding: 'utf8' });
+    assert.equal(execFileSync(python, [code], { encoding: 'utf8', env: { ...env, PERFLY_OUT: out } }), plain);
+    const a = analyze(load(out)), i = a.rec.roots.findIndex(r => r.parent < 0), L = a.ledger(i); rmSync(out, { recursive: true });
+    return { child: (L.totals.child ?? 0) / (L.t1 - L.t0), first: a.findings().find(f => f.exemplar === i)! };
+  };
+  const one = run(`p = subprocess.Popen([sys.executable, '-c', 'import sys, time\\nfor l in sys.stdin: time.sleep(.15); print(l, end="", flush=True)'], stdin=P, stdout=P, text=True)
+got = threading.Event()
+def reader():
+    for line in p.stdout: print(line, end=''); got.set()
+threading.Thread(target=reader, daemon=True).start()
+for i in range(4): got.clear(); p.stdin.write(f'{i}\\n'); p.stdin.flush(); got.wait()
+p.stdin.close(); p.wait()
+`);
+  assert.ok(one.child > 0.8, `${one.child}`);
+  assert.equal(one.first.kind, 'slow-wait', one.first.title); // not "start its four answers together"
+  const four = run(`for i in range(4): print(subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(.1); print(1)'], stdout=P).stdout.read())
+`);
+  // Its first output, then its end: still one child.
+  const end = run(`p = subprocess.Popen([sys.executable, '-S', '-c', 'import time; time.sleep(.12); print(1, flush=True); time.sleep(.22)'], stdout=P); print(p.stdout.readline(), p.wait())\n`);
+  assert.equal(end.first.kind, 'slow-wait', end.first.title);
+  assert.equal(four.first.kind, 'serial-awaits', four.first.title);
+  assert.ok(four.child > 0.8 && four.first.saving.us > 200_000, `${four.child} ${four.first.saving.us}`);
+});
+
 test('the SDK names jobs, locks and facts, and does nothing without a recorder', () => {
   const out = mkdtempSync(join(tmpdir(), 'perfly-py-')), app = join(repo, 'patients/sdk.py'), path = join(repo, 'sdk/python');
   assert.equal(execFileSync(python, [app], { encoding: 'utf8', env: { ...process.env, PYTHONPATH: path } }), 'ok False\n');

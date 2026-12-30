@@ -2,6 +2,7 @@
 import type { Recording, Id, Us, Hold, Resource } from '../recording.ts';
 
 /** What a root waits for at one instant. `self` is time queued behind the root's own other code; `queued` is behind anything else.
+ *  `recorder` is the work of perfly itself, which `run` does not have: its code between the program's, and the collections that it runs.
  *  `lock`, `pool`, `shared`, `request` and `process` (a message from another process) are waits for another root's work. `io` is I/O of kind `other`. */
 export type Cause = 'run' | 'self' | 'queued' | 'lock' | 'pool' | 'shared' | 'request' | 'process' | 'timer' | 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'io' | 'gc' | 'recorder' | 'unknown';
 export const CAUSES: Cause[] = ['run', 'self', 'queued', 'lock', 'pool', 'shared', 'request', 'process', 'timer', 'net', 'fs', 'db', 'dns', 'child', 'threadpool', 'io', 'gc', 'recorder', 'unknown'];
@@ -48,7 +49,14 @@ export type Graph = {
    *  `ioTypical` when the thread is free (`ioCount` such calls; inferred). 3: one run held the thread from the start of the wait to
    *  its end, so the wait may be all queue (inferred). */
   ioEst: Float64Array; ioHow: Uint8Array; ioTypical: Float64Array; ioCount: Int32Array;
+  /** For each node: the call that made it (an index into `rec.spans`), or -1. See `timedCalls`. */
+  callOf: Int32Array;
+  /** The calls that the recorder timed from the call to its answer, by span: a file call, a query. And the calls that each node made, by start. */
+  timed: Map<Id, Call>; callsBy: Map<Id, Id[]>;
 };
+/** A call that the recorder timed. `run`: the run that made it, or -1. `own`: the call's part of that run, from the call to when it
+ *  gave control back (`Span.back`). A span with no such time is no call here: nothing says which of the next steps are its own. */
+export type Call = { run: Id; own: Us };
 
 const cache = new WeakMap<Recording, Graph>();
 /** A function with no name of its own: a callback written in place, a lambda. */
@@ -74,19 +82,25 @@ export function graph(rec: Recording): Graph {
   const [rnAt, rn] = csr(rec.roots.length, N, i => nodes[i].root);
   const waiters = new Int32Array(N), nodeHold = new Int32Array(N).fill(-1), waiter = new Int32Array(N).fill(-1), settles = new Int32Array(N).fill(-1), callers = new Map<Id, Set<Id>>(), calls = new Set<Id>(), spanOf = new Map<Id, Id>();
   const fn = new Int32Array(rec.frames.length), named = new Map<string, Id>();
-  rec.frames.forEach((f, i) => { const k = `${f.kind}|${f.file}|${f.name}`; fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
+  // Two functions of one file can have one name. A frame with no beginning is a line of the one that begins last before it.
+  const key = (f: Recording['frames'][number]) => `${f.kind}|${f.file}|${f.name}`, defs = new Map<string, Set<number>>();
+  for (const f of rec.frames) if (f.def !== undefined) (defs.get(key(f)) ?? defs.set(key(f), new Set()).get(key(f))!).add(f.def);
+  const which = (f: Recording['frames'][number]) => { const d = defs.get(key(f)); return !d || d.size < 2 ? key(f) : `${key(f)}|${f.def ?? Math.max(...[...d].filter(x => x <= f.line))}`; };
+  rec.frames.forEach((f, i) => { if (f.def === f.line && !NO_NAME.test(f.name) && !named.has(which(f))) named.set(which(f), i); }); // a function is shown where it begins
+  rec.frames.forEach((f, i) => { const k = which(f); fn[i] = NO_NAME.test(f.name) ? i : named.get(k) ?? named.set(k, i).get(k)!; });
   for (const st of rec.stacks) { let last = -1; for (const x of st) if (rec.frames[x].kind === 'own') { const f = fn[x]; if (last >= 0 && last !== f) { (callers.get(f) ?? callers.set(f, new Set()).get(f)!).add(last); calls.add(last); } last = f; } }
   const kids = new Map<Id, Id[]>();
   rec.roots.forEach((r, i) => { if (r.parent != null && r.parent >= 0) (kids.get(r.parent) ?? kids.set(r.parent, []).get(r.parent)!).push(i); });
-  rec.spans.forEach((sp, i) => { if (sp.node >= 0 && !spanOf.has(sp.node)) spanOf.set(sp.node, i); });
+  // A call that a step made while it ran says nothing about the wait before that step.
+  rec.spans.forEach((sp, i) => { const n = sp.node; if (n >= 0 && !spanOf.has(n) && (nrAt[n] === nrAt[n + 1] || sp.t0 < runs[nr[nrAt[n]]].t0)) spanOf.set(n, i); });
   for (let i = 0; i < N; i++) { const nd = nodes[i]; if (nd.trigger >= 0) { waiters[nd.trigger]++; if (waiter[nd.trigger] < 0) waiter[nd.trigger] = i; } if (nd.settler >= 0 && nd.settler !== i && settles[nd.settler] < 0 && nodes[nd.settler].root === nd.root) settles[nd.settler] = i; if (nd.hold != null && nd.hold >= 0) nodeHold[i] = nd.hold; }
   const trAt = starts(runs);
   g = {
     rec, nrAt, nr, trAt, tpAt: starts(pauses), rnAt, rn, waiters, nodeHold, waiter, settles, fn, callers, calls, spanOf, kids, holdNode: new Int32Array(0),
     resources: rec.resources.map(r => ({ ...r, inferred: false, site: -1 })), holds: rec.holds.slice(),
-    resHolds: [], resEnd: [], handover: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
+    resHolds: [], resEnd: [], handover: new Map(), callOf: new Int32Array(0), timed: new Map(), callsBy: new Map(), ioEst: new Float64Array(0), ioHow: new Uint8Array(N), ioTypical: new Float64Array(N), ioCount: new Int32Array(N), turns: threads.map((_, t) => trAt[t] < trAt[t + 1] && runs[trAt[t]].turn >= 0),
   };
-  linkHolds(g); ioEnds(g); threadPool(g); handovers(g);
+  linkHolds(g); ioEnds(g); threadPool(g); handovers(g); timedCalls(g);
   g.holdNode = new Int32Array(g.holds.length).fill(-1);
   for (let i = 0; i < N; i++) if (nodeHold[i] >= 0) g.holdNode[nodeHold[i]] = i;
   const by: number[][] = g.resources.map(() => []);
@@ -148,6 +162,14 @@ export function spot(g: Graph, stack: Id, wait = false): { frame: Id; text: stri
 export const where = (g: Graph, n: Id): string => n < 0 ? '' : spot(g, stackOf(g, n), g.rec.nodes[n].kind === 'timer' || g.rec.nodes[n].kind === 'io')?.text ?? '';
 /** A sample that is not work: the thread was off the CPU. */
 export const offCpu = (rec: Recording, stack: Id): boolean => { const s = rec.stacks[stack]; return !!s?.length && rec.frames[s[s.length - 1]].name === '(off CPU)'; };
+
+/** How long the recorder itself had a thread between a and b. */
+export function recorderIn({ recorder }: Recording, thread: Id, a: Us, b: Us): Us {
+  let lo = 0, hi = recorder.length, us = 0;
+  while (lo < hi) { const m = (lo + hi) >> 1, x = recorder[m]; if (x.thread < thread || (x.thread === thread && x.t <= a)) lo = m + 1; else hi = m; }
+  for (; lo < recorder.length && recorder[lo].thread === thread && recorder[lo].t - recorder[lo].us < b; lo++) us += Math.min(recorder[lo].t, b) - Math.max(recorder[lo].t - recorder[lo].us, a);
+  return us;
+}
 
 /** The last run of node n that starts before t. */
 export function runBefore(g: Graph, n: Id, t: Us): Id {
@@ -265,6 +287,36 @@ export function runOfRoot(g: Graph, root: Id, t: Us): Id {
     for (let j = Math.max(i - 1, g.trAt[th]); j < Math.min(i + 2, g.trAt[th + 1]); j++) if (runs[j].t0 <= t && t <= runs[j].t1 && nodes[runs[j].node].root === root) return j;
   }
   return -1;
+}
+
+/** Is code of a node at t a step of a timed call? What the call made and what runs after its answer is code of the program. */
+export const inStep = (g: Graph, n: Id, t: Us): boolean => { const c = g.callOf[n]; return c >= 0 && g.rec.spans[c].t1 > t; };
+
+/** Which nodes a timed call made. A call such as `readFile` is many steps of the runtime: four jobs for the thread pool, and a
+ *  callback and some promise steps for each. They are the call, not code of the program: with no call, none of them runs.
+ *  The call made the nodes that its run made from the call until it gave control back, and all that those
+ *  made before the call ended. The code that awaits the call goes on after its end, so it is never inside. */
+function timedCalls(g: Graph) {
+  const { nodes, runs, spans } = g.rec, N = nodes.length, of = g.callOf = new Int32Array(N).fill(-1), by = g.callsBy;
+  spans.forEach((s, i) => { if (s.attrs.io !== undefined && s.back !== undefined && s.node >= 0 && s.node < N && s.t1 > s.t0) { const l = by.get(s.node); if (l) l.push(i); else by.set(s.node, [i]); } });
+  if (!by.size) return;
+  for (const [n, l] of by) {
+    l.sort((a, b) => spans[a].t0 - spans[b].t0);
+    for (const i of l) { const s = spans[i], r = runHolding(g, n, s.t0); g.timed.set(i, { run: r, own: r < 0 ? 0 : Math.max(0, Math.min(s.back!, runs[r].t1, s.t1) - s.t0) }); }
+  }
+  const one = (n: Id): Id => {
+    const nd = nodes[n], c = nd.creator, l = c >= 0 ? by.get(c) : undefined;
+    if (l) {
+      let lo = 0, hi = l.length;
+      while (lo < hi) { const m = (lo + hi) >> 1; if (spans[l[m]].t0 <= nd.init) lo = m + 1; else hi = m; }
+      const i = lo ? l[lo - 1] : -1, call = i >= 0 ? g.timed.get(i)! : undefined;
+      if (call && call.run >= 0 && nd.init <= spans[i].t0 + call.own) return i;
+    }
+    const p = c >= 0 ? of[c] : -1;
+    return p >= 0 && nd.init <= spans[p].t1 ? p : -1;
+  };
+  // A node comes after the node that made it, in nearly every recording. Where not, go again until nothing changes.
+  for (let pass = 0, again = true; again && pass < 4; pass++) { again = false; for (let n = 0; n < N; n++) if (of[n] < 0) { const i = one(n); if (i >= 0) { of[n] = i; again ||= pass > 0 || nodes[n].creator > n; } } }
 }
 
 /** An I/O callback that came while its thread was busy says little about the I/O: the answer may have been there long before.

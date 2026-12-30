@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load } from '../src/load.ts';
-import { allocators, keeps, memory } from '../src/memory.ts';
+import { allocators, keeps, memory, outside } from '../src/memory.ts';
 import { recorderEnv } from '../src/run.ts';
 import type { Recording } from '../src/recording.ts';
 
@@ -52,7 +52,7 @@ test('memory: what each event allocated, what the heap held, and who allocated i
   } finally { rmSync(out, { recursive: true, force: true }); }
 });
 
-const blank = { meta: { end: 1000 }, roots: [], nodes: [], runs: [], samples: [], allocs: [], frames: [], stacks: [], kept: [] };
+const blank = { meta: { end: 1000 }, roots: [], nodes: [], runs: [], samples: [], recorder: [], allocs: [], frames: [], stacks: [], kept: [] };
 /** A recording by hand: heaps in MB, read at each time, and full collections that left so much. */
 function hand(threads: { read: [number, number][]; left: [number, number][] }[]) {
   return memory({
@@ -102,4 +102,26 @@ test('memory: the snapshots at the end are the last points of what stays, and sa
   const after = (ms: number) => make([], [], [snapshot(7, 40, E), snapshot(8, 30, 3e5)], 0, [{ thread: 0, t0: 0, t1: 3e5 + ms * 1e3 }]).k.total;
   assert.deepEqual([after(500), after(20)], [45e6, 80e6]);
   assert.equal(make([], [], [snapshot(7, 40, 2e5), snapshot(8, 30, 3e5)], 5e5).k.total, 80e6);
+});
+
+test('memory: RAM that native code or WebAssembly takes is told, with the function that took it, and a large heap is not', () => {
+  const run = (body: string) => {
+    const out = mkdtempSync(join(tmpdir(), 'perfly-memory-'));
+    try {
+      const file = join(out, 'program.mjs');
+      writeFileSync(file, `const sleep = ms => new Promise(r => setTimeout(r, ms)), kept = [];\n${body}\nfor (let i = 0; i < 5; i++) { grow(); await sleep(5); }`);
+      execFileSync(process.execPath, [file], { env: recorderEnv(out) }); const rec = load(out), x = outside(rec);
+      return x && { grew: x.grew / 1e6, buffers: x.buffers / 1e6, by: rec.frames[x.frame]?.name };
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  };
+  const x = run('function grow() { const m = new WebAssembly.Memory({ initial: 800 }); new Uint8Array(m.buffer).fill(1); kept.push(m); }')!; // 52 MB each
+  assert.ok(x && x.grew > 200 && x.grew < 400 && x.buffers > 200, JSON.stringify(x)); assert.equal(x.by, 'grow');
+  assert.equal(run('function grow() { kept.push(Array.from({ length: 5_000_000 }, (_, i) => i + 0.5)); }'), undefined); // 40 MB each, on the heap
+  // A worker grows its heap by 300 MB in one step, and can tell it only after the step. The main thread sees the RAM grow before.
+  const at = (thread: number, t: number, rss: number, held: number) => ({ thread, t, rss: rss * 1e6, heap: held * 1e6, held: held * 1e6, buffers: 0 }), thread = { name: '', pid: 1, runtime: 'node', loop: true };
+  const of = (last: number) => outside({ threads: [thread, thread], samples: [], stacks: [], frames: [], nodes: [], runs: [], memory: [at(0, 0, 60, 10), at(1, 1, 70, 10), at(0, 2, 200, 10), at(0, 3, 360, 10), at(1, 4, 370, last), at(0, 5, 370, 10)] } as unknown as Recording);
+  assert.equal(of(310), undefined); assert.ok(of(10)!.grew > 250e6);
+  // What came before a worker began is known, also when the worker begins with a large heap.
+  const late = outside({ threads: [thread, { ...thread, name: 'worker 1' }], samples: [], stacks: [], frames: [], nodes: [{ type: 'WORKER', init: 3, creator: 0 }], runs: [{ node: 0, thread: 0 }], memory: [at(0, 0, 60, 10), at(0, 2, 270, 10), at(0, 4, 320, 10), at(1, 5, 320, 50)] } as unknown as Recording);
+  assert.ok(late!.grew >= 200e6 && late!.grew < 230e6);
 });

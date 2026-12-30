@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { load } from '../src/load.ts';
 import { allocators, keeps, memory } from '../src/memory.ts';
 import { names } from '../src/declared.ts';
-import { record } from '../src/run.ts';
+import { heapsRead, record } from '../src/run.ts';
 import type { Recording } from '../src/recording.ts';
 
 /** An event that keeps what it makes, every 150 ms. */
@@ -18,7 +18,7 @@ for (let k = 0; k < 25; k++) { await root('save', async () => { await sleep(1); 
 
 test('the collections that perfly runs are its own, stay within the budget, and cut the samples in slices without a gap', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-slices-')), file = join(dir, 'program.mjs'), out = join(dir, 'out'); writeFileSync(file, GROWS); let rec: Recording;
-  try { assert.equal(await record([process.execPath, file], { out }), 0); rec = load(out); } finally { rmSync(dir, { recursive: true, force: true }); }
+  try { assert.equal(await record([process.execPath, file], { out, heap: true }), 0); await heapsRead(out); rec = load(out); } finally { rmSync(dir, { recursive: true, force: true }); }
 
   // The collections that perfly ran. They are no work of the program, no run is in one, and what they left says that it grows.
   const m = memory(rec), ours = rec.pauses.filter(p => p.ours), end = rec.meta.end; assert.ok(ours.length >= 2);

@@ -1,5 +1,5 @@
 /** Replays off the main thread. It holds its own copy of the recording and runs the same engine. */
-import { analyze, ledger, CAUSE_TEXT, ms, type Analysis, type Change, type Cause, type Limit } from '../../src/engine/index.ts';
+import { analyze, graph, ledger, without, CAUSE_TEXT, ms, type Analysis, type Change, type Cause, type Limit } from '../../src/engine/index.ts';
 import { unpack } from './bytes.ts';
 import { lost } from './lost.ts';
 
@@ -34,7 +34,7 @@ onmessage = async (e: MessageEvent<Uint8Array<ArrayBuffer> | Ask>) => {
     const say = (i?: number): After | undefined => {
       if (i === undefined || out.verdict[i] === 2) return undefined;
       // The ledger gives code that was moved off its thread no thread.
-      const L = ledger(r.recording(), i); return { totals: L.totals, total: L.t1 - L.t0, away: L.segs.reduce((s, x) => s + (x.cause === 'run' && x.thread < 0 ? x.t1 - x.t0 : 0), 0) };
+      const rec = r.recording(), L = without(graph(rec), ledger(rec, i)); return { totals: L.totals, total: L.t1 - L.t0, away: L.segs.reduce((s, x) => s + (x.cause === 'run' && x.thread < 0 ? x.t1 - x.t0 : 0), 0) };
     };
     out.after = say(q.after); out.code = say(q.code);
   }

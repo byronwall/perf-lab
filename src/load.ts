@@ -1,20 +1,69 @@
-import { readdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { HeapFile, Id, ProcessFile, Recording } from './recording.ts';
+import { constants, gunzipSync, gzipSync } from 'node:zlib';
+import { isNames, nameFrames } from './names.ts';
+import type { Again, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string; /** Times since the Unix epoch. */ pace?: [number, number][] };
+export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
 
-/** Joins the files of every process of one recording. */
-export function load(folder: string): Recording {
-  const files = readdirSync(folder).filter(f => /^proc-.*\.json$/.test(f)).sort();
+/** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
+export function ours(folder: string, f: string): boolean {
+  if (isNames(folder, f)) return true;
+  if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^proc-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json\.gz(\.part)?$|^busy-\d+(\.tmp)?$|^stopping$/.test(f)) return false;
+  let fd; const b = Buffer.alloc(1024);
+  try {
+    fd = openSync(join(folder, f), 'r'); let head = b.subarray(0, readSync(fd, b, 0, 1024, 0)); if (/\.gz/.test(f)) head = gunzipSync(head, { finishFlush: constants.Z_SYNC_FLUSH }); // only its start
+    return (f === 'stopping' ? /^$/ : f.startsWith('busy') ? /^\d*$/ : /^\{"(pid|kept|failed|nothing)":/).test(head.toString('latin1', 0, 16));
+  } catch { return false; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** The files of the processes, as the recorder wrote them or packed. When a process has both, the packing was cut off, and the first one counts. */
+function filesOf(folder: string): string[] {
+  const all = readdirSync(folder).filter(f => /^proc-.*\.json(\.gz)?$/.test(f) && ours(folder, f)), key = (f: string) => f.replace(/\.gz$/, '');
+  return all.filter(f => !f.endsWith('.gz') || !all.includes(key(f))).sort((a, b) => key(a) < key(b) ? -1 : 1);
+}
+/** Whether the recorder in this process wrote its file. */
+export const wrote = (folder: string, pid: number | undefined) => ['', '.gz'].some(z => existsSync(join(folder, `proc-${pid}.json${z}`)));
+
+/** Makes the files of a recording about 12 times smaller. A file that a process still writes, or that cannot be packed, stays as it is. In bytes: what was packed, and what it is now. */
+export function packFiles(folder: string): { files: number; left: number; was: number; is: number } {
+  const sum = { files: 0, left: 0, was: 0, is: 0 };
+  for (const f of readdirSync(folder)) {
+    if (!/^proc-.*\.json$/.test(f) || !ours(folder, f)) continue;
+    const file = join(folder, f), part = `${file}.gz.part`;
+    if (existsSync(`${file}.gz`) && !ours(folder, `${f}.gz`)) { sum.left++; continue; } // not ours to replace
+    try {
+      const raw = readFileSync(file); JSON.parse(raw.toString()); // a file that is still written does not parse
+      const small = gzipSync(raw); writeFileSync(part, small, { mode: statSync(file).mode });
+      if (!gunzipSync(readFileSync(part)).equals(raw)) throw new Error('not the same');
+      renameSync(part, `${file}.gz`); rmSync(file); sum.files++; sum.was += raw.length; sum.is += small.length;
+    } catch { sum.left++; try { rmSync(part, { force: true }); } catch {} }
+  }
+  return sum;
+}
+
+/** What each process wrote, with its name in the recording. */
+function read(folder: string): [string, ProcessFile][] {
+  const files = filesOf(folder), text = (f: string): string => {
+    try { const b = readFileSync(join(folder, f)); return (f.endsWith('.gz') ? gunzipSync(b) : b).toString(); } catch (e) { if (f.endsWith('.gz') || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return text(`${f}.gz`); } // packed since the folder was listed
+  };
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
+  return files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]);
+}
+/** The processes as they were recorded, with places in the code that ran and not in its source. */
+export const processesOf = (folder: string): ProcessFile[] => read(folder).map(([, p]) => p);
+
+/** Joins the files of every process of one recording. Without `heaps`, it leaves out what the snapshots and the variables of Python say. */
+export function load(folder: string, heaps = true): Recording {
+  const processes = read(folder);
   const info: RunInfo = existsSync(join(folder, 'run.json')) ? JSON.parse(readFileSync(join(folder, 'run.json'), 'utf8')) : { title: folder, command: '', date: '', machine: '' };
-  const processes = files.map((f): [string, ProcessFile] => [f.slice(5, -5), JSON.parse(readFileSync(join(folder, f), 'utf8'))]), zero = Math.min(...processes.map(([, p]) => p.start));
-  const heaps = new Map<string, HeapFile>(); for (const [key] of processes) { const file = join(folder, `heap-${key}.json`); if (existsSync(file)) heaps.set(key, JSON.parse(readFileSync(file, 'utf8'))); }
-  const cut = without(processes, new Map([...heaps].flatMap(([key, h]) => 'kept' in h && h.kept.walk ? [[key, h.kept.walk.took]] : []))), rec = merge(processes, info, cut);
+  nameFrames(folder, processes.map(([, p]) => p));
+  const files = new Map<string, HeapFile>(), zero = Math.min(...processes.map(([, p]) => p.start));
+  for (const [key] of processes) { const file = join(folder, `heap-${key}.json`); if (existsSync(file)) files.set(key, JSON.parse(readFileSync(file, 'utf8'))); }
+  const cut = without(processes, new Map([...files].flatMap(([key, h]) => 'kept' in h && h.kept.walk ? [[key, h.kept.walk.took]] : []))), rec = merge(processes, info, cut);
   let next = 0;
-  for (const [key, p] of processes) {
-    const h = heaps.get(key), root = next; next += p.roots.length; if (!h) continue; // `root`: where the events of this process begin
+  if (heaps) for (const [key, p] of processes) {
+    const h = files.get(key), root = next; next += p.roots.length; if (!h) continue; // `root`: where the events of this process begin
     if ('kept' in h) rec.kept.push({ ...h.kept, variables: h.kept.variables.map(v => ({ ...v, ...(v.lengths ? { lengths: v.lengths.map(([t, n]): [number, number] => [cut.at(key, t) - zero, n]) } : {}), ...(v.counts ? { counts: { ...v.counts, steps: v.counts.steps.map(([n, a, r]): [Id, number, number] => [n < 0 ? n : n + root, a, r]) } } : {}) })), end: cut.at(key, p.end) - zero }); else if ('failed' in h) rec.meta.gaps.push(`What is on the heap of process ${key} is not known: ${h.failed}`);
   }
   return rec;
@@ -52,7 +101,7 @@ function joined(parts: Part[]) {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo, cut = without(files, new Map())): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([key, p]) => cut.at(key, p.end))) - zero;
-  const out: Recording = { meta: { ...info, end, gaps: [], pace: info.pace?.map(([t, us]) => [t - zero, us] as [number, number]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], kept: [] };
+  const out: Recording = { meta: { ...info, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];
@@ -64,18 +113,20 @@ export function merge(files: [string, ProcessFile][], info: RunInfo, cut = witho
     for (const [k, t, n, pipe] of p.messages?.sent ?? []) (sent.get(k) ?? sent.set(k, []).get(k)!).push({ pid: p.pid, t: at(t), node: id('node', n), pipe });
     for (const [k, t, n] of p.messages?.got ?? []) got.push({ key: k, pid: p.pid, t: at(t), node: id('node', n) });
     for (const t of p.threads) out.threads.push(t);
+    for (const [ref, i] of Object.entries(p.refs ?? {})) rootAt.set(`${key}:${ref}`, i + o.root);
     p.roots.forEach((r, i) => { rootAt.set(`${key}:${i}`, i + o.root); if (r.kind === 'command') rootAt.set(`${key}:command`, i + o.root); if (p.parents[i]) wants.push([i + o.root, p.parents[i]]); out.roots.push({ ...r, t0: at(r.t0), t1: at(r.t1), first: id('node', r.first), last: id('node', r.last), parent: -1 }); });
     for (const n of p.nodes) out.nodes.push({ ...n, init: at(n.init), settled: at(n.settled), creator: id('node', n.creator), trigger: id('node', n.trigger), settler: id('node', n.settler), root: id('root', n.root), stack: id('stack', n.stack), ...(n.hold === undefined ? {} : { hold: id('hold', n.hold) }), ...(n.io?.done === undefined ? {} : { io: { ...n.io, done: at(n.io.done) } }) });
     for (const r of p.runs) out.runs.push({ ...r, node: id('node', r.node), thread: id('thread', r.thread), t0: at(r.t0), t1: at(r.t1) });
     out.resources.push(...p.resources);
     for (const h of p.holds) out.holds.push({ ...h, resource: id('resource', h.resource), root: id('root', h.root), stack: id('stack', h.stack), request: at(h.request), grant: at(h.grant), release: at(h.release) });
     for (const g of p.pauses) out.pauses.push({ ...g, before: g.before ?? -1, after: g.after ?? -1, thread: id('thread', g.thread), t0: at(g.t0), t1: at(g.t1) });
-    for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1) });
+    for (const s of p.spans) out.spans.push({ ...s, root: id('root', s.root), parent: id('span', s.parent), node: id('node', s.node), t0: at(s.t0), t1: at(s.t1), ...(s.t1 === p.end ? { atEnd: true } : {}), attrs: only(s.attrs, key), ...(s.stack === undefined ? {} : { stack: id('stack', s.stack) }), ...(s.back === undefined ? {} : { back: at(s.back) }) });
     for (const f of p.frames) out.frames.push(f);
     for (const s of p.stacks) out.stacks.push(s.map(f => f + o.frame));
     for (const s of p.samples) if (!cut.inside(key, s.t)) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
-    for (const m of p.memory) if (!cut.inside(key, m.t)) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
-    for (const x of p.allocs) out.allocs.push({ ...x, stack: id('stack', x.stack), t0: at(x.t0), t1: at(x.t1) });
+    for (const s of p.recorder ?? []) if (!cut.inside(key, s.t)) out.recorder.push({ ...s, thread: id('thread', s.thread), t: at(s.t) });
+    for (const m of p.memory ?? []) if (!cut.inside(key, m.t)) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const x of p.allocs ?? []) out.allocs.push({ ...x, stack: id('stack', x.stack), t0: at(x.t0 ?? p.start), t1: at(x.t1 ?? p.end) }); // an older recording has one slice
   }
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
@@ -99,8 +150,15 @@ export function merge(files: [string, ProcessFile][], info: RunInfo, cut = witho
   }
   out.nodes.forEach((n, i) => { if (n.creator === i) n.creator = -1; }); // no step can cause itself: the walk back would not end
   const order = (a: { thread: Id; t0: number }, b: { thread: Id; t0: number }) => a.thread - b.thread || a.t0 - b.t0;
-  out.runs.sort(order); out.pauses.sort(order); out.samples.sort((a, b) => a.thread - b.thread || a.t - b.t); out.memory.sort((a, b) => a.thread - b.thread || a.t - b.t);
+  out.runs.sort(order); out.pauses.sort(order); for (const l of [out.samples, out.recorder]) l.sort((a, b) => a.thread - b.thread || a.t - b.t); out.memory.sort((a, b) => a.thread - b.thread || a.t - b.t);
   return out;
+}
+
+/** The version of a file and the key of a command are numbers of one process. With its name they are one thing in the recording. */
+function only(a: Span['attrs'], key: string): Span['attrs'] {
+  if (a?.io === 'fs' && a.v !== undefined) return { ...a, v: `${key}.${a.v}` };
+  if (a?.io === 'child' && a.key !== undefined) return { ...a, key: `${key}.${a.key}` };
+  return a;
 }
 
 export function saveInfo(folder: string, info: RunInfo) { writeFileSync(join(folder, 'run.json'), JSON.stringify(info, null, 1) + '\n'); }

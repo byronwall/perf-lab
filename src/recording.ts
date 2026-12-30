@@ -20,6 +20,8 @@ export type Recording = {
   stacks: Id[][];
   /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
   samples: Sample[];
+  /** When the recorder's own work took the thread, from samples. It is in no sample above. Only the recorder for Node tells it: see `Meta.apart`. Sorted by thread, then t. */
+  recorder: Omit<Sample, 'stack'>[];
   /** Sorted by thread, then t. */
   memory: Memory[];
   /** What made objects on the heap, in slices of the recording. Sampled, so the bytes are an estimate. */
@@ -28,22 +30,29 @@ export type Recording = {
   kept: Kept[];
 };
 
+export type Again = { cwd: string; args: string[] };
 export type Meta = {
   title: string;
   command: string;
   date: string;
+  /** The arguments of `perfly` that made the recording, without `--out`, `--page` and `--open`, and the folder it ran in. */
+  again?: Again;
   /** Length of the recording. */
   end: Us;
   machine: string;
+  /** For each process: its program, and what it noted. */
+  noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
   gaps: string[];
   /** How many Python processes did not read what their module variables hold: a child that ends by itself does not, because its parent can wait for it. */
   unread?: number;
-  /** How long one fixed piece of work took at each time, in microseconds. Longer means that the machine was busy or slow. */
-  pace?: [Us, number][];
+  /** The recorder of at least one process told how long its own work took. Absent: that time is not known, and it is in the code of the program. */
+  apart?: true;
+  /** How long two fixed pieces of work took at each time, in microseconds: a loop with numbers, and one that makes objects. Longer means that the machine was busy or slow. An older recording has only the loop. */
+  pace?: [t: Us, loop: number, made?: number][];
 };
 
-export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser'; /** The main loop, or a worker. */ loop: boolean };
+export type Thread = { name: string; pid: number; runtime: 'node' | 'python' | 'browser' | 'native'; /** Native: a thread of the pool of the system. It can take one job after another between two samples, so who gave it a job is never certain. */ pool?: true; /** The main loop, or a worker. */ loop: boolean };
 
 /** The thing a person waits for: a request, a click, a command, a job. */
 export type Root = {
@@ -58,11 +67,20 @@ export type Root = {
   last: Id;
   failed: boolean;
   attrs: Record<string, string | number>;
+  /** In a page: how many requests it sent. Its waits do not say that, for two can wait for one request, and nobody waits for some. */
+  sent?: number;
   /** The root that caused this one from another process. */
   parent: Id;
 };
 
 export type IoKind = 'net' | 'fs' | 'db' | 'dns' | 'child' | 'threadpool' | 'other';
+
+/** The end of the detail of a wait of a native pool thread whose work no record ties to one thread. Its creator is the work that the thread did before, which is a guess: the ledger marks all before it. */
+export const GUESS = 'the path before it is a guess [inferred]';
+/** In a gap: what comes after it, up to the last sentence, is what the person can do to see more. */
+export const TO_RECORD = 'To see inside: ';
+/** The innermost frame of a native sample in which the kernel worked for the thread and the thread made no call to it: mostly the first touch of new memory. */
+export const NEW_MEMORY = 'new memory: the kernel gives the page';
 
 /** One async step: a thing that is created, may wait, and then runs. */
 export type Node = {
@@ -84,7 +102,7 @@ export type Node = {
   /** For a timer: its delay. */
   delay: Us;
   /** For I/O. `detail` is a SQL text, a file, a host and path, or a command. */
-  io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us };
+  io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us; /** The child process whose pipe is read. All reads of one child wait for that child. */ child?: number };
   /** The grant this node waited for. */
   hold?: Id;
 };
@@ -101,12 +119,12 @@ export type Pause = { thread: Id; kind: 'gc' | 'gil'; t0: Us; t1: Us; detail: st
   /** perfly caused it: the full collection at the end of a slice of the allocation sampler, with all the time that it held the thread. No run is in it.
    *  It is never the program's work, but what it left on the heap is a real reading. */ ours?: true };
 /** A named part, from the SDK or from a library the recorder knows. */
-export type Span = { name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number> };
-export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys' };
+export type Span = { atEnd?: boolean; name: string; root: Id; parent: Id; node: Id; t0: Us; t1: Us; attrs: Record<string, string | number>; /** Where the call was made. The recorder for Node has it. */ stack?: Id; /** For a call that the recorder timed: when it gave control back to the code that made it. */ back?: Us };
+export type Frame = { name: string; file: string; line: number; kind: 'own' | 'lib' | 'sys'; /** Where the function begins, when the recorder knows it. `line` can be one that ran: always for a lambda or a generator expression of Python, and for a step of Node. */ def?: number; /** Only in the file of a process: it finds the place in a source map. */ col?: number };
 export type Sample = { thread: Id; t: Us; us: Us; stack: Id };
 
 /** Bytes at one moment. `rss`: what the whole process has in RAM. For Python on macOS this is its footprint, which also has what macOS compressed. `heap`: what the objects of this thread take. `buffers`: what they keep outside of the heap. -1: not known. */
-export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number };
+export type Memory = { thread: Id; t: Us; rss: number; heap: number; buffers: number; /** What V8 took from the system for that heap, also where no object is now. */ held?: number };
 /** `t0` to `t1`: the slice of the sampler in which they were made. */
 export type Alloc = { stack: Id; bytes: number; t0: Us; t1: Us };
 
@@ -165,11 +183,17 @@ export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** 
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
 
-/** What one process writes: `proc-<pid>.json` in the recording's folder. The same shape, with times in microseconds since the
+/** What one process writes: `proc-<pid>.json` in the recording's folder. perfly compresses it afterwards, to `proc-<pid>.json.gz`. The same shape, with times in microseconds since the
  *  Unix epoch and ids that count within this file. `load.ts` joins the files. `parents` names each root's parent as "pid:index",
  *  which a child reads from the environment variable PERFLY_ROOT or the request header `x-perfly-root`. */
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept'> & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+/** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
+ *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
+export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Python: the process that started it. */ ppid?: number;
   /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */
   messages?: { sent: [string, Us, Id, number][]; got: [string, Us, Id][] } };
+
+/** One word of a shell command. */
+export const quote = (w: string) => /^[\w@%+:,./-][\w@%+=:,./-]*$/.test(w) ? w : `'${w.replaceAll("'", `'\\''`)}'`;

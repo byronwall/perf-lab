@@ -1,10 +1,11 @@
 /** The recorder must not change a program: the output and the end are the same with it and without it. */
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, test } from 'node:test';
+import { analyze } from '../src/engine/index.ts';
 import { load } from '../src/load.ts';
 
 const end = (cmd: string[]) => new Promise<{ status: number | null; signal: string | null; stdout: string }>(ok => {
@@ -75,4 +76,41 @@ for (const [what, body] of Object.entries({ fails: "throw new Error('no')", 'giv
   assert.ok(rec.nodes.some(n => n.stack >= 0 && rec.stacks[n.stack].some(f => rec.frames[f].name === name)));
   assert.deepEqual(rec.meta.gaps, []);
 });
+});
+
+test('statements of node:sqlite have their line, a loop of one is one span, and a write between two reads ends a repeat', async () => {
+  const out = mkdtempSync(join(tmpdir(), 'perfly-same-'));
+  await end(['node', 'src/cli.ts', 'why', '--no-heap', '--out', out, '--', 'node', '-e', `const { DatabaseSync } = require('node:sqlite'), db = new DatabaseSync(':memory:'); db.exec('create table t (v int)');
+    const add = db.prepare('insert into t values (?)'), sum = db.prepare('select sum(v) from t'), n = db.prepare('select count(*) from t');
+    function fill() { for (let i = 0; i < 500; i++) add.run(i); } function total() { return sum.get(); }
+    fill(); for (let i = 0; i < 9; i++) { n.get(); add.run(i); } for (let i = 0; i < 9; i++) total();`]);
+  const rec = load(out), fills = rec.spans.filter(s => s.attrs.times === 500);
+  assert.deepEqual(fills.map(s => rec.frames[rec.stacks[s.stack!].at(-1)!].name), ['fill']);
+  const { findings } = analyze(rec).again();
+  assert.deepEqual(findings.map(f => [f.whats, f.most]), [[['select sum(v) from t'], 9]]);
+  assert.match(findings[0].evidence[0].text, /The call is in total /);
+});
+
+test('a command ends with its own last step, not with one of the recorder, and its longest piece of code is not called useless', async () => {
+  // After a file read, Node tells the recorder about garbage collection in a step that comes after the last one of the program. A program
+  // with no wait ends before the step that the recorder asked for at the start. In a worker that prints, Node has steps of its own at the end,
+  // on another port than the one that the program gives it. A gc observer of the program shares the step of the recorder's. What V8 compiles is ready behind the code, and nobody knows since when.
+  const step = 'function step() { let l = []; for (let i = 0; i < 4e6; i++) { l.push({ i, s: "x" + i }); if (l.length > 5000) l = []; } }', read = "require('node:fs').readFile(__filename, () => { step(); });";
+  for (const [what, body] of Object.entries({ sync: 'step();', read, worker: `const { Worker, isMainThread } = require('node:worker_threads'); if (isMainThread) new Worker(__filename); else ${read.replace('step();', 'step(); console.log(1);')}`,
+    port: "const { Worker, MessageChannel, isMainThread, workerData } = require('node:worker_threads'); if (isMainThread) { const { port1, port2 } = new MessageChannel(); new Worker(__filename, { workerData: port2, transferList: [port2] }); port1.postMessage(1); } else workerData.once('message', () => { step(); });",
+    observer: "const wait = setTimeout(() => {}, 5000); new PerformanceObserver((l, me) => { me.disconnect(); clearTimeout(wait); step(); }).observe({ entryTypes: ['gc'] }); setImmediate(() => { new Array(3e6).fill({}); gc(); });",
+    stopped: 'setInterval(() => {}, 50);',
+    compile: 'WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => {}); setImmediate(() => { step(); });' })) {
+    const out = mkdtempSync(join(tmpdir(), 'perfly-end-')), file = join(out, 'program.cjs');
+    try {
+      writeFileSync(file, `${step} ${body}`); await end(['node', 'src/cli.ts', 'why', '--no-heap', ...(what === 'stopped' ? ['--seconds', '1'] : []), '--out', join(out, 'rec'), '--', 'node', '--expose-gc', file]);
+      const a = analyze(load(join(out, 'rec'))); assert.equal(a.rec.roots.length, what === 'worker' || what === 'port' ? 2 : 1);
+      if (what === 'stopped') assert.equal(a.rec.nodes[a.rec.roots[0].last].type, 'Timeout'); else if (what !== 'compile') { // the start of a worker can take longer than its code
+        const long = a.rec.runs.filter(r => a.rec.roots.length < 2 || a.rec.roots.every(R => R.first !== r.node)).reduce((x, y) => y.t1 - y.t0 > x.t1 - x.t0 ? y : x), all = long.t1 - long.t0;
+        const code = a.ledger(a.rec.nodes[long.node].root).segs.filter(s => s.cause === 'run' || s.cause === 'gc').reduce((us, s) => us + Math.max(0, Math.min(s.t1, long.t1) - Math.max(s.t0, long.t0)), 0);
+        assert.ok(all > 20_000 && code > 0.95 * all, `${what}: ${code} of ${all} us`);
+      }
+      assert.deepEqual(a.findings().filter(f => f.kind === 'off-path-cpu'), [], what);
+    } finally { rmSync(out, { recursive: true, force: true }); }
+  }
 });

@@ -1,8 +1,8 @@
 /** The ledger of one root: segments that tile its elapsed time, each with one cause and one culprit.
  *  It walks back from the end of the root. At each instant the root waits for the one thing that, traced back from the end, came last.
  *  So the segments are also the critical path. */
-import type { Recording, Id, Us, Known } from '../recording.ts';
-import { inQueue, DUST, graph, ready, pieces, holders, runBefore, runHolding, runAfter, firstRun, type Graph, type Cause } from './graph.ts';
+import { GUESS, type Recording, type Id, type Us, type Known } from '../recording.ts';
+import { inStep, inQueue, DUST, graph, ready, pieces, holders, recorderIn, runBefore, runHolding, runAfter, firstRun, spot, type Graph, type Cause } from './graph.ts';
 
 export type Culprit = {
   /** The root whose run, hold or work it is. -1 when it has none. */ root: Id;
@@ -18,6 +18,8 @@ export type Seg = {
   /** On unknown time: the callback was ready and its thread ran nothing. The machine gave the thread no CPU, or the runtime ran code
    *  that the recorder does not see. */
   idle?: true;
+  /** The walk came here through a guess (GUESS), so this may not be on the path, and other code of that time may be. */
+  guess?: true;
   /** The node that ran or waited. */
   node: Id;
   /** The thread, for code that ran and for time in a queue. Else -1. */
@@ -30,6 +32,8 @@ export type Seg = {
   span?: readonly [Us, Us];
   /** In a wait for another root: the root that handed over at the end of the wait, and the stack of the node that did so. */
   via?: { root: Id; stack: Id };
+  /** On code of the root: how long the recorder itself worked in it. That time is the segment of cause `recorder` after this one, so the code lasted from t0 to t1 + ours. */
+  ours?: Us;
   known: Known | 'none';
   /** A wait whose end is known only as an interval: this much of it may be time in a busy loop's queue. */
   stall: Us;
@@ -55,6 +59,31 @@ export type Ledger = {
   off: Off[];
 };
 
+/** The ledger with the recorder's own work taken out of the root's code: what ran on the path, and what ran while the path was in the queue
+ *  behind it (`self`). Each segment that has some becomes two: the code, and after it one of cause `recorder` with all of that work, which
+ *  lay anywhere in the time of both (`span`). Time behind the code of another root is not divided. */
+export function without(g: Graph, L: Ledger): Ledger {
+  const { rec } = g; if (!rec.recorder.length) return L;
+  const segs: Seg[] = [], totals = { ...L.totals }; let took = 0, onPath = 0;
+  /** A segment that is the sum of many runs has the part that the recorder had of the root's runs in that time. */
+  const part = (s: Seg, [a, b]: readonly [Us, Us]): Us => {
+    let us = 0, all = 0;
+    for (let i = runAfter(g, s.thread, a); i < g.trAt[s.thread + 1] && rec.runs[i].t0 < b; i++) { const r = rec.runs[i], x = Math.max(r.t0, a), y = Math.min(r.t1, b); if (y > x && rec.nodes[r.node].root === s.by.root) { all += y - x; us += recorderIn(rec, s.thread, x, y); } }
+    return all ? Math.round((s.t1 - s.t0) * us / all) : 0;
+  };
+  for (const s of L.segs) {
+    const ours = (s.cause === 'run' || s.cause === 'self') && !s.via && s.thread >= 0 ? s.span ? part(s, s.span) : recorderIn(rec, s.thread, s.t0, s.t1) : 0;
+    if (!ours) { segs.push(s); continue; }
+    const cut = s.t1 - ours; took += ours; totals[s.cause]! -= ours; if (s.cause === 'run') onPath += ours;
+    if (cut > s.t0) segs.push({ ...s, t1: cut, ...(s.span ? {} : { ours }) });
+    segs.push({ ...s, t0: cut, cause: 'recorder', span: s.span ?? [s.t0, s.t1], known: 'inferred' });
+  }
+  if (!took) return L;
+  totals.recorder = (totals.recorder ?? 0) + took; for (const c of ['run', 'self'] as const) if (!totals[c]) delete totals[c];
+  let cpu = L.cpu; for (let i = g.rnAt[L.root]; i < g.rnAt[L.root + 1]; i++) for (let j = g.nrAt[g.rn[i]]; j < g.nrAt[g.rn[i] + 1]; j++) { const r = rec.runs[g.nr[j]], a = Math.max(r.t0, L.t0), b = Math.min(r.t1, L.t1); if (b > a) cpu -= recorderIn(rec, r.thread, a, b); }
+  return { ...L, segs, totals, cpu: Math.max(cpu, L.cpuOnPath - onPath), cpuOnPath: L.cpuOnPath - onPath };
+}
+
 type Via = { cause: Cause; root: Id; stack: Id; resource: Id };
 const ioCause = (k: string): Cause => k === 'other' ? 'io' : k as Cause;
 export const waitCause = (g: Graph, n: Id): Cause => { const nd = g.rec.nodes[n]; return nd.kind === 'timer' ? 'timer' : nd.io ? ioCause(nd.io.kind) : 'unknown'; };
@@ -64,7 +93,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
   const g = graph(rec), { nodes, runs } = rec, R = rec.roots[rootId];
   const open = R.t1 < 0 || end !== undefined, t1 = end ?? (R.t1 < 0 ? rec.meta.end : R.t1);
   const rev: Seg[] = [], joins: { t: Us; run: Id }[] = [], kids = g.kids.get(rootId);
-  let n = R.last, t = t1, stop = R.t0, via: Via | undefined;
+  let n = R.last, t = t1, stop = R.t0, via: Via | undefined, guess = false;
   const stack: { n: Id; stop: Us; via: Via | undefined }[] = [];
 
   /** Adds [a, t] and moves t back to a. */
@@ -73,6 +102,7 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     const root = node >= 0 ? nodes[node].root : -1;
     const s: Seg = { t0: a, t1: t, cause, node, thread, root, by, known, stall };
     if (via && cause !== 'recorder') { s.doing = cause; s.cause = via.cause; s.via = { root: via.root, stack: via.stack }; if (by.resource < 0) by.resource = via.resource; if (known === 'measured' && via.resource >= 0) s.known = 'inferred'; }
+    if (guess) { s.guess = true; if (s.known === 'measured') s.known = 'inferred'; }
     rev.push(s); t = a;
   };
   const own = (node: Id): Culprit => ({ root: node >= 0 ? nodes[node].root : -1, node, stack: node >= 0 ? nodes[node].stack : -1, resource: -1 });
@@ -138,7 +168,14 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       if (K.t1 > Math.max(a, lo) && K.t1 < t && K.t0 >= a - 1000 && nodes[node].io && (nodes[node].io!.kind === 'net' || nodes[node].io!.kind === 'child')) { onThread(K.t1, node, th, -1, 1); lo = t; break; }
     }
     const stall = lo < t ? pieces(g, th, Math.max(lo, a), t).reduce((s, p) => s + (p.kind ? p.t1 - p.t0 : 0), 0) : 0;
-    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : g.ioHow[node] > 1 ? 'inferred' : 'measured', stall);
+    // Nothing says when a file call ended while its thread was busy. Where that thread ran the root's own code, and not the steps of a
+    // call, the time stays when the call is gone: it is time behind that code, at most.
+    if (stall && g.callOf[node] >= 0) for (const p of pieces(g, th, Math.max(lo, a), t).reverse()) if (p.kind === 1 && p.t1 - p.t0 >= DUST && nodes[runs[p.id].node].root === nodes[node].root && !inStep(g, runs[p.id].node, p.t0)) {
+      put(p.t1, waitCause(g, node), node, -1, own(node), 'bound', t - p.t1);
+      put(p.t0, 'self', node, th, own(runs[p.id].node), 'bound');
+    }
+    const rest = Math.min(stall, Math.max(0, t - Math.max(lo, a)));
+    put(a, waitCause(g, node), node, -1, own(node), stall ? 'bound' : g.ioHow[node] > 1 ? 'inferred' : 'measured', rest);
   };
   /** Adds [a, t] as a wait for hold h, split at each change of who had the resource. The culprit is the holder that lets go next. */
   const held = (a: Us, node: Id, h: Id) => {
@@ -207,6 +244,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       const q = nd.root >= 0 && g.nr[g.nrAt[n]] !== r ? runBefore(g, n, run.t0) : -1;
       if (q >= 0 && runs[q].t1 > floor) { wait(Math.min(runs[q].t1, t), n, run.thread, lo); seen.delete(n); continue; }
       wait(floor, n, run.thread, lo);
+      // A thread of a native pool that got its work from the kernel: its creator is the work it did before, which is a guess. All that the walk adds from here on is one too.
+      if (nd.io?.detail.endsWith(GUESS)) guess = true;
     }
     else if (nd.kind === 'reaction' && t > floor) {
       // The promise settled after the wait began. Its cause is the run that settled it, back to when the wait began.
@@ -215,6 +254,8 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
       else {
         const v = via ?? foreign(n);
         joins.push({ t, run: r });
+        // Threads run side by side. The one that ended this wait did so when all that it did was done, also what it did before the wait began.
+        if (rec.threads[run.thread].runtime === 'native') { n = s; via = v; continue; }
         stack.push({ n: nd.creator, stop, via });
         n = s; stop = floor; via = v;
         continue;
@@ -264,6 +305,12 @@ export function ledger(rec: Recording, rootId: Id, end?: Us): Ledger {
     off.push({ node: m, cause: waitCause(g, m), t0: nd.init, t1: done, slack: lo < joins.length ? joins[lo].t - done : e <= t1 ? t1 - done : -1 });
   }
   return { root: rootId, t0: R.t0, t1, open, segs, totals, path, joins, cpu, cpuOnPath, off };
+}
+
+/** Waits on the path of a native program that another thread ended, longest first. The path goes on through that thread, so the wait itself is in no segment. */
+export function handed(rec: Recording, L: Ledger): { node: Id; t0: Us; t1: Us; /** Such as `main (a.c:7) waited 733 ms for it`. */ who: string; what: string }[] {
+  const g = graph(rec);
+  return L.joins.flatMap(j => { const { node, thread } = rec.runs[j.run], n = rec.nodes[node]; return rec.threads[thread].runtime === 'native' && n.type.startsWith('waits') ? [{ node, t0: Math.max(n.init, L.t0), t1: j.t, who: spot(g, n.stack, true)?.text || rec.threads[thread].name, what: n.type }] : []; }).sort((a, b) => b.t1 - b.t0 - (a.t1 - a.t0));
 }
 
 /** One line of a ledger for display: segments next to each other with the same cause and culprit, with dust folded in. */

@@ -6,6 +6,7 @@ import { atEnd, size, type Holder, type Keeps } from '../../src/memory.ts';
 import { Head } from './ui.tsx';
 import { mem, Tag } from './memory.tsx';
 import { countedAgent } from './counted.tsx';
+import { checkIt } from './again.ts';
 
 const walkOf = (pid: number) => data.rec.kept.find(k => k.pid === pid)?.walk;
 export const isWalk = (v: Holder) => !!walkOf(v.pid);
@@ -58,4 +59,4 @@ export function Lengths(p: { v: Holder }) {
 export const walkAgentText = (v: Holder, k: Keeps, says: string, inside: string) => [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} held ${size(v.bytes)} at the end of a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that the module variables of the program reach. A size is what sys.getsizeof says. It is not RAM. ${NOT_IN} ${TABLES}${k.n > 1 ? ` ${FORKED}` : ''}${cutShort() ? ` ${WHY_CUT}` : ''}`,
   '', says, ...v.also.map(a => `- ${a.name} in ${a.file}${a.line ? `:${a.line}` : ''} also reaches ${size(a.bytes)} of the same data`), inside,
   ...(v.lengths && grew(v) ? [grew(v)] : []), ...countedAgent(v), ...(v.adds.length ? [`Lines that put something in it: ${v.adds.join(', ')}.`] : []),
-  '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', 'After the change, record again and compare:', `  node src/cli.ts explain ${data.dir}`].join('\n');
+  '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', ...checkIt(data.rec, data.dir)].join('\n');

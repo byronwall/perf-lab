@@ -3,6 +3,7 @@ import { createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { count, data, many, ms, once, pct, threadName } from './data.ts';
 import { atEnd, keeps, placeOf, size, verdict, type Holder, type Keeps } from '../../src/memory.ts';
 import { at, go } from './state.ts';
+import { checkIt } from './again.ts';
 import { cap, Copy, Head, hideTip, Lines, Seg, Some, tip } from './ui.tsx';
 import type { ByType, Inside, TypeRow } from '../../src/recording.ts';
 import { Bar, mem, Tag, Title } from './memory.tsx';
@@ -32,10 +33,10 @@ const says = (v: Holder) => {
 const all = (v: Holder) => v.times > 1 ? `all ${count(v.times)}` : v.also.length ? 'only this one' : 'it';
 const goes = (v: Holder) => { const most = v.frees >= v.bytes * 0.95; return `Clear ${all(v)}, and ${size(v.frees)} goes.${v.frees > v.bytes * 1.05 ? ' That is more than its size: what serves only it goes too.' : ''}${most ? v.also.length ? v.frees >= v.bytes ? ' These see the same data, but only through it:' : ' These also see a part of the same data:' : '' : v.also.length ? ' The rest is also kept elsewhere:' : ' Something with no name keeps the rest too.'}`; };
 const inIt = (v: Holder) => `In it: ${v.inside.map(x => `${KIND[x.kind].toLowerCase()} ×${count(x.n)} ${size(x.bytes)}`).join('; ')}.`;
-const agentText = (v: Holder, k: Keeps) => isWalk(v) ? walkAgentText(v, k, says(v), inIt(v)) : [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} ${k.ended ? 'kept' : 'keeps'} ${size(v.bytes)} at the end of ${k.ended ? 'its process, in' : ''} a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that ${k.n > 1 ? `${k.n} processes keep` : 'the program keeps'}. This is exact, from a heap snapshot.`,
+const agentText = (v: Holder, k: Keeps) => isWalk(v) ? walkAgentText(v, k, says(v), inIt(v)) : [`\`${v.name}\` in ${v.file}${v.line ? `:${v.line}` : ''} ${k.ended ? 'kept' : 'keeps'} ${size(v.bytes)} at the end of ${k.ended ? 'its process, in ' : ''}a recording of \`${data.rec.meta.command}\`: ${pct(v.bytes / k.total)} of the ${size(k.total)} that ${k.n > 1 ? `${k.n} processes keep` : 'the program keeps'}. This is exact, from a heap snapshot.`,
   '', `${v.times > 1 ? `There are ${count(v.times)} such variables, all made at this line. ` : ''}${says(v)} ${goes(v).replace(/:$/, '.')}`, ...v.also.map(a => `- ${a.name} in ${a.file}${a.line ? `:${a.line}` : ''} holds ${size(a.bytes)} of the same data`),
   inIt(v), ...(v.copies ? [`Copies of the same text take ${size(v.copies)}.`] : []), ...(v.adds.length ? [`Lines that put something in it: ${v.adds.join(', ')}.`] : []), `${verdict(k)}.`,
-  '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', 'After the change, record again and compare:', `  node src/cli.ts explain ${data.dir}`].join('\n');
+  '', 'Say if it must keep all of this. If not, give it a limit, or let go of what is not used.', ...checkIt(data.rec, data.dir)].join('\n');
 
 /* ---------- the map ---------- */
 type Box<T> = { v: T; x: number; y: number; w: number; h: number };

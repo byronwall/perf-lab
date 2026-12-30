@@ -8,6 +8,7 @@ import { at, go } from './state.ts';
 import { hidden, loose, model, moments, sampled, whole } from './request.ts';
 import { near } from './near.ts';
 import { CAUSE_OF, doIt, toFix } from './fix.ts';
+import { inclusive } from '../../src/engine/cpu.ts';
 import { fnKey, functions, weigh } from './weights.ts';
 import { CauseTable, Code, Dot, Head, hideTip, Place, RootLink, Some, tip } from './ui.tsx';
 import { allocator, freed, madeIn, seesAllocs } from './memory.tsx';
@@ -36,7 +37,7 @@ export function BlockInfo(p: { i: Id; /** A step of a command: its time, absolut
   const known = () => { const k = best()?.known ?? 'none'; return { measured: 'Measured.', inferred: 'Inferred: the recording proves who, not each instant.', bound: `The end is known only as an interval${best()?.stall ? `: up to ${ms(best()!.stall)} may be time in a queue` : ''}.`, none: 'No recorded event says what ended this wait.' }[k]; };
   /** A timer or a shared call can be older than the event that waits for it. */
   const since = (t: number) => t < L().t0 ? `${ms(L().t0 - t)} before the ${noun(1)}` : ms(t - L().t0);
-  const say = () => { const c = cause(), g = GROUP_OF[c], x = who()[0], n = x ? data.rec.roots[x[0]].name : ''; return g === 'blocked' ? c === 'self' ? 'It was ready, but its own other code ran.' : x ? `It was ready, but ${n} ran.` : 'It was ready, but the thread did something else.' : g === 'held' ? x ? `It waited for something that ${n} had.` : 'It waited for something another had.' : c === 'run' ? 'Its own code ran.' : c === 'gc' ? 'The runtime collected garbage.' : c === 'recorder' ? 'perfly read the heap then. This is not time of the program.' : g === 'outside' ? `It waited for ${CAUSE_TEXT[c] === 'timer' ? 'a timer' : `the ${CAUSE_TEXT[c]}`}.` : 'Nothing recorded says what it waited for.'; };
+  const say = () => { const c = cause(), g = GROUP_OF[c], x = who()[0], n = x ? data.rec.roots[x[0]].name : ''; return g === 'blocked' ? c === 'self' ? 'It was ready, but its own other code ran.' : x ? `It was ready, but ${n} ran.` : 'It was ready, but the thread did something else.' : g === 'held' ? x ? `It waited for something that ${n} had.` : 'It waited for something another had.' : c === 'run' ? 'Its own code ran.' : c === 'gc' ? 'The runtime collected garbage.' : c === 'recorder' ? 'perfly itself worked, or it read the heap. The program does not do this without the recorder.' : g === 'outside' ? `It waited for ${CAUSE_TEXT[c] === 'timer' ? 'a timer' : `the ${CAUSE_TEXT[c]}`}.` : 'Nothing recorded says what it waited for.'; };
   const f = createMemo(() => data.findings.filter(f => f.roots.includes(p.i) && (GROUP_OF[CAUSE_OF[f.kind]] === GROUP_OF[cause()])));
   return <>
     <Show when={!p.step} fallback={p.step!.head()}><div class="kick"><Dot c={cause()} />{CAUSE_TEXT[cause()]}</div></Show>
@@ -52,16 +53,23 @@ export function BlockInfo(p: { i: Id; /** A step of a command: its time, absolut
     <Show when={f().length}><Head t="What would fix it" /><For each={f().slice(0, 4)}>{f => <button class="row fline" onClick={() => toFix(f)}><Dot c={CAUSE_OF[f.kind]} /><span>{doIt(f)}</span></button>}</For></Show>
   </>;
 }
-const weights = () => weigh(S.scope().range);
+const weights = later(() => weigh(S.scope().range));
 /** The user's functions, by what they cost others. The table, the inspector and the overview use these same numbers. */
 const table = later(() => functions(weights()));
+const totals = later(() => inclusive(data.rec, weights()).by);
 const itself = (f: Id) => { const k = fnKey(f); return table().find(x => fnKey(x.f) === k); };
 /** Objects are sampled over the whole recording, with no times. */
 const Made = (p: { f: Id }) => <Show when={seesAllocs() && isOwn(data.rec.frames[p.f]) && allocator(p.f)}>{x => <p><b class="num">{size(x().bytes)}</b> of new objects over the whole recording, {pct(x().share)} of all.</p>}</Show>;
 /** The inspector for a function. */
 export function FrameInfo(p: { f: Id }) {
-  const ws = createMemo(weights), fr = () => data.rec.frames[p.f];
-  const mine = createMemo(() => { if (p.f < 0) return undefined; const k = fnKey(p.f); let all = 0, own = 0, cost = 0, self = 0; const up = new Map<Id, number>(), down = new Map<Id, number>(); for (const [s, w] of ws()) { const st = data.rec.stacks[s] ?? [], i = st.findIndex(f => fnKey(f) === k); if (i < 0) continue; all += w.all; own += w.own; cost += w.cost; if (fnKey(st[st.length - 1]) === k) self += w.all; if (i > 0) up.set(st[i - 1], (up.get(st[i - 1]) ?? 0) + w.all); if (i < st.length - 1) down.set(st[i + 1], (down.get(st[i + 1]) ?? 0) + w.all); } const sort = (m: Map<Id, number>) => [...m].sort((x, y) => y[1] - x[1]); return { all, own, cost, self, me: itself(p.f), up: sort(up), down: sort(down) }; });
+  const fr = () => data.rec.frames[p.f];
+  const mine = createMemo(() => {
+    if (p.f < 0) return;
+    const row = totals().get(fnKey(p.f));
+    const sort = (m?: Map<Id, number>) => [...(m ?? [])].sort((x, y) => y[1] - x[1]);
+    return { all: row?.all ?? 0, own: row?.own ?? 0, dark: row?.dark ?? 0, cost: row?.cost ?? 0,
+      me: itself(p.f), up: sort(row?.up), down: sort(row?.down) };
+  });
   const steps = createMemo(() => { if (p.f < 0) return 0; const k = fnKey(p.f), has = data.rec.stacks.map(s => s.some(f => fnKey(f) === k)); let n = 0; for (const x of data.rec.nodes) if (x.stack >= 0 && has[x.stack] && x.root >= 0) n++; return n; });
   const why = createMemo(() => p.f < 0 ? [] : data.findings.filter(f => f.evidence.some(e => e.frame !== undefined && e.frame >= 0 && fnKey(e.frame) === fnKey(p.f))));
   return <Show when={p.f >= 0 && mine()}>{m => <>
@@ -69,7 +77,7 @@ export function FrameInfo(p: { f: Id }) {
     <Show when={m().all > 0} fallback={<p class="sub">No CPU sample has it on the stack.{steps() ? ` It started ${many(steps(), 'async step')}.` : ''}</p>}>
       <div class="mini3 num"><span class="sub">CPU</span><span class="sub">Own path</span><span class="sub">Made others wait</span><Show when={m().me}>{x => <><b>{ms(x().all)}</b><b>{ms(x().own)}</b><b>{ms(x().cost)}</b></>}</Show></div>
       <Show when={Math.abs(m().all - (m().me?.all ?? 0)) > 100}><p class="sub">With {isOwn(fr()) ? 'your other functions' : 'everything'} that it calls: {ms(m().all)} of CPU, {ms(m().own)} on its own request's path, {ms(m().cost)} of waiting by others.</p></Show>
-      <p class="next">{m().own + m().cost < m().all * 0.05 ? 'A faster version saves nobody any time.' : m().cost > m().own ? 'It costs others more than its own request. Move it off the loop, or cut it into pieces.' : 'It is on the path of the request that runs it. A faster version shows directly.'}</p></Show>
+      <p class="next">{m().own + m().cost < m().all * 0.05 ? m().dark > m().all * 0.02 ? 'It can be on the path, but the recording does not know it. Nothing says if a faster version saves time.' : 'A faster version saves nobody any time.' : m().cost > m().own ? 'It costs others more than its own request. Move it off the loop, or cut it into pieces.' : 'It is on the path of the request that runs it. A faster version shows directly.'}</p></Show>
     <Made f={p.f} />
     <Head t="Code" /><Code f={p.f} />
     <Show when={why().length}><Head t="What would fix it" n={why().length} /><For each={why()}>{f => <button class="row fline" onClick={() => toFix(f)}><Dot c={CAUSE_OF[f.kind]} /><span>{doIt(f)}</span></button>}</For></Show>

@@ -35,4 +35,4 @@ export function unpack<T>(p: Packed): T[] {
   return make(plain, p.size) as T[];
 }
 /** The long lists of a recording, and the column that their other times are near. */
-export const LISTS = { nodes: 'init', runs: 't0', spans: 't0', samples: 't', pauses: 't0', holds: 'request', memory: 't', allocs: 'stack' } as const;
+export const LISTS = { nodes: 'init', runs: 't0', spans: 't0', samples: 't', recorder: 't', pauses: 't0', holds: 'request', memory: 't', allocs: 'stack' } as const;

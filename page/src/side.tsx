@@ -1,7 +1,7 @@
 /** The inspector. It shows the part that is selected, else the event or the fix that is open, else the fixes and the events of what is in view. */
 import { createEffect, createMemo, For, Show, type JSX } from 'solid-js';
 import { a, beside, blamed, count, data, fnName, later, many, ms, noun, pct, placeOf, S, type Totals } from './data.ts';
-import { CAUSE_TEXT, spot, stackOf, type Cause, type Finding, type Seg as Piece } from '../../src/engine/index.ts';
+import { CAUSE_TEXT, hot, spot, stackOf, type Cause, type Finding, type Seg as Piece } from '../../src/engine/index.ts';
 import { eventOf, events, frameOf, type Event } from './events.ts';
 import { colorOf, P } from './look.ts';
 import { at, go, range } from './state.ts';
@@ -9,11 +9,12 @@ import { whole } from './request.ts';
 import { near } from './near.ts';
 import { cap, card, CauseBar, Code, Copy, Dot, Head, Place, RootCard, RootLink, Seg, Some } from './ui.tsx';
 import { BlockInfo, Certain, EventInfo, FrameInfo, ResourceInfo, RootLine } from './info.tsx';
-import { agentText, CAUSE_OF, costAt, doIt, howTo, isExact, savesAll, tenth, toFix, usePrediction, whereIs, words } from './fix.ts';
+import { agentText, CAUSE_OF, costAt, doIt, howTo, saved, savesAll, tenth, thenOf, toFix, usePrediction, whereIs, words } from './fix.ts';
 import { evs, filtered, inView, ofFix, stepMode, chosen, type Ev } from './evs.ts';
 import { open } from './timeline.tsx';
 import { EventBigs, MemoryFacts, MemoryList, memoryMode, memoryPart, MemoryPart, tracked, WhatAllocates } from './memory.tsx';
 import { snapshot } from './kept.tsx';
+import { CpuRows, hasTime, WhereTime } from './time.tsx';
 import { callsOf, versus } from './facts.ts';
 import type { Id } from '../../src/recording.ts';
 
@@ -50,14 +51,15 @@ let kept = { of: '', top: 0 };
 const keepScroll = (el: HTMLDivElement) => { const { of, top } = kept; if (of === listOf()) queueMicrotask(() => { el.scrollTop = top; }); };
 /** Nothing is selected: the fixes, or the events. Both follow the filters. */
 function List() {
-  const mode = () => at('m') === 'events' ? 'events' : at('m') === 'memory' && tracked() ? 'memory' : 'fixes', top = Math.max(1, ...data.findings.map(f => f.saving.us)), max = () => Math.max(1, ...order().slice(0, 200).map(e => e.us));
+  const mode = () => at('m') === 'events' ? 'events' : at('m') === 'memory' && tracked() ? 'memory' : 'fixes', top = Math.max(1, ...data.findings.map(f => f.saving.most?.us ?? f.saving.us)), max = () => Math.max(1, ...order().slice(0, 200).map(e => e.us));
   return <><header class="listhead"><Seg of={[['fixes', `Fixes ${count(fixes().length)}`], ['events', `${cap(noun())} ${count(order().length)}`], ...(tracked() ? [['memory', 'Memory'] as ['memory', string]] : [])]} on={mode()} pick={v => go({ m: v === 'fixes' ? undefined : v, ...v === 'memory' ? { l: 1 } : {} }, 'replace')} />
-    <div class="listcols sub"><span>{mode() === 'fixes' ? 'What to change' : mode() === 'memory' ? memoryMode() === 'kept' ? snapshot()!.ended ? 'At the end of each process' : 'At the end of the recording' : at('t') ? 'In the time that is shown' : 'Over the whole recording' : 'Slowest first'}</span><span>{mode() === 'fixes' ? `Saves, over all ${noun()}` : ''}</span></div></header>
+    <div class="listcols sub"><span>{mode() === 'fixes' ? hasTime() ? 'Where the time went' : 'What to change' : mode() === 'memory' ? memoryMode() === 'kept' ? snapshot()!.ended ? 'At the end of each process' : 'At the end of the recording' : at('t') ? 'In the time that is shown' : 'Over the whole recording' : 'Slowest first'}</span><span>{mode() !== 'fixes' ? '' : !hasTime() ? `Saves, over all ${noun()}` : at('t') ? 'In the time that is shown' : 'Over the whole recording'}</span></div></header>
     <div class="scroll" ref={keepScroll} onScroll={e => { kept = { of: listOf(), top: e.currentTarget.scrollTop }; }}><Show keyed when={listOf()}>{of => <Show when={mode() !== 'memory'} fallback={<MemoryList of={order()} open={open} keep={of} />}><Show when={mode() === 'fixes'} fallback={<Some of={order()} most={24} word={noun()} keep={of}>{e => <button class="row evrow1" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}>
       <span class="cut">{e.name} <span class="sub num">{e.step ? e.n > 1 ? `×${count(e.n)}` : '' : `#${e.root}`}</span></span><Show when={e.step} fallback={<CauseBar totals={a.ledger(e.root).totals} of={max()} h={10} />}><i class="meterbar"><i style={{ width: `${e.us / max() * 100}%`, background: e.cause ? colorOf(e.cause) : P()[e.g] }} /></i></Show><span class="num r">{ms(e.us)}</span></button>}</Some>}>
+      <Show when={hasTime()}><WhereTime /><div class="listcols sub"><span>What to change</span><span>Saves, over all {noun()}</span></div></Show>
       <Show when={fixes().length} fallback={<p class="none">No fix is known for what is in view.</p>}><Some of={fixes()} most={10} word="fixes" keep={of}>{x => <button class="row fixrow" onClick={() => toFix(x.f)}>
         <span class="cmd clamp2">{doIt(x.f)}</span><span class="sub num">{x.n ? `Helps ${many(x.n, noun(1))}${filtered() ? ' in view' : ''}` : 'The recording as a whole'}</span><span class="num r">{savesAll(x.f) || <span class="sub">not known</span>}</span>
-        <i class="meterbar"><i style={{ width: `${x.f.saving.us / top * 100}%`, background: colorOf(CAUSE_OF[x.f.kind]) }} /></i></button>}</Some></Show><Show when={data.rec.meta.gaps.length}><div class="gaps"><Head t="Not seen by the recorder" /><For each={data.rec.meta.gaps}>{g => <p class="sub">{g}</p>}</For></div></Show></Show></Show>}</Show></div></>;
+        <i class="meterbar"><i style={{ width: `${(x.f.saving.most?.us ?? x.f.saving.us) / top * 100}%`, background: meter(x.f) }} /></i></button>}</Some></Show><Show when={data.rec.meta.gaps.length}><div class="gaps"><Head t="Not seen by the recorder" /><For each={data.rec.meta.gaps}>{g => <p class="sub">{g}</p>}</For></div></Show></Show></Show>}</Show></div></>;
 }
 function FixInfo(p: { f: Finding }) {
   const f = p.f, w = whereIs(f), pred = usePrediction(() => f), cost = (e: Ev) => e.step ? e.us : costAt(f, e.root), list = createMemo(() => ofFix(f).sort((x, y) => cost(y) - cost(x)));
@@ -66,8 +68,9 @@ function FixInfo(p: { f: Finding }) {
     <div class="fixhead"><span class="kick"><Dot c={CAUSE_OF[f.kind]} />{cap(CAUSE_TEXT[CAUSE_OF[f.kind]])}</span><h1>{doIt(f)}</h1><Saving f={f} />
       <div class="acts"><Show when={list().length}><button class="btn primary" onClick={example}>Open the example</button></Show><Copy label="Copy for an agent" text={() => agentText(f)} /></div></div>
     <p class="why">{words(f.title)}</p><Show when={howTo(f)}><p class="why">{howTo(f)}</p></Show>
-    <Show when={!stepMode() && pred()}>{v => <><Head t="The example, now and with the fix" /><div class="ba"><span>Now</span><CauseBar totals={v().totals} of={v().now} h={20} /><b class="num r">{ms(v().now)}</b><span>Then</span><Show when={v().then !== undefined} fallback={<span class="sub">{v().wait}</span>}><CauseBar totals={v().after!} away={v().away} of={v().now} h={20} /></Show><b class="num r">{v().then !== undefined ? `${isExact(f) ? '' : '≥ '}${ms(v().then!)}` : ''}</b></div></>}</Show>
-    <Head t="The code" sub={w && <Place f={w.frame} />} /><Show when={w} fallback={<p class="sub">No place in your code is known for this.</p>}><Code f={w!.frame} around={4} /></Show>
+    <Show when={!stepMode() && pred()}>{v => <><Head t="The example, now and with the fix" /><div class="ba"><span>Now</span><CauseBar totals={v().totals} of={v().now} h={20} /><b class="num r">{ms(v().now)}</b><span>Then</span><Show when={v().then !== undefined} fallback={<span class="sub">{v().wait}</span>}><CauseBar totals={v().after!} away={v().away} of={v().now} h={20} /></Show><b class="num r">{v().then !== undefined ? thenOf(f, v().now, v().then!) : ''}</b></div></>}</Show>
+    <Show when={f.cpu}>{c => <><Head t="Where the CPU time is" sub={c() === 'whole' ? 'over the whole recording' : data.rec.roots[f.exemplar]?.kind === 'command' ? 'of this command' : 'in the longest stretch of the example'} /><CpuRows h={c() === 'whole' ? a.hot() : hot(a.graph, c() as Exclude<Finding['cpu'], 'whole'>)} keep={`cpu ${f.id}`} /></>}</Show>
+    <Show when={w || !f.cpu}><Head t="The code" sub={w && <Place f={w.frame} />} /><Show when={w} fallback={<p class="sub">No place in your code is known for this.</p>}><Code f={w!.frame} around={4} /></Show></Show>
     <Show when={f.kind === 'gc'}><WhatAllocates most={5} /></Show>
     <Show when={list().length}><Head t={`${cap(noun())} it helps`} n={list().length} sub="most time lost first" /><Some of={list()} most={6}>{e => <button class="row two" {...e.step ? {} : card(() => <RootCard i={e.root} />)} onClick={() => open(e)}><span class="cut">{e.name} <span class="sub num">{e.step ? '' : `#${e.root}`}</span></span><span class="num">{ms(cost(e))}</span></button>}</Some></Show>
     <Head t="How it is known" /><p>{words(f.how)}</p><Certain c={f.certain} /><Show when={f.limits}><p class="sub">{words(f.limits)}</p></Show>
@@ -96,8 +99,10 @@ function RootParts(p: { i: number }) {
 
 const Back = (p: { to: () => void; children: JSX.Element }) => <button class="btn quiet back" onClick={() => p.to()}><svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 3.5 5 7l3.5 3.5" /></svg><span class="cut">{p.children}</span></button>;
 export const Arrow = (p: { d: string }) => <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d={p.d} /></svg>;
-const Saving = (p: { f: Finding }) => <Show when={p.f.saving.us > 0} fallback={<div class="save"><strong class="none">Not known</strong><span class="sub">what it saves</span></div>}>
-  <div class="save"><div><Show when={savesAll(p.f).startsWith('up to')}><span class="pre">up to </span></Show><strong class="num">{ms(p.f.saving.us)}</strong></div>
+/** The bar of a saving: full color to its low end, and paler to its high end. */
+const meter = (f: Finding) => { const c = colorOf(CAUSE_OF[f.kind]), { us, most } = f.saving, at = most && `${us / most.us * 100}%`; return at ? `linear-gradient(to right, ${c} ${at}, color-mix(in srgb, ${c} 35%, transparent) ${at})` : c; };
+const Saving = (p: { f: Finding }) => <Show when={saved(p.f)} fallback={<div class="save"><strong class="none">Not known</strong><span class="sub">what it saves</span></div>}>
+  <div class="save"><div><Show when={saved(p.f).startsWith('up to')}><span class="pre">up to </span></Show><strong class="num">{saved(p.f).replace('up to ', '')}</strong></div>
     <span class="sub">saved over {many(p.f.roots.length, noun(1))}, all added up{tenth(p.f) ? ', for each 10% off' : ''}</span></div></Show>;
 const nameOf = (i: Id) => data.rec.roots[i].name;
 const top = (t: Totals) => (Object.keys(t) as Cause[]).sort((x, y) => t[y]! - t[x]!)[0] ?? 'unknown';

@@ -1,0 +1,58 @@
+<!doctype html><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,">
+<button id="draw">Draw</button> <button id="once">Once</button> <input id="find" aria-label="Find"> <input id="file" type="file" hidden> <button id="store">Store</button> <button id="press">Press</button> <input id="check" type="checkbox"> <button id="flag">Flag</button> <button id="several">Several</button> <button id="away">Away</button> <div class="frame" style="height:160px"><div class="note" contenteditable style="width:9em;height:2em"></div></div> <button id="later">Later</button> <button id="stream">Stream</button> <button id="ask">Ask</button> <p id="out"></p>
+<script>
+// Each burn has a known length, so the test knows how long each action takes and why.
+const out = document.querySelector('#out'), done = k => { out.textContent = k; setTimeout(() => out.textContent = '', 1300); }; // the word goes away later, and nobody waits for that
+function burn(ms) { const end = performance.now() + ms; while (performance.now() < end); }
+const make = () => { const u = URL.createObjectURL(new Blob([document.querySelector('#worker').textContent], { type: 'text/javascript' })); return new Worker(u); };
+addEventListener('DOMContentLoaded', () => {
+  // Two workers share five pictures. Each gets the next one when it is done.
+  const pool = [make(), make()];
+  document.querySelector('#draw').onclick = () => { let next = 0, left = 5; for (const w of pool) { w.onmessage = m => { if (m.data === 'drawn' && !--left) done('draw'); if (next < 5) w.postMessage(next++); }; w.postMessage(next++); } };
+  // A worker that is stopped as soon as it answers.
+  document.querySelector('#once').onclick = () => { const w = make(); w.onmessage = () => { w.terminate(); done('once'); }; w.postMessage('last'); };
+  // A search box asks the server when the person stops typing.
+  let wait; document.querySelector('#find').oninput = () => { clearTimeout(wait); wait = setTimeout(async () => { const l = await (await fetch('/find')).json(); layRows(l); done('find'); }, 150); };
+  document.querySelector('#file').onchange = async e => { readFile(await e.target.files[0].text()); done('file'); };
+});
+// The browser calls back after a database is open.
+document.querySelector('#store').onclick = () => { indexedDB.open('fixture').onsuccess = () => { sortStore(); done('store'); }; };
+// Works at the press, before the click.
+document.querySelector('#press').onmousedown = () => { openMenu(); done('press'); };
+// One click with two events.
+document.querySelector('#check').onclick = () => burn(50); document.querySelector('#check').onchange = () => { applyFilter(); done('check'); };
+// A loop of frames from the start of the page does the work. Only a variable leads from the click to it.
+let flag = false; const loop = () => { requestAnimationFrame(loop); if (flag) { flag = false; drawScene(); done('flag'); } }; loop(); document.querySelector('#flag').onclick = () => flag = true;
+// Two waits end at once, and only one has work after it. The rest is in steps that no patch knows.
+document.querySelector('#several').onclick = async () => {
+  const quick = (async () => { await fetch('/find'); burn(10); })(), slow = (async () => { await fetch('/find?b'); await scheduler.yield(); parseAnswer(); })(); await Promise.all([quick, slow]);
+  const channel = new MessageChannel(); channel.port1.onmessage = () => { const i = new Image(); i.onload = () => { showImage(); done('several'); }; i.src = 'data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>'; }; channel.port2.postMessage(1);
+};
+// Asks first. Then a worker waits for the server, and nothing in the page shows that it is not done.
+document.querySelector('#away').onclick = () => { if (!confirm('Sure?')) return; const w = new Worker(URL.createObjectURL(new Blob([`onmessage = async () => { await (await fetch('${location.origin}/slow')).text(); const end = performance.now() + 80; while (performance.now() < end); postMessage(1); }`], { type: 'text/javascript' }))); w.onmessage = () => { showAnswer(); w.terminate(); done('away'); }; w.postMessage(1); };
+// A short timer with little work at its end.
+document.querySelector('#later').onclick = () => setTimeout(() => { setText(); done('later'); }, 250);
+// Waits for a stream in the page. An image that has nothing to do with it comes after 100 ms.
+document.querySelector('#stream').onclick = async () => { document.body.append(Object.assign(document.createElement('img'), { src: '/find.svg' })); const s = new CompressionStream('gzip'), w = s.writable.getWriter(); setTimeout(() => { w.write(new Uint8Array(9)); w.close(); }, 260); await new Response(s.readable).arrayBuffer(); setStream(); done('stream'); };
+function setStream() { burn(40); }
+// Asks before it deletes, and shows a picture that the page made itself.
+document.querySelector('#ask').onclick = () => { document.body.append(Object.assign(document.createElement('img'), { src: URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg"/>'], { type: 'image/svg+xml' })) })); if (confirm('Delete it?')) deleteAll(); done('ask'); };
+function deleteAll() { burn(200); }
+function showAnswer() { burn(40); }
+function setText() { burn(8); }
+function sortStore() { burn(110); }
+function openMenu() { burn(130); }
+function applyFilter() { burn(70); }
+function drawScene() { burn(140); }
+function parseAnswer() { burn(60); }
+function showImage() { burn(70); }
+function layRows() { burn(80); }
+function readFile() { burn(90); }
+setInterval(() => {}, 200); // a page is never without a timer
+</script>
+<script type="text/worker" id="worker">
+function burn(ms) { const end = performance.now() + ms; while (performance.now() < end); }
+function shadePicture() { burn(100); }
+function lastPicture() { burn(120); }
+onmessage = async e => { if (e.data === 'last') lastPicture(); else { await createImageBitmap(new ImageData(8, 8)); shadePicture(); } postMessage('drawn'); };
+</script>
