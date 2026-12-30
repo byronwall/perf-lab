@@ -289,7 +289,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     const i = L.root, E = L.t1 - L.t0, name = roots[i].name;
     if (L.open || E <= 0 || server(i)) continue;
     let longest: Seg | undefined;
-    const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us] }>();
+    const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us] }>(), pipes = new Map<number, { us: number; kn: Kn; seg: Seg; nodes: Set<Id> }>();
+    /** One node for all the waits for one child. */
+    const one = (n: Id): Id => { const c = nodes[n]?.io?.child, m = c === undefined ? undefined : pipes.get(c); return m ? m.nodes.values().next().value! : n; };
     for (const s of L.segs) {
       if (s.cause === 'process') continue; // a message from another process: see `workers`
       if (s.via) {
@@ -316,11 +318,16 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       else if (s.cause === 'unknown') hit('unknown', name, i, s, kn1(s));
       else if (s.cause === 'run' && s.root === i) { if (!longest || s.t1 - s.t0 > longest.t1 - longest.t0) longest = s; }
       else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) {
+        const c = nodes[s.node]?.io?.child;
+        if (c !== undefined) { // waits for the output or the end of one child: one wait for that child, in parts
+          const d = s.t1 - s.t0, m = pipes.get(c) ?? pipes.set(c, { us: 0, kn: [0, 0, 0], seg: s, nodes: new Set() }).get(c)!;
+          m.us += d; m.kn[KN[s.known]] += d; m.nodes.add(s.node); if (d > m.seg.t1 - m.seg.t0) m.seg = s;
+        }
         const w = waits[waits.length - 1];
         if (w && w.node === s.node && w.t1 === s.t0) w.t1 = s.t1; else waits.push({ ...s }); // a wait and its late end are one wait
         const k = `${s.cause}|${fkey(s.node)}`, m = loops.get(k) ?? loops.set(k, { us: 0, nodes: new Map(), seg: s, most: 0, kn: [0, 0, 0] as [Us, Us, Us] }).get(k)!;
-        const d = s.t1 - s.t0 - s.stall, mine = (m.nodes.get(s.node) ?? 0) + d; // not the part that may be time in the queue of a busy loop
-        m.us += d; m.kn[KN[s.known]] += d; m.nodes.set(s.node, mine);
+        const d = s.t1 - s.t0 - s.stall, mine = (m.nodes.get(one(s.node)) ?? 0) + d; // not the part that may be time in the queue of a busy loop
+        m.us += d; m.kn[KN[s.known]] += d; m.nodes.set(one(s.node), mine);
         if (mine > m.most) { m.most = mine; m.seg = s; }
       }
     }
@@ -329,6 +336,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       const x = hit('many-waits', `${name}|${k}`, i, m.seg, m.kn);
       x.nodes.set(i, [...m.nodes.keys()]); x.num.set(i, [m.most]); for (const n of m.nodes.keys()) taken.add(n);
     }
+    for (const m of pipes.values()) if (m.us >= Math.max(2000, 0.5 * E)) { for (const n of m.nodes) taken.add(n); hit('slow-wait', `${name}|pipe|${nodes[m.seg.node].io!.detail.replace(/\d+/g, '?')}|${fkey(m.seg.node)}`, i, m.seg, m.kn).nodes.set(i, [m.seg.node, ...[...m.nodes].filter(n => n !== m.seg.node)]); }
     const ownUs = L.cpuOnPath + (L.totals.self ?? 0), ownKn: Kn = [0, 0, 0];
     // Its own code is its runs on the path and the time behind its own callbacks: each as the ledger knows it. Samples only divide it.
     for (const y of L.segs) if ((y.cause === 'run' && !y.via) || y.cause === 'self') ownKn[KN[y.known]] += y.t1 - y.t0;
@@ -345,6 +353,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     for (const s of waits) {
       const a = chain[chain.length - 1];
       if (s.t1 - s.t0 < 1000 || taken.has(s.node) || nodes[s.node].type === 'frame') continue; // the wait for the browser's next frame is not a step
+      if (a && a.node !== s.node && one(a.node) === one(s.node)) continue; // the next answer of the same child is not another step
       if (a && s.node !== a.node && nodes[s.node].init >= a.t1 && s.t0 - a.t1 <= Math.max(500, 0.2 * Math.min(s.t1 - s.t0, a.t1 - a.t0))) chain.push(s);
       else { close(); chain = [s]; }
     }
@@ -645,18 +654,18 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         break;
       }
       case 'slow-wait': {
-        const node = x.nodes.get(ex)![0];
-        f.title = s.cause === 'timer' ? `${name} sleeps ${ms(top.us)} of ${ms(E)}${where(node) ? ` in ${where(node)}` : ''}.` : `${name} waits ${ms(top.us)} of ${ms(E)} ${native(s) && s.cause === 'io' ? `in ${where(node) || 'one place'}` : `for one ${call(s)}`}.`;
+        const node = x.nodes.get(ex)![0], pipe = nodes[node].io?.child !== undefined, reads = x.nodes.get(ex)!.length;
+        f.title = s.cause === 'timer' ? `${name} sleeps ${ms(top.us)} of ${ms(E)}${where(node) ? ` in ${where(node)}` : ''}.` : `${name} waits ${ms(top.us)} of ${ms(E)} ${native(s) && s.cause === 'io' ? `in ${where(node) || 'one place'}` : `for one ${pipe ? 'child process' : call(s)}`}.`;
         const at = where(node), said = what(node);
-        ev(s.cause === 'timer' ? 'No code runs in a sleep.' : native(s) && said.startsWith('waits') ? `${at || 'A thread'} ${said}.` : `The call is ${said}.${native(s) && at && at !== said ? ` It comes from ${at}.` : ''}`, { root: ex, node, t0: s.t0, t1: s.t1 });
+        ev(s.cause === 'timer' ? 'No code runs in a sleep.' : pipe ? `The child is ${what(node)}.${reads > 1 ? ` It waited for it in ${reads} calls.` : ''}` : native(s) && said.startsWith('waits') ? `${at || 'A thread'} ${said}.` : `The call is ${said}.${native(s) && at && at !== said ? ` It comes from ${at}.` : ''}`, { root: ex, node, t0: s.t0, t1: s.t1 });
         ev(s.stall >= 0.01 * top.us ? `Up to ${ms(s.stall)} of it may be time in a busy loop's queue.` : '');
         ev(s.cause === 'net' ? 'No recorded process answered this call, so what it did inside is not known. Record the server with it to see.' : '');
         ev(n > 1 ? `${plural(n, 'request')} waited ${ms(x.total)} in all.` : '');
         f.how = s.known === 'bound' ? 'The end of the wait is known only as an interval.' : 'The recorder timed the call.';
         f.change = rootIds.flatMap(r => x.nodes.get(r)!.map(node => ({ speed: { node }, k: 10 / 9 })));
-        f.saving.text = `${ms(top.us / 10)} on this request for each 10% off the call.`; tenth.add(f);
+        f.saving.text = `${ms(top.us / 10)} on this request for each 10% off ${pipe ? 'the child' : 'the call'}.`; tenth.add(f);
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-        f.next = s.cause === 'timer' ? 'Wait for the event itself, not for a fixed time, or sleep less.' : 'Make the call faster, keep its result, or start it sooner.';
+        f.next = s.cause === 'timer' ? 'Wait for the event itself, not for a fixed time, or sleep less.' : pipe ? 'Make the child faster, or do other work while it runs.' : 'Make the call faster, keep its result, or start it sooner.';
         break;
       }
       case 'gc': {

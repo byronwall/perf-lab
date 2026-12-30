@@ -100,7 +100,7 @@ export type Node = {
   /** For a timer: its delay. */
   delay: Us;
   /** For I/O. `detail` is a SQL text, a file, a host and path, or a command. */
-  io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us };
+  io?: { kind: IoKind; detail: string; /** When it is known to be done, if anything measured that. */ done?: Us; /** The child process whose pipe is read. All reads of one child wait for that child. */ child?: number };
   /** The grant this node waited for. */
   hold?: Id;
 };
