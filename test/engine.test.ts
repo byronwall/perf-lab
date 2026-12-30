@@ -574,6 +574,9 @@ test('findings: a function whose time splits is the finding, not its parts, unle
   assert.deepEqual(cpu([['main plan x find', 280], ['main plan y find', 270], ['main plan y', 50], ['main draw', 400]]), ['find', 'draw']);
   // Two callers of one function: the cost is in that function, not half in each caller.
   assert.deepEqual(cpu([['main left solve', 500], ['main right solve', 500]]), ['solve']);
+  // A recursive visitor: `children` never calls `inline`, the second `block` does.
+  const visit = evidence([['block children block inline', 550], ['block children block escape', 450]]);
+  assert.match(visit.inline, /The calls go children → block → inline\./); assert.match(visit.escape, /children → block → escape/);
 });
 
 test('CPU time: every kind of code has a row, a chain is one row, and the parts add up to the samples', () => {

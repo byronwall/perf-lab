@@ -194,11 +194,12 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     // No time is in two findings. Of the listed functions on a stack, the one with the most time has it, and the others are parts of that one there.
     // A function that is nearly all of a larger one is listed in place of it.
     // All that is said of a finding comes from the stacks that it has, not from all stacks of its function.
-    type Stack = { fns: Id[]; us: Us };
+    // `fns` has each function once, to divide the time. `at` is the place in the call tree, which keeps the repeats of a recursive call.
+    type Stack = { fns: Id[]; us: Us; at: number };
     const on: Stack[] = [], among = new Set(out.map(p => p.frame));
     const down = (v: number, above: Id[]) => {
       const f = frame[v], fns = f < 0 || above.includes(f) ? above : [...above, f], us = incl[v] - kids[v].reduce((a, c) => a + incl[c], 0);
-      if (us > 0 && fns.some(x => among.has(x))) on.push({ fns, us });
+      if (us > 0 && fns.some(x => among.has(x))) on.push({ fns, us, at: v });
       for (const c of kids[v]) down(c, fns);
     };
     down(0, []); out.sort((a, b) => b.us - a.us);
@@ -214,7 +215,13 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       p.parts = [...others.values()].filter(x => x.us >= 0.05 * p.us).sort((a, b) => b.us - a.us);
       p.callers = p.callers.filter(c => l.some(x => before(x).some(f => fnName(rec, f) === c)));
       // How the calls come to it, and the function below it that has most of the time.
-      const ways = new Map<string, Us>(); for (const x of l) { const k = before(x).slice(-3).map(f => fnName(rec, f)).join(' → '); ways.set(k, (ways.get(k) ?? 0) + x.us); }
+      const ways = new Map<string, Us>();
+      for (const x of l) {
+        const way: string[] = []; let h = 0;
+        for (let k = x.at; k > 0; k = parent[k]) if (frame[k] === p.frame) h = k; // its first call on this stack
+        for (; h > 0 && way.length < 3; h = parent[h]) way.unshift(fnName(rec, frame[h]));
+        const k = way.join(' → '); ways.set(k, (ways.get(k) ?? 0) + x.us);
+      }
       p.path = p.callers.length ? '' : [...ways].find(x => x[1] >= 0.8 * p.us)?.[0] ?? '';
       p.deep = p.frame;
       for (let d = 1; ; d++) {
