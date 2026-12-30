@@ -409,6 +409,7 @@ function measure() {
 
 const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak callbacks' };
 
+let idle; // when Node last had nothing more to wait for
 let stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (signal) notTheirs.set(executionAsyncId(), Infinity); // no listener of the program has this signal
@@ -588,7 +589,7 @@ function build(end, last) {
     R.push({ kind: 'command', name: process.argv.slice(1).map(a => a.split('/').at(-1)).join(' ').slice(0, 120) || 'node', t0: us(START), t1: stopped || ATTACH ? -1 : us(end), first: boot, last: lastNode, failed: !!process.exitCode, attrs: process.exitCode ? { exit: process.exitCode } : {}, parent: -1 });
   }
 
-  const timers = { last: lastNode, ended: [...cleared.values()], open: [...repeats, ...again].filter(n => !cleared.has(n)), child: children, asked: [] };
+  const timers = { last: lastNode, ended: [...cleared.values()], open: [...repeats, ...again].filter(n => !cleared.has(n)), child: children, asked: [], ...(idle === undefined ? {} : { idle: us(idle) }) };
   if (nodes.length > SMALL) compact(nodes, runs, R, S, timers);
 
   const cuts = slices.filter(x => x.end).map(x => ({ ...x, from: x.t0, t0: us(x.t1), t1: us(x.end) })); // when a slice ended and we held the thread
@@ -645,7 +646,7 @@ if (OUT) {
   attempt('Library names', hooks);
   hook.enable(); on = true; if (sliceAt) arm(FIRST); // after the hooks, so that they know this timer
   process.nextTick(() => { notTheirs.set(executionAsyncId(), Infinity); }); // its `before` marks the end of the program's first synchronous part
-  process.on('exit', () => finish());
+  process.on('beforeExit', () => { idle = now(); }); process.on('exit', () => finish());
   // The runner sends SIGUSR2 to a program that catches SIGTERM and does not end.
   if (ATTACH) gaps.push('The recorder joined a program that already ran. Work that began before that has no known cause.');
   else {

@@ -374,6 +374,8 @@ test('the time in which a stopped worker reads its variables goes out of a paren
   assert.equal(stopped([150, 250], 3, 341, [step({ kind: 'io', init: E + 5, creator: -1, settled: E + 60 }), step({ trigger: 2 })]), 170, 'the same after an await of what was done before');
   assert.equal(stopped([150, 250], 1, 340, [{ ...every, init: E + 150, creator: 0 }], [[2, 185]]), 170, 'and a timer that its turn set');
   assert.equal(stopped([150, 250], 0, 0, [], [], { ended: [], open: [0] }), 170, 'it still repeated when the end of the child ended the program');
+  assert.equal(stopped([150, 250, 341], 0, 0, [], [], { last: 0, ended: [], open: [0], idle: E + 345 }), 170, 'the same with `unref()`, when its own turn was the last step');
+  assert.equal(stopped([150, 250, 390], 0, 0, [], [], { last: 0, ended: [], open: [0] }), 400, 'its own turn ended the program');
   const port = { ...exit, type: 'MESSAGEPORT' }, thread = { child: [] };
   assert.equal(stopped([150, 250], 2, 345, [port], [[2, 345]], thread), 170, 'in a thread that did not start the child, a message can say that the child ended');
   assert.equal(stopped([150, 250, 350, 390], 0, 390, [port], [], thread), 400, 'and there too, one that ended itself keeps its time');

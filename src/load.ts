@@ -109,7 +109,7 @@ function without(files: [string, ProcessFile][], took: Map<string, number>) { //
  *  while it still went on. A loop that sets a new timer at the same place after each one is one timer. One that looks for the end of the child would have
  *  found it at its first turn after the child stopped, so it keeps its time up to there. `unsure`: one had turns while the child read, and ended itself at its first
  *  turn after the child. It can have looked in a way that no recorder sees, such as a variable, or its work was done just then. It counts as one that looks. */
-function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, pids: Set<number>, waits: Part[]) {
+function ownTimers(p: ProcessFile, { last, ended, open, child, asked, idle = 0 }: Timers, pids: Set<number>, waits: Part[]) {
   const from = Math.min(...waits.map(w => w[0])), site = (s: Id) => { const l = p.stacks[s] ?? []; return l.findLast(f => p.frames[f].kind === 'own') ?? l.at(-1); };
   const isTimer = (x: Node) => x.kind === 'timer' || x.io?.detail === 'a wait that ended with a timeout', turns = new Map<Id, number[]>();
   for (const r of p.runs) if (r.t0 > from && isTimer(p.nodes[r.node])) { const l = turns.get(r.node); if (l) l.push(r.t0); else turns.set(r.node, [r.t0]); }
@@ -147,7 +147,7 @@ function ownTimers(p: ProcessFile, { last, ended, open, child, asked }: Timers, 
   for (let i = p.nodes.length - 1; i >= 0; i--) { // what comes next in a loop first
     const x = p.nodes[i], ran = turns.get(i), then = next.get(i), stop = stops.get(i); if (!isTimer(x) || !ran && x.init < from) continue;
     const went = !ran || still.has(i) && (p.ppid === undefined || same(x, p.nodes[x.creator])), by = stop && cause(...stop); // a thread of Python can go on with something else
-    let is = by ? by.child ? 0 : 2 : then ? Math.max(...then.map(k => own.get(k) ?? (cause(...why(p.nodes[k])).child ? 0 : 2))) : went && (far || cause(last, p.end).child) ? 0 : 2;
+    let is = by ? by.child ? 0 : 2 : then ? Math.max(...then.map(k => own.get(k) ?? (cause(...why(p.nodes[k])).child ? 0 : 2))) : went && (far || x.init < idle || cause(last, p.end).child) ? 0 : 2;
     if (is === 2 && looked.has(i)) is = 1;
     const end = ran?.at(-1) ?? 0, before = ran?.at(-2) ?? (later.has(i) ? x.init : 0);
     if (is === 2 && (by ? by.timer === i : !then && !went) && before > from && ends.some(e => before < e && end > e)) { is = 1; unsure = true; }
