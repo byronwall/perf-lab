@@ -354,6 +354,18 @@ test('a request that the parent serves while its stopped worker reads its variab
   assert.deepEqual(rec.runs.map(r => [r.t0, r.t1]), [[90, 120], [220, 270]], 'only the 130 after the request go out');
 });
 
+test('the time in which a stopped worker reads its variables goes out of a parent with a worker thread, and a timer that began before keeps its time', () => {
+  const E = 1e6, none = { gaps: [], parents: {}, nodes: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], memory: [], allocs: [], roots: [], runs: [] };
+  const ends = (parent: object) => {
+    const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = (name: string, pid: number, ppid: number, end: number, more: object) => writeFileSync(join(dir, `proc-${name}.json`), JSON.stringify({ pid, ppid, ...none, argv: [], start: E, end: E + end, threads: [{ name: 'main', pid }], ...more }));
+    file('1', 1, 0, 400, parent); file('1-1', 1, 0, 50, {}); file('2', 2, 1, 100, {});
+    writeFileSync(join(dir, 'heap-2.json'), JSON.stringify({ kept: { pid: 2, variables: [], walk: { took: 230 } } }));
+    const rec = load(dir); rmSync(dir, { recursive: true }); return rec.meta.end;
+  };
+  const timer = { kind: 'timer', name: 'setTimeout', init: E + 50, trigger: -1, root: -1, stack: -1, resource: -1, settled: -1, settler: -1 };
+  assert.equal(ends({}), 170); assert.equal(ends({ nodes: [timer], runs: [{ node: 0, thread: 0, t0: E + 350, t1: E + 360 }] }), 400);
+});
+
 test('what the initializer of a Pool sets with global is there, and so are the class attributes of the main file', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-vars-')), file = join(dir, 'pool.py'), out = join(dir, 'out');
   writeFileSync(file, `import multiprocessing as mp, time

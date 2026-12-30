@@ -72,24 +72,26 @@ export function load(folder: string, heaps = true): Recording {
 type Part = [number, number]; // from, to
 /** A Python child that perfly stops reads its variables after its recording, and its parent waits for that. No process has this time: it goes out of
  *  the times of the parent, and of the parent's parent. A part of it in which the parent or a process below it ran code or had a request open is
- *  time of the program, and stays. */
+ *  time of the program, and stays. So does a timer that began before: it would have taken as long with no child. */
 function without(files: [string, ProcessFile][], took: Map<string, number>) { // `took`: how long each process read its variables
-  const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), parent = new Map(files.map(([key, p]) => [key, files.find(([, x]) => x.pid === p.ppid)?.[0]]));
+  const waits = new Map<string, Part[]>(), used = new Map<string, Part[]>(), keys = new Set(files.map(([key]) => key)), parent = new Map(files.map(([key, p]) => [key, keys.has(`${p.ppid}`) ? `${p.ppid}` : undefined]));
+  const main = (key: string) => key.replace(/^(\d+)-\d+$/, '$1'); // a worker thread is a part of its process
   const add = (to: Map<string, Part[]>, key: string, parts: Part[]) => to.set(key, (to.get(key) ?? []).concat(parts));
   const above = (key: string) => { const out: string[] = []; for (let k = parent.get(key); k && !out.includes(k); k = parent.get(k)) out.push(k); return out; };
   for (const [key, p] of files) { const us = took.get(key); if (us) for (const k of above(key)) add(waits, k, [[p.end, p.end + us]]); }
   const from = Math.min(...[...waits.values()].flat().map(w => w[0]));
   if (waits.size) for (const [key, p] of files) {
     const mine = [...p.runs, ...p.roots.filter(r => r.kind !== 'command')].filter(x => x.t1 > from).map((x): Part => [x.t0, x.t1]);
-    for (const k of [key, ...above(key)]) if (waits.has(k)) add(used, k, mine);
+    for (const n of p.runs) { const x = p.nodes[n.node]; if (x?.kind === 'timer' && n.t0 > from) for (const w of waits.get(main(key)) ?? []) if (x.init < w[0]) mine.push([x.init, n.t0]); }
+    for (const k of [main(key), ...above(main(key))]) if (waits.has(k)) add(used, k, mine);
   }
   for (const [key, list] of waits) {
     const stays = joined(used.get(key) ?? []);
     waits.set(key, joined(list).flatMap(([a, b]) => { const out: Part[] = []; for (const [c, d] of stays) if (d > a && c < b) { if (c > a) out.push([a, c]); a = d; } return a < b ? [...out, [a, b]] : out; }));
   }
   return {
-    at: (key: string, t: number) => waits.get(key)?.reduce((x, [a, b]) => x - Math.max(0, Math.min(t, b) - a), t) ?? t,
-    inside: (key: string, t: number) => !!waits.get(key)?.some(([a, b]) => t > a && t < b),
+    at: (key: string, t: number) => waits.get(main(key))?.reduce((x, [a, b]) => x - Math.max(0, Math.min(t, b) - a), t) ?? t,
+    inside: (key: string, t: number) => !!waits.get(main(key))?.some(([a, b]) => t > a && t < b),
   };
 }
 /** In order, with what overlaps made one. */
