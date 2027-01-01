@@ -17,6 +17,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { isProxy, isUint8Array } from 'node:util/types';
 import { runInNewContext } from 'node:vm';
 import { MessagePort, isMainThread, threadId } from 'node:worker_threads';
+import { disk } from './disk.mjs';
 
 const OUT = process.env.PERFLY_OUT;
 const ATTACH = !!process.env.PERFLY_ATTACH; // loaded into a program that already runs: `perfly attach`
@@ -98,7 +99,7 @@ const notTheirs = new Map(), PORT = isMainThread ? -1 : 2;
 const hook = createHook({
   init,
   before(id) { if (writing) return; if (!deep++) began = now(); if (id === ourTimer) { inOurs = id; return; } if (id === PORT && executionAsyncResource() instanceof MessagePort) notTheirs.set(id, Infinity); memory(now()); put(BEFORE, id, isPromise(id) || !loop ? -1 : loop.uvMetricsInfo.loopCount, 0, now()); },
-  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep && !full) slice(t); },
+  after(id) { if (writing) return; if (deep) deep--; if (id === inOurs) { inOurs = -1; return; } files?.poll(now()); const t = now(); if (!deep) ran += t - began; put(AFTER, id, 0, 0, t); memory(t); if (t > late && !deep && !full) slice(t); },
   promiseResolve(id) { if (!writing) put(SETTLE, id, 0, 0, now()); if (made) settled.add(id); if (ends.has(id)) closeSpan(ends.get(id)); }, // it comes twice for a promise that follows another; the last one counts
   destroy(id) { ends.delete(id); },
 });
@@ -120,7 +121,7 @@ function openSpan(name, attrs = {}, line = true) { if (writing || full) return -
 const after = new Map(); // by span, what to do when it has ended
 /** A timed call gave control back to the code that made it. What that code does next is not the call. */
 function back(s) { if (s >= 0) put(BACK, s, 0, 0, now()); }
-function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); const f = after.get(s); if (f) { after.delete(s); f(); } }
+function closeSpan(s, attrs) { if (writing || s < 0) return; if (attrs) Object.assign(spans[s].attrs, attrs); put(SPANEND, s, 0, 0, now()); const f = after.get(s); if (f) { after.delete(s); f(s); } }
 function resource(name, kind, capacity) { return resources.push({ name, kind, capacity }) - 1; }
 function ask(res) { if (writing || full) return -1; const h = holds.push({ resource: res, stack: stack(ask) }) - 1; put(ASK, h, 0, 0, now()); return h; }
 function grant(h) { put(GRANT, h, 0, 0, now()); }
@@ -167,6 +168,8 @@ let HOME = process.env.PERFLY_HOME; try { HOME = tidy(HOME ?? folder()); } catch
 /** The one name of a path in a recording: from the folder where it began, else in full. It stays the same when the program goes to another folder. */
 const nameOf = p => { p = tidy(p); return p === HOME ? '.' : p.startsWith(HOME + '/') ? p.slice(HOME.length + 1) : p; };
 
+/** What the program takes of the disk. Not for one that already ran. */
+const files = OUT && !ATTACH ? disk({ out: OUT, now, us, tidy, folder, gaps, quietly: f => { writing = true; try { return f(); } finally { writing = false; } } }) : undefined;
 /** By name, a number for what a file or folder holds now. It goes up when it is another one, or when any program has changed it: the system
  *  sets the time of the last change, and no program can set that one. Some clocks for it have steps: up to 10 ms on Linux, and 2 s on some disks. A
  *  second change in one step would not show. So until the step is over, the text of a small file decides, and for others there is no number.
@@ -197,7 +200,7 @@ function command(o) {
     const at = real(dir == null ? folder() : pathOf(dir)), name = nameOf(at); if (name !== '.') attrs.cwd = name;
     if ([file, ...A, ...E].every(x => typeof x === 'string') && [uid, gid].every(x => x == null || typeof x === 'number')) { key = [file, A, at, environment(E), uid, gid]; }
   } catch {}
-  return { text: text.slice(0, 300), attrs, key };
+  return { text: text.slice(0, 300), attrs, key, made: files?.child((A ?? []).map(word), dir == null ? undefined : pathOf(dir)) };
 }
 let whole = false; // each way to start a command is seen
 /** The key, when nothing can reach the command that is not in it. `stdio`: as Node gives it to the system. */
@@ -261,10 +264,10 @@ function hooks() {
       if (typeof a[1] === 'object' && a[1] && writes(field(a[1], 'flag'))) attrs.write = 1; // it makes or empties the file
       return [text, attrs, v && (() => { if (version(path, name) === v) attrs.v = v; })]; // changed while it was read: nobody knows which one it got
     }
-    return [text, attrs];
+    return [text, attrs, files?.before(m, a, pathOf, writes)];
   }); });
   attempt('Closed files', () => { for (const m of ['close', 'closeSync']) {
-    const f = fs[m], w = { perflyCall(...a) { const o = writers.get(a[0]); if (o && !writing) { writers.delete(a[0]); spans[o.s].attrs.open = Math.round((now() - o.t) * 1000); } return f.apply(this, a); } }.perflyCall;
+    const f = fs[m], w = { perflyCall(...a) { const o = writers.get(a[0]); if (o && !writing) { writers.delete(a[0]); spans[o.s].attrs.open = Math.round((now() - o.t) * 1000); } try { return f.apply(this, a); } finally { if (o && !writing) files?.closed(o.s); } } }.perflyCall;
     Object.defineProperties(w, Object.getOwnPropertyDescriptors(f)); fs[m] = w;
   } });
   attempt('Child processes', () => {
@@ -272,6 +275,7 @@ function hooks() {
       if (writing || typeof field(this, 'once') !== 'function') return spawn.apply(this, a);
       const o = a[0], c = command(o), s = openSpan(c.text, c.attrs), r = ref(), env = field(o, 'envPairs');
       if (r && Array.isArray(env) && !isProxy(env)) env.push(`PERFLY_ROOT=${r}`);
+      if (c.made) after.set(s, () => c.made?.(s, this.pid));
       let input; this.once('exit', code => closeSpan(s, { exit: code ?? 'signal', ...(input?.bytesWritten || input?.writableLength ? {} : keyOf(c, field(o, 'stdio'))) })); this.once(errorMonitor, () => closeSpan(s));
       try { const out = spawn.apply(this, a); input = this.stdin; if (s >= 0 && this.pid) spans[s].attrs.pid = this.pid; return out; } catch (e) { closeSpan(s); throw e; }
     } }.perflyCall;
@@ -283,7 +287,7 @@ function hooks() {
     if (held.length) { const b = process.binding; process.binding = like({ perflyCall(...a) { process.binding = b; for (const h of held) process.emitWarning(...h); return b.apply(this, a); } }.perflyCall, b); } // with --pending-deprecation the first use warns: that is the program's
     const f = B.spawn, w = { perflyWait(o) { // the profiler shows this name: the thread waits for the child here
       if (writing) return f.call(this, o);
-      const c = command(o), s = openSpan(c.text, c.attrs), k = keyOf(c, o.stdio); let r;
+      const c = command(o), s = openSpan(c.text, c.attrs), k = keyOf(c, o.stdio); let r; if (c.made) after.set(s, () => c.made?.(s, r?.pid));
       try { return r = f.call(this, o); } finally { closeSpan(s, { exit: r?.error ? 'error' : r?.status ?? 'signal', ...k }); }
     } }.perflyWait;
     B.spawn = like(w, f); whole = true;
@@ -404,7 +408,7 @@ let stopped = false; // by a signal: a server, or a command that somebody gave u
 function finish(signal) {
   if (signal) notTheirs.set(executionAsyncId(), Infinity); // no listener of the program has this signal
   if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; if (typeof signal === 'string') stopBy(signal);
-  const end = full || now(), last = executionAsyncId(); clearTimeout(timer);
+  const end = full || now(), last = executionAsyncId(); clearTimeout(timer); files?.stop();
   attempt('The recording', () => {
     hook.disable();
     if (!LIGHT) attempt('What makes objects', () => { slices.push({ t0: sliceAt, t1: end, head: pack(post('HeapProfiler.stopSampling').profile.head) }); }); // before our own work makes objects
@@ -493,7 +497,7 @@ function build(end, last) {
   const stackOf = l => { const k = l.join(); let s = stackIds.get(k); if (s === undefined) stackIds.set(k, s = stacks.push(l) - 1); return s; };
   const parsed = i => {
     if (i < 0) return -1; const t = textOf(errors[i]); if (text.has(t)) return text.get(t);
-    const l = []; for (const x of t.split('\n')) { if (x.includes(home)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(?:async )?(.+?):(\d+):(\d+)\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4], +m[5])); }
+    const l = []; for (const x of t.split('\n')) { if (x.includes(OURS)) continue; const m = /^\s+at (?:(async )?(.*?) \()?(?:async )?(.+?):(\d+):(\d+)\)?$/.exec(x); if (m && !/^node:internal\/(async_hooks|timers|promise)/.test(m[3])) l.unshift(frame((m[2] ?? '').replace(/^Object\.|^new /, ''), m[3], +m[4], +m[5])); }
     const s = l.length ? stackOf(l) : -1; text.set(t, s); return s;
   };
   const make = (kind, type, t, creator, root, io) => nodes.push({ kind, type, init: us(t), creator, trigger: -1, root, stack: -1, settled: -1, settler: -1, delay: -1, ...(io ? { io: { kind: io, detail: '' } } : {}) }) - 1;
@@ -617,6 +621,7 @@ function build(end, last) {
     const walk = (n, up) => { const f = n.callFrame, l = f.functionName === '(root)' ? up : [...up, frame(f.functionName, f.url, f.lineNumber + 1, f.columnNumber + 1, true)]; const k = l.findLastIndex(mine); if (n.selfSize && (k < 0 || /^perfly(Call|Query)$/.test(frames[l[k]].name) && frames[l[k + 1]]?.file)) allocs.push({ stack: stackOf(l), bytes: n.selfSize, t0: us(s.t0), t1: us(s.t1) }); for (const k of n.children) walk(k, l); };
     let s; for (s of slices) walk(JSON.parse(s.head), []);
   });
+  const used = files?.file(s => ({ stack: S[s]?.stack ?? -1, node: S[s]?.node ?? -1, root: S[s]?.root ?? -1 })); if (used) { mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `disk-${ME}.json`), JSON.stringify(used)); }
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
     threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder };
 }

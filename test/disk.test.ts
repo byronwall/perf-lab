@@ -1,5 +1,5 @@
-// The disk that a command took. First the sums, from changes of files that are written here. Then real programs that take known amounts: see
-// patients/disk.py. PERFLY_PYTHON picks the Python, as in python-recorder.test.ts.
+// The disk that a command took. First the sums, from changes of files that are written here. Then real programs that take known amounts, in Python and in Node: see
+// patients/disk.py and patients/disk.mjs. PERFLY_PYTHON picks the Python, as in python-recorder.test.ts.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -50,11 +50,11 @@ async function run(of: (dir: string) => string[], f: (d: NonNullable<ReturnType<
 }
 const script = (dir: string, name: string, text: string) => { const f = join(dir, name); writeFileSync(f, text); return f; };
 
-for (const [name, cmd] of [['Python', [python, join(repo, 'patients/disk.py')]]] as const) test(`${name}: what it took, what is left, who wrote it`, { skip: !MAC && 'the clone needs APFS' }, () => run(dir => [...cmd, join(dir, 'shelf'), join(dir, 'work')], (d, text, dir) => {
+for (const [name, cmd] of [['Python', [python, join(repo, 'patients/disk.py')]], ['Node', [process.execPath, join(repo, 'patients/disk.mjs')]]] as const) test(`${name}: what it took, what is left, who wrote it`, { skip: !MAC && 'the clone needs APFS' }, () => run(dir => [...cmd, join(dir, 'shelf'), join(dir, 'work')], (d, text, dir) => {
   near(d.peak.v, 3 * SHELF + MB, 'the peak'); near(d.left, 2 * SHELF + MB, 'what is left'); near(d.written, 3 * SHELF + 13 * MB, 'written'); near(d.deleted, SHELF + 12 * MB, 'deleted'); near(d.copiedAtPeak, 3 * SHELF, 'copies');
   assert.equal(d.known, 'measured'); assert.equal(d.files, 4 * 40 + 3); assert.equal(diskAt(d, d.peak.t), d.peak.v);
   const by = (x: string) => text.split('\n').find(l => l.includes(x)) ?? '';
-  assert.match(by('copy_shelf (disk.py:15)'), /10\.5 MB +10\.5 MB .* 40 .*\[copies\]/); assert.match(by('write_draft (disk.py:19)'), /0 B +6\.3 MB +6\.3 MB +1 /);
+  assert.match(by(name === 'Python' ? 'copy_shelf (disk.py:15)' : 'copyShelf (disk.mjs:13)'), /10\.5 MB +10\.5 MB .* 40 .*\[copies\]/); assert.match(by(name === 'Python' ? 'write_draft (disk.py:19)' : 'writeDraft (disk.mjs:16)'), /0 B +6\.3 MB +6\.3 MB +1 /);
   assert.match(by('shares'), /cp, started by main .*shares 10\.5 MB/); assert.match(text, /At the peak it was in \S+\/work: child-\d 10\.5 MB, /); assert.match(text, /Disk: up to 32\.5 MB .* 22 MB left at the end \[measured\]/);
   assert.deepEqual(d.folders.map(f => f.path.split('/').at(-1)).sort(), ['child-0', 'child-1', 'whole']);
   // The truth of another program: the full size of what is there is a clone more than what it takes.
@@ -103,6 +103,15 @@ os.waitpid(pid, 0)
 db = sqlite3.connect(w / 'db'); db.execute('create table t(x)'); db.execute('insert into t values (zeroblob(3000000))'); db.commit(); db.close()
 `)], d => { near(d.left, 3 * MB + 3_000_000, 'left', 100 * KB); near(d.written, 8 * MB, 'written', 200 * KB); assert.ok(d.writers.some(x => x.by === undefined && x.wrote >= 2.9e6)); }));
 
+test('Node: streams, handles, a folder that moves, a copy of a folder', () => run(dir => [process.execPath, script(dir, 'more.mjs', `
+import fs from 'node:fs'; import { once } from 'node:events'; import { execSync } from 'node:child_process'; import { randomBytes } from 'node:crypto'; import { promisify } from 'node:util';
+process.chdir(${JSON.stringify(dir)}); const mb = n => randomBytes(n << 20);
+const s = fs.createWriteStream('work/stream'); s.write(mb(1)); s.end(mb(1)); await once(s, 'close');
+fs.writeFileSync('work/a', mb(1)); fs.appendFileSync('work/a', mb(1)); fs.writeFileSync('work/b', mb(1)); fs.renameSync('work/b', 'work/a');
+fs.mkdirSync('work/d'); await promisify(fs.writeFile)('work/d/c', mb(1)); await fs.promises.rename('work/d', 'work/e'); fs.unlinkSync('work/e/c');
+await fs.promises.cp('shelf', 'work/shelf', { recursive: true }); await fs.promises.rm('work/shelf', { recursive: true }); execSync('cp -R shelf work/again && rm -r work/again/book-1');
+`)], d => { near(d.left, 3 * MB + SHELF - 256 * KB, 'left'); near(d.peak.v, 3 * MB + SHELF, 'the peak', 300 * KB); near(d.copiedAtPeak, SHELF, 'copies', 300 * KB); }));
+
 test('the program sees the same errors, and a program that writes nothing says so', async () => {
   const code = `import os, shutil
 for f in (lambda: open('/no/such/file', 'w'), lambda: os.remove('/no/such'), lambda: os.rename('/no/a', '/no/b'), lambda: shutil.copyfile('/no/a', '/no/b'), lambda: open(b'\\0', 'w')):
@@ -110,7 +119,7 @@ for f in (lambda: open('/no/such/file', 'w'), lambda: os.remove('/no/such'), lam
     except Exception as e: print(type(e).__name__, e)
 `;
   await run(dir => [python, script(dir, 'err.py', `import sys\nsys.stdout = open(${JSON.stringify(join(dir, 'said'))}, 'w')\n${code}`)], (_, __, dir) => assert.equal(execFileSync('cat', [join(dir, 'said')], { encoding: 'utf8' }), spawnSync(python, ['-c', code], { encoding: 'utf8' }).stdout));
-  await run(() => [python, '-c', '0'], (d, text) => { assert.equal(d.files, 0); assert.match(text, /Disk: it wrote no file that perfly saw/); });
+  for (const cmd of [[python, '-c', '0'], [process.execPath, '-e', '0']]) await run(() => cmd, (d, text) => { assert.equal(d.files, 0); assert.match(text, /Disk: it wrote no file that perfly saw/); });
 });
 
 

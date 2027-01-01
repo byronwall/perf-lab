@@ -48,7 +48,7 @@ function text(folder: string, f: string): string {
 /** The changes of files that each process saw, by its name in the recording. */
 export const disksOf = (folder: string) => new Map(readdirSync(folder).filter(f => /^disk-.*\.json(\.gz)?$/.test(f) && ours(folder, f)).map((f): [string, DiskFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(folder, f))]));
 /** The runtimes whose recorder looks at files. */
-const LOOKS = new Set<string>(['python']);
+const LOOKS = new Set<string>(['python', 'node']);
 /** What each process wrote, with its name in the recording. */
 function read(folder: string): [string, ProcessFile][] {
   const files = filesOf(folder), disks = disksOf(folder);
