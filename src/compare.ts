@@ -5,6 +5,9 @@
  *  The terminal, `--json`, the page and the picture print the words and numbers of one `Comparison`. None of them has a rule of its own. */
 import { CAUSE_TEXT, CAUSES, ledger, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
 import type { Ledger } from './engine/ledger.ts';
+import { cpuTable } from './engine/cpu.ts';
+import { disk } from './disk.ts';
+import { memory, size } from './memory.ts';
 import type { Meta } from './recording.ts';
 
 type Two<T = number> = [before: T, after: T];
@@ -52,6 +55,8 @@ export type Lost = {
   /** The largest finding about it on each side. */
   found: Two<{ id: string; title: string } | undefined>;
 };
+/** What the whole program used, all processes together: the median of the recordings of a side, and null where no recording has it. */
+export type Used = Pair & { key: 'time' | 'cpu' | 'ram' | 'disk' | 'copies' | 'left' | 'files'; v: Two<number | null>; /** Only for a time: if it is told. */ by?: string; /** Each recording, when a side has more than one. */ each?: Two<string[]>; /** What the number leaves out or counts too. */ note: string };
 export type Told = 'yes' | 'more' | 'close';
 export type Comparison = {
   titles: Two<string>;
@@ -66,7 +71,7 @@ export type Comparison = {
   /** How fast the machine was, in words, and the least and the most that the fixed work took after against before, a quarter added. */
   machine: string; pace?: Two;
   differs: { what: string; text: string }[];
-  changes: Change[]; lost: Lost[];
+  used: Used[]; changes: Change[]; lost: Lost[];
 };
 
 /** Said wherever a comparison is shown. */
@@ -147,7 +152,8 @@ type Ended = { us: number; totals: Partial<Record<Cause, number>>; calls: Counts
 type Kind = { ended: Ended[]; failed: number; open: number; inner: number; load?: Load; /** What events from outside asked for. */ asks: Counts; /** Of all that ended and have one, such as "status 200" or "exit code 1". */ status: Counts; /** Commands that ended with an exit code that is not 0. They are in `failed` too. */ exits: Ended[]; };
 /** All that is read from one recording. */
 export type Side = { title: string; command: string; machine: string; /** When it was recorded, for the order of the recordings. */ date?: string; noted: NonNullable<Meta['noted']>; python: boolean; /** Another recording tells the time of perfly itself and this one does not, or the other way round. */ joined: boolean;
-  /** For each of the two fixed pieces of work: how long it took each time, sorted. */ pace: number[][]; load?: Load; /** Events from outside that ended, failed or not, and the time that all events lost to what kinds share. */ ended: number; shared: Counts; kinds: Map<string, Kind>; found: { key: string; id: string; title: string; us: number }[] };
+  /** For each of the two fixed pieces of work: how long it took each time, sorted. */ pace: number[][]; load?: Load; /** Events from outside that ended, failed or not, and the time that all events lost to what kinds share. */ ended: number; shared: Counts; kinds: Map<string, Kind>; found: { key: string; id: string; title: string; us: number }[];
+  /** The command, when it is all that came from outside, and ended. */ whole?: string; used: Partial<Record<Used['key'], number>> };
 
 /** With the collections that perfly ran as code of the program: a ledger that is not divided has the rest of its work there. */
 function inCode(L: Ledger): Ledger {
@@ -172,8 +178,9 @@ export function side(a: Analysis, joined = false): Side {
   const came = outer.map((r, i) => { while (over < ends.length && ends[over] <= r.t0) over++; const others = Math.max(0, i - over); return { name: r.name, t: r.t0, together: others + 1, idle: i ? others ? 0 : Math.max(0, r.t0 - ends[over - 1]) : undefined }; });
   const load = (l: typeof came): Load | undefined => { if (!l.length) return; const idle = sorted(l.flatMap(x => x.idle ?? [])); return { came: l.length, every: l.length > 1 ? (l.at(-1)!.t - l[0].t) / (l.length - 1) : undefined, idle: idle.length ? [at(idle, 0.5), at(idle, 0.9)] : undefined, idles: idle, together: mean(l.map(x => x.together)), most: l.reduce((m, x) => Math.max(m, x.together), 0) }; };
   for (const [name, k] of kinds) k.load = load(came.filter(x => x.name === name));
-  const pace = meta.pace ?? [];
-  return { title: meta.title, command: meta.command, machine: meta.machine, date: meta.date, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds,
+  const pace = meta.pace ?? [], whole = outer.length === 1 && outer[0].kind === 'command' && outer[0].t1 >= 0 ? outer[0] : undefined, m = memory(a.rec), d = disk(a.rec), cpu = cpuTable(a.rec).sampled;
+  const used: Side['used'] = { ...(whole && { time: whole.t1 - whole.t0 }), ...(cpu && { cpu }), ...(m.hasRam && { ram: m.peakRam(0, meta.end).v }), ...(d && { disk: d.peak.v, copies: d.copiedAtPeak, left: d.left, files: d.files }) };
+  return { title: meta.title, command: meta.command, machine: meta.machine, date: meta.date, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds, whole: whole?.name, used,
     found: a.findings().flatMap(f => { const key = f.minor ? undefined : about(a, f); return key === undefined ? [] : [{ key, id: f.id, title: f.title, us: sum(f.cost.map(c => c.us)) }]; }) };
 }
 
@@ -277,6 +284,16 @@ function sameEnd(A: Side[], B: Side[]): { sides: Side[]; said: Map<string, strin
   }
   return { said, sides: !said.size ? all : all.map(s => ({ ...s, kinds: new Map([...s.kinds].map(([name, k]) => [name, said.has(name) ? { ...k, ended: k.exits, failed: 0, exits: [] } : k])) })) };
 }
+/** The command has its arguments in its name. Where they are not the same on all sides it is still the one thing to compare, so it gets one name. */
+export const COMMAND = 'The command';
+function oneName(A: Side[], B: Side[]): [Side[], Side[]] {
+  if (![...A, ...B].every(s => s.whole !== undefined) || new Set([...A, ...B].map(s => s.whole)).size === 1) return [A, B];
+  const named = (s: Side): Side => {
+    const key = (k: string) => k.endsWith(`|${s.whole}`) ? k.slice(0, -s.whole!.length) + COMMAND : k, keys = (c: Counts) => Object.fromEntries(Object.entries(c).map(([k, n]) => [key(k), n])), all = (l: Ended[]) => l.map(e => ({ ...e, own: keys(e.own) }));
+    return { ...s, whole: COMMAND, shared: keys(s.shared), found: s.found.map(f => ({ ...f, key: key(f.key) })), kinds: new Map([...s.kinds].map(([name, k]) => [name === s.whole ? COMMAND : name, { ...k, ended: all(k.ended), exits: all(k.exits) }])) };
+  };
+  return [A.map(named), B.map(named)];
+}
 /** Some recordings of one side as one: all events together. */
 function merge(l: Side[]): Side {
   if (l.length === 1) return l[0];
@@ -289,6 +306,24 @@ function merge(l: Side[]): Side {
   return { ...l[0], command: same(s => s.command), machine: same(s => s.machine), noted: l.flatMap(s => s.noted), python: l.some(s => s.python), pace: [0, 1].map(k => sorted(l.flatMap(s => s.pace[k]))), load: loads(l.map(s => s.load)), ended: sum(l.map(s => s.ended)), shared: add(l.map(s => s.shared)), kinds, found: l.flatMap(s => s.found) };
 }
 
+const USED: [Used['key'], string, (x: number) => string, string][] = [
+  ['time', 'time', ms, 'from the start of the command to its end'],
+  ['cpu', 'CPU', ms, 'in the samples, all processes and threads added up'],
+  ['ram', 'RAM at its peak', size, 'all processes together, with what the recorder keeps'],
+  ['disk', 'disk at its peak', size, 'what the files hold alone, so a clone that shares its blocks is 0 B'],
+  ['copies', 'of that, copies of files', size, 'a copy-on-write copy takes none of it until a file changes'],
+  ['left', 'disk at the end', size, 'what it made and did not delete'],
+  ['files', 'files made', num, 'also those that it deleted again']];
+function usedOf(A: Side[], B: Side[], told: (f: (s: Side) => number | undefined) => string | undefined): Used[] {
+  return USED.flatMap(([key, what, say, note]) => {
+    const [x, y] = [A, B].map(l => l.flatMap(s => s.used[key] ?? [])), v = [x, y].map(l => l.length ? at(sorted(l), 0.5) : null) as Used['v']; if (v.every(n => !n)) return [];
+    const both = v[0] !== null && v[1] !== null; if (key === 'time' && !both) return [];
+    return [{ key, what, v, was: v[0] === null ? null : say(v[0]), now: v[1] === null ? null : say(v[1]), note, by: both && (key === 'time' || key === 'cpu') ? told(s => s.used[key]) : undefined, each: A.length + B.length > 2 ? [x.map(say), y.map(say)] : undefined }];
+  });
+}
+/** The measures for bars side by side: those of the peak, and not their parts. */
+export const barsOf = (c: Comparison) => c.used.filter(u => ['time', 'cpu', 'ram', 'disk'].includes(u.key));
+
 const list = <T>(x: T | T[]) => Array.isArray(x) ? x : [x];
 /** One recording or more on each side. With more, the numbers are of all events of a side together, and the rule of `judge` gets one value for each recording. */
 export const compare = (before: Analysis | Analysis[], after: Analysis | Analysis[]): Comparison => {
@@ -296,7 +331,7 @@ export const compare = (before: Analysis | Analysis[], after: Analysis | Analysi
   return compareSides(of(before), of(after));
 };
 export function compareSides(before: Side | Side[], after: Side | Side[]): Comparison {
-  const { sides, said } = sameEnd(list(before), list(after)), As = sides.slice(0, list(before).length), Bs = sides.slice(As.length), A = merge(As), B = merge(Bs);
+  const { sides, said } = sameEnd(...oneName(list(before), list(after))), As = sides.slice(0, list(before).length), Bs = sides.slice(As.length), A = merge(As), B = merge(Bs);
   const both = <T>(f: (s: Side) => T): Two<T> => [f(A), f(B)], none: Kind = { ended: [], failed: 0, open: 0, inner: 0, asks: {}, status: {}, exits: [] };
   // What the fixed work moved, at the widest of all pairs of one recording before and one after. Absent when a recording is too short to know.
   const bands = As.flatMap(a => Bs.map(b => band(a, b))), pace: Two | undefined = bands.every(x => x) ? [Math.min(...bands.map(x => x![0])), Math.max(...bands.map(x => x![1]))] : undefined;
@@ -320,9 +355,10 @@ export function compareSides(before: Side | Side[], after: Side | Side[]): Compa
     const load1 = (load ?? []).filter(p => p.other), counts = countsOf(x).filter(p => p.was !== p.now && p.what !== 'ended well' && !(p.what === 'ran' && load1.some(q => q.what === 'came' && q.was === p.was && q.now === p.now)));
     x.differs = [...[...counts, ...load1].map(sayPair), ...calls.filter(p => p.other).map(p => `${sayPair(p)} for each`), ...mix(...k)]; return x;
   });
-  // First the kinds that fail or hang in another part of the events, then those with a change that is told, then those with other counts, then by the time that moved.
-  const moved = (x: Change) => Math.abs((x.mean[1] ?? 0) - (x.mean[0] ?? 0)) * Math.min(...x.ok), whole = (x: Change) => Math.max(...x.mean.map((m, i) => (m ?? 0) * x.ok[i])), rank = (x: Change) => +broke(x) * 4 + +(x.told === 'yes') * 2 + +(counted(x).length > 0);
-  changes.sort((x, y) => rank(y) - rank(x) || moved(y) - moved(x) || whole(y) - whole(x));
+  // First the command itself, when nothing else came from outside. Then the kinds that fail or hang in another part of the events, then those with a change that is told, then those with other counts, then by the time that moved.
+  const moved = (x: Change) => Math.abs((x.mean[1] ?? 0) - (x.mean[0] ?? 0)) * Math.min(...x.ok), total = (x: Change) => Math.max(...x.mean.map((m, i) => (m ?? 0) * x.ok[i])), all = [...As, ...Bs], command = all.every(s => s.whole !== undefined && s.whole === A.whole) ? A.whole : undefined, rank = (x: Change) => +(x.name === command) * 8 + +broke(x) * 4 + +(x.told === 'yes') * 2 + +(counted(x).length > 0);
+  changes.sort((x, y) => rank(y) - rank(x) || moved(y) - moved(x) || total(y) - total(x));
+  const used = usedOf(As, Bs, f => { const j = judged(f), v = each(f).map(l => at(sorted(l), 0.5)) as Two; return say(j, v); });
 
   const largest = (s: Side, key: string) => { const f = s.found.filter(f => f.key === key).sort((x, y) => y.us - x.us)[0]; return f && { id: f.id, title: f.title }; };
   const lost = [...new Set([...A.found, ...B.found].map(f => f.key))].map((key): Lost & { all: number } => {
@@ -341,19 +377,20 @@ export function compareSides(before: Side | Side[], after: Side | Side[]): Compa
   const outside = changes.filter(x => x.load), load = outside.length > 1 ? loads(A.load, B.load).filter(p => p.other) : []; if (load.length) differs.push({ what: 'Load', text: load.map(sayPair).join(', ') });
   for (const x of changes) if (x.differs.length) differs.push({ what: x.name, text: x.differs.join(', ') });
 
-  // Counts first, for they are exact. Then the time, with what the rule says of it.
-  const [x] = changes, lines = (x: Change) => { const c = counted(x), l = [c.length ? `${x.name}: ${c.join(', ')}` : undefined, medians(x), x.failed[0] !== x.failed[1] || x.open[0] !== x.open[1] || !x.by ? ends(x) : undefined]; return (broke(x) ? l.reverse() : l).filter(s => s !== undefined); };
+  // Counts first, for they are exact. Then the time, with what the rule says of it. Of the command as a whole the time is first, and what it used is beside it.
+  const [x] = changes, lines = (x: Change) => { const c = counted(x), l = [c.length ? `${x.name}: ${c.join(', ')}` : undefined, medians(x), x.failed[0] !== x.failed[1] || x.open[0] !== x.open[1] || !x.by ? ends(x) : undefined]; return (broke(x) ? l.reverse() : x.name === command ? [l[1], l[0], l[2]] : l).filter(s => s !== undefined); };
   const inner = changes.filter(x => !x.load && x.ran[0] && x.ran[1] && far(x.ran[0] / (A.load?.came ?? 1), x.ran[1] / (B.load?.came ?? 1))).map(x => `${x.name} ran ${num(x.ran[1])} times inside other events, before ${num(x.ran[0])}`);
   const open = changes.filter(x => x.told === 'more'), ask = !open.length ? undefined : `To tell ${open.length === 1 ? 'this time' : 'these times'}, record each side ${ENOUGH} times or more, in turn (before, after, before, after), and give all of them: perfly compare BEFORE... -- AFTER...`;
   // A change that is told is of the recordings, and not of the code alone: what else was not the same stands beside it.
   const also = differs.slice(0, differs.length - changes.filter(y => y.differs.length).length).flatMap(d => d.what === 'Recordings' ? [] : [`the ${d.what.toLowerCase()}`]), mine = x?.differs.filter(d => !x.calls.some(p => p.other && d.startsWith(p.what))) ?? [];
   const beside = x?.told === 'yes' && (also.length || mine.length) ? [`Beside the time, this was not the same: ${[...mine, ...also].join(', ')}`] : [];
+  const [room, copies] = ['disk', 'copies'].map(k => used.find(u => u.key === k)), took = room && room.v[0] !== null && room.v[1] !== null && Math.max(...room.v as Two) >= 1e6 && far(...room.v as Two) ? [`At its peak the program had ${room.was} on the disk, then ${room.now}${copies ? `. Of that, ${copies.was} was copies of other files, then ${copies.now}` : ''}`] : [];
   const why = x?.note ? [`${x.told === 'yes' ? 'More than a repeat of the same code can do' : 'Not told'}: ${x.note}`, ...beside] : [], exits = changes.flatMap(x => x.exit ? [`${x.name} ${x.exit}`] : []);
-  const more = x ? [...lines(x).slice(1), ...why, ...changes.slice(1).flatMap(y => lines(y).filter(s => s !== medians(y) || y.told === 'yes')), ...inner, ...exits] : [], most = 5;
+  const more = x ? [...lines(x).slice(1), ...took, ...why, ...changes.slice(1).flatMap(y => lines(y).filter(s => s !== medians(y) || y.told === 'yes')), ...inner, ...exits] : [], most = 5;
   const old = both(s => !s.noted.length || s.noted.some(p => !p.settings)), noted = old[0] || old[1] ? ` The ${old[0] && old[1] ? 'two recordings are' : old[0] ? 'first recording is' : 'second recording is'} from before perfly noted settings such as NODE_OPTIONS, so a difference there is not shown.` : '', hidden = !old[0] && !old[1] && (A.noted.some(p => Object.keys(p.marks ?? {}).length) || B.noted.some(p => Object.keys(p.marks ?? {}).length)) ? ' "(not stored)" is a value that can be a path or a secret.' : '';
   const limits = `${NOT_WHY}: it does not compare the code, the data, the order of the events, most environment variables, or what other services did. A time is said to have changed only when it moved by more than a repeat of the same code can; a count is exact.${noted}${hidden}${A.joined ? ' Not every recording tells the work of perfly itself, so in all of them it is in the own code.' : ''}${A.python || B.python ? ' In Python, only calls that took 0.1 ms or more are counted.' : ''}`;
   const works = [0, 1].filter(k => A.pace[k].length && B.pace[k].length).length, machine = !pace ? `not measured${works ? ' for long enough (one second for each recording)' : ''}.` : `${works > 1 ? 'two fixed pieces of CPU work' : 'a fixed piece of CPU work'} took ${pace.map(r => r.toFixed(2)).join(' to ')} times as long after as before, from the fast tenth of one side against the slow tenth of the other, and a quarter more (measured ${num(A.pace[0].length)} and ${num(B.pace[0].length)} times). "Machine alone" is the median before, times that. It is an estimate for code that waits for nothing: the disk, the network and other programs are not measured, so a time outside it is not told by that.`;
-  return { titles: both(s => s.title), recordings: [As.length, Bs.length], ask, title: x ? lines(x)[0] ?? x.name : 'Nothing ran in either recording', first: x?.name, more: more.length > most ? [...more.slice(0, most - 1), `${more.length - most + 1} more like these, below`] : more, limits, machine, pace, differs, changes, lost };
+  return { titles: both(s => s.title), recordings: [As.length, Bs.length], ask, title: x ? lines(x)[0] ?? x.name : 'Nothing ran in either recording', first: x?.name, more: more.length > most ? [...more.slice(0, most - 1), `${more.length - most + 1} more like these, below`] : more, limits, machine, pace, differs, used, changes, lost };
 }
 
 /** One side of a time: a dash when nothing ended well there. */
@@ -368,6 +405,7 @@ export const signed = (us: number) => `${us > 0 ? '+' : us < 0 ? '−' : ''}${ms
 export function compareText(c: Comparison): string {
   const n = c.recordings, out = [c.titles.join('  →  ') + (n[0] + n[1] > 2 ? `    (${n[0]} recording${n[0] === 1 ? '' : 's'} before, ${n[1]} after)` : ''), '', `${c.title}.`, ...c.more.map(m => `${m}.`), ...(c.ask ? ['', c.ask] : []), '', c.limits, '', `Machine: ${c.machine}`, ''], two = (x: Change, of: 'p50' | 'p95' | 'mean') => `${timeOf(x, of, 0)} → ${timeOf(x, of, 1)}`, most = 12, shown = c.changes.slice(0, most), cut = new Set(c.changes.slice(most).map(x => x.name)), differs = c.differs.filter(d => !cut.has(d.what));
   out.push(c.differs.length ? 'Not the same in the two recordings, beside the times' : `Not the same in the two recordings, beside the times: ${NOTHING}`, ...differs.map(d => `  ${d.what}: ${d.text}`), ...(differs.length < c.differs.length ? [`  ${c.differs.length - differs.length} more kinds, in the page and in --json`] : []), '');
+  if (c.used.length) { const w = Math.max(...c.used.map(u => u.what.length)); out.push('What the whole program used, before → after', ...c.used.map(u => `  ${u.what.padEnd(w)}  ${sayWas(u).padStart(9)} → ${sayNow(u).padEnd(9)}${u.by ? `  ${u.by}` : ''}${u.each ? `  (${u.each.map(l => l.join(', ')).join(' → ')})` : ''}`.trimEnd()), ''); }
   for (const x of shown) {
     const moved = x.by ? movedOf(x).slice(0, 4) : [];
     out.push(x.name, `    median ${two(x, 'p50')}${x.by ? `: ${x.by}` : ''}    95% under ${two(x, 'p95')}${x.machine ? `    machine alone ${x.machine.map(ms).join(' to ')}` : ''}`);

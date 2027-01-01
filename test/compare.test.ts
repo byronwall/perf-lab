@@ -189,3 +189,19 @@ test('compare: the commands of the text for an agent record the same program aga
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('compare: a command has its time first, also with other arguments, and what the whole program used beside it', () => {
+  const MB = 1e6, run = (name: string, code: number, held?: [bytes: number, from?: string][]) => {
+    const a = program([{ name, t: 0, code, exit: 0 }, { name: 'job', t: 1, code: 0, db: 3, parent: 0 }]);
+    if (held) a.rec.disk = { ops: [...held.map(([bytes, from], i) => ({ op: 'put' as const, t: ms(i), path: `/work/${i}`, ino: i + 1, bytes, from, stack: -1, node: -1, root: 0, pid: 1 })), { op: 'drop', t: ms(9), path: '/work/0', ino: 1, bytes: held[0][0], stack: -1, node: -1, root: 0, pid: 1 }], gone: [], free: [], took: 0 };
+    return a;
+  };
+  const c = compare(run('shop check full', 60, [[40 * MB, '/shelf/0'], [2 * MB]]), run('shop check clone', 50, [[0, '/shelf/0'], [2 * MB]])), used = (x: typeof c) => x.used.map(u => [u.key, u.was, u.now]);
+  assert.deepEqual([c.title, c.first, c.more[0]], ['The command: it took 60 ms, then 50 ms (needs more recordings)', 'The command', 'At its peak the program had 42 MB on the disk, then 2.0 MB. Of that, 40 MB was copies of other files, then 0 B']);
+  assert.deepEqual(used(c), [['time', '60 ms', '50 ms'], ['disk', '42 MB', '2.0 MB'], ['copies', '40 MB', '0 B'], ['left', '2.0 MB', '2.0 MB'], ['files', '2', '2']]);
+  assert.match(compareText(c), /disk at its peak\s+42 MB → 2.0 MB\n/);
+  // A recording from before perfly looked at files: not measured, and not 0.
+  const old = compare(run('shop', 60), run('shop', 50, [[2 * MB]])); assert.deepEqual([old.changes[0].name, used(old)[1], old.more[0].slice(0, 8)], ['shop', ['disk', null, '2.0 MB'], 'Not told']);
+  // Events that come from outside: no time of the whole.
+  assert.deepEqual(used(compare(program(every(10, { code: 5 })), program(every(10, { code: 5 })))), []);
+});
