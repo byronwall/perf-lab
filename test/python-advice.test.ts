@@ -58,3 +58,24 @@ subprocess.run(['sleep', '0.1'], check=True)
     assert.deepEqual(analyze(load(join(dir, 'out'))).whole().commands.map(c => [c.what, c.calls]), [['sleep', 1]]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Python: the server of multiprocessing, which imports the program for its children, is in the recording', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-server-')), cwd = process.cwd();
+  try {
+    writeFileSync(join(dir, 'catalog.py'), 'import time\nend = time.process_time() + 0.4\nwhile time.process_time() < end: pass\n');
+    writeFileSync(join(dir, 'lend.py'), `import multiprocessing as mp, time
+def lend(book): time.sleep(0.02)
+if __name__ == '__main__':
+    mp.set_start_method('forkserver'); mp.set_forkserver_preload(['catalog'])
+    for book in range(2):
+        p = mp.Process(target=lend, args=(book,)); p.start(); p.join()
+`);
+    process.chdir(dir); assert.equal(await record([python, 'lend.py'], { out: 'out', heap: false }), 0);
+    const a = analyze(load('out')), named = (n: string) => a.rec.roots.filter(r => r.name === n), [server] = named('server of multiprocessing'), all = a.findings();
+    assert.ok(server, a.rec.roots.map(r => r.name).join(', ')); assert.equal(named('process lend').length, 2);
+    const core = a.rec.cores!.find(c => c.cpu.at(-1)! >= 400_000); assert.ok(core, 'the CPU time of the import is there');
+    assert.match(all.slice(0, 2).map(f => f.title).join('\n'), /^server of multiprocessing spends/m); assert.match(overview(a), /<module> \(catalog\.py:\d\)/);
+    // It only waits for the next child to start from then on. That is no work, and no time to save.
+    assert.ok(!all.some(f => /^server of multiprocessing (awaits|waits)/.test(f.title)), all.map(f => f.title).join('\n'));
+  } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
+});
