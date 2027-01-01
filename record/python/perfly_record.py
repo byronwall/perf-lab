@@ -20,6 +20,7 @@ import functools
 import gc
 import itertools
 import os
+import stat
 import sys
 import threading
 from array import array
@@ -2288,11 +2289,22 @@ def hook_ssl(m):
         patch('ssl', m.SSLSocket, name, blocking('net', f'TLS {name}', host))
 
 
+def ready_what(fds):
+    """What a `select` waits for. A pipe has a process at its other end, so another process ends the wait. A socket can have anybody there."""
+    try:
+        fds = [f if isinstance(f, int) else f.fileno() for f in fds]
+        if fds and len(fds) < 20 and all(stat.S_ISFIFO(os.fstat(f).st_mode) for f in fds):
+            return 'input from another process'
+    except Exception:
+        pass  # closed in the meantime
+    return 'whichever socket is ready first'
+
+
 def hook_selectors(m):
     for name in ('SelectSelector', 'PollSelector', 'EpollSelector', 'KqueueSelector', 'DevpollSelector'):
         cls = getattr(m, name, None)
         if cls is not None and 'select' in cls.__dict__:
-            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first', True))
+            patch('selectors', cls, 'select', blocking('other', 'select', lambda a, k: ready_what(a[0].get_map() or ()), True))
 
 
 def hook_poll(m):
@@ -2302,7 +2314,7 @@ def hook_poll(m):
 
 
 def hook_select(m):
-    patch('select', m, 'select', blocking('other', 'select', lambda a, k: 'whichever socket is ready first', True))
+    patch('select', m, 'select', blocking('other', 'select', lambda a, k: ready_what(() if a[1] or a[2] else a[0]), True))
 
 
 def is_local(host):

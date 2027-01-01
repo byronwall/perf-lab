@@ -9,7 +9,7 @@ import { go } from './state.ts';
 import { whole } from './request.ts';
 import type { Id } from '../../src/recording.ts';
 
-export const CAUSE_OF: Record<Finding['kind'] | 'arrival', Cause> = { arrival: 'queued', 'loop-blocked': 'queued', 'own-code': 'run', 'serial-awaits': 'timer', 'many-waits': 'timer', 'lock-wait': 'lock', 'pool-wait': 'pool', 'other-root': 'shared', 'slow-branch': 'timer', 'threadpool-queue': 'threadpool', 'slow-wait': 'net', gc: 'gc', 'off-path-cpu': 'unknown', workers: 'process', unknown: 'unknown' };
+export const CAUSE_OF: Record<Finding['kind'] | 'arrival', Cause> = { arrival: 'queued', 'loop-blocked': 'queued', 'own-code': 'run', 'serial-awaits': 'timer', 'many-waits': 'timer', 'main-again': 'child', 'lock-wait': 'lock', 'pool-wait': 'pool', 'other-root': 'shared', 'slow-branch': 'timer', 'threadpool-queue': 'threadpool', 'slow-wait': 'net', gc: 'gc', 'off-path-cpu': 'unknown', workers: 'process', unknown: 'unknown' };
 const placeOk = (f: Id) => data.rec.frames[f].kind === 'own' && !!data.sources[data.rec.frames[f].file];
 /** From a sample: the call itself has no stack. */
 const nearIn = (f: Finding): Id => { for (const e of f.evidence) if (e.node !== undefined && e.node >= 0) { const p = near(a, e.node); if (p >= 0) return p; } return -1; };
