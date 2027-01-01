@@ -47,12 +47,13 @@ export const busyText = (rec: Recording) => rec.threads.some(t => t.runtime === 
 /** Calls for files and commands: what takes 5% or more of the recording, at most three. */
 export const large = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3);
 const from = (x: Place) => x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : '';
+const inside = ({ name, n, own }: NonNullable<Calls['inside']>) => `, in ${n === 1 ? 'a child process' : `${n} child processes`} (${name.length > 60 ? `${name.slice(0, 59)}…` : name})${own ? ' and in the command itself' : ''}`;
 /** One of them in words, such as `4,239 × readFile, each a different one, one after the other: read (a.ts:12), from main (a.ts:3)`. */
 export function callText(x: Calls): string {
   const n = (x: number) => x.toLocaleString('en'), many = x.calls >= 2 && !x.waits;
   const order = !many ? '' : !x.overlap ? ', one after the other' : x.overlap <= 0.05 * x.calls ? `, one after the other but for ${n(x.overlap)}` : '';
   const which = !many || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
-  return `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which}${order}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}${from(x)}`;
+  return `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which}${order}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}${from(x)}${x.inside ? inside(x.inside) : ''}`;
 }
 /** Where the time of the whole recording is. The samples of native code are not in the list of CPU time, so its functions have lines of their own. */
 function where(a: Analysis): string[] {
