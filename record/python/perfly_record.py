@@ -270,7 +270,8 @@ class Loader:
 class State:
     """What one thread does now."""
     __slots__ = ('tid', 'ident', 'name', 'node', 'root', 'running', 't0', 'turn', 'loop', 'isloop', 'hide', 'linger', 'settled',
-                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got', 'task', 'ending')
+                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got', 'task', 'ending',
+                 'ours', 'working', 'told')  # CPU ns of our looks at files: of all that are over, when the one that runs began or 0, and what the sampler knows of
 
     def __init__(self):
         self.ident = _thread.get_ident()
@@ -280,7 +281,7 @@ class State:
         self.root = CMD
         self.running = self.isloop = self.hide = self.io = False
         self.t0 = self.end = self.poll = self.sampled = self.settled = 0
-        self.turn = self.loop = 0
+        self.turn = self.loop = self.ours = self.working = self.told = 0
         self.busy = (0, 0, 0)
         self.linger = None
         self.settles = {}
@@ -2661,6 +2662,7 @@ class Turns:
     """When the sampler looks, and how fast it gets the GIL."""
     def __init__(self):
         self.next, self.seed, self.theirs, self.ours, self.alone, self.shared = clock(), os.getpid(), sys.getswitchinterval(), None, 0, 0
+        self.all = 0
         self.at, self.own, self.program, self.looks = AT_ONCE, time.thread_time_ns(), 0, 0
 
     def wait(self):
@@ -2684,6 +2686,7 @@ class Turns:
     def busy(self, threads, cpu):
         """How many threads used the CPU since the look before, and how much in us."""
         self.program += cpu
+        self.all += cpu
         self.looks += 1
         if self.looks >= 10:
             own, before = time.thread_time_ns(), self.own
@@ -2695,9 +2698,10 @@ class Turns:
             self.own, self.program, self.looks = own, 0, 0
         if threads > 1:
             self.alone = 0
-            self.shared += 1
         else:
             self.alone += 1
+        if self.alone < ALONE:
+            self.shared += cpu  # not the number of looks: with the interval of the program, a look comes late, so there are few
         self.give(self.alone >= ALONE)
 
     def give(self, at_once):
@@ -2708,7 +2712,7 @@ class Turns:
             sys.setswitchinterval(self.at)
             self.ours = sys.getswitchinterval()
         elif not at_once and self.ours is not None:
-            sys.setswitchinterval(self.theirs)
+            sys.setswitchinterval(self.theirs + 5e-7)  # Python cuts it to whole us, so without the half it gets shorter each time
             self.ours = None
 
 
@@ -2746,6 +2750,7 @@ def sampler(wake, gone):
                         used = cpu(ident)
                     except OSError:
                         pass
+                own = ts.ours + (used * 1000 - ts.working if ts.working and used is not None else 0)
                 before, since = ts.cpu, ts.sampled
                 spent += used - before if used is not None and before is not None else 0
                 if ts.running and max(since, ts.t0) < due < t:  # what came after it is a part of the next look
@@ -2755,22 +2760,23 @@ def sampler(wake, gone):
                 ts.cpu, ts.sampled = used, t
                 busy += used is None or before is not None and used - before > 100
                 if not ts.running or (ts.hide and not ts.loop):
+                    ts.told = own
                     continue
                 span = t - max(since, ts.t0)
                 if span <= 0:
                     continue
                 work = span if used is None or before is None else min(span, max(0, used - before))
                 s = stack(f)
-                if work and perfly_disk.works(f):
-                    ours.extend((ts.tid, t - (span - work), work))
-                    if span - work >= 1000:
-                        samples.extend((ts.tid, t, span - work, s, 1))
-                elif span - work < 1000:
-                    samples.extend((ts.tid, t, span, s, 0))
-                else:
-                    if work:
-                        samples.extend((ts.tid, t - (span - work), work, s, 0))
-                    samples.extend((ts.tid, t, span - work, s, 1))
+                idle = span - work if span - work >= 1000 else 0
+                # Our own work is told by the CPU clock and not by where the look fell: a look falls more often on a call that lets the GIL go.
+                mine = min(work, max(0, own - ts.told) // 1000)
+                ts.told += mine * 1000
+                if mine:
+                    ours.extend((ts.tid, t - idle, mine))
+                if span > idle + mine:
+                    samples.extend((ts.tid, t - idle - mine, span - idle - mine, s, 0))
+                if idle:
+                    samples.extend((ts.tid, t, idle, s, 1))
             del frames, f
             turns.busy(busy, spent)
             if rss:
@@ -2786,7 +2792,7 @@ def sampler(wake, gone):
         gap(f'The sampler stopped: {e!r}')
     finally:
         turns.give(False)
-        if turns.shared > ALONE:
+        if turns.shared > 0.05 * turns.all:
             gap('More than one thread used the CPU at the same time. There, the samples of Python lean to calls that let the GIL go, such as `os.urandom` or a read of a file, so these can have a larger share than is true.')
         gone.release()
 

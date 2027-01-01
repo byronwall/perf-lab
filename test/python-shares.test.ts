@@ -45,6 +45,7 @@ test('a busy machine: the words for a Python program say that its shares are rou
 
 const SWITCH = `
 import sys, threading, time
+if len(sys.argv) > 1: sys.setswitchinterval(float(sys.argv[1]))
 def spin(s):
     end = time.perf_counter() + s
     while time.perf_counter() < end: pass
@@ -53,13 +54,14 @@ l = [threading.Thread(target=spin, args=(.6,)) for _ in range(2)]
 [t.start() for t in l]; time.sleep(.4); many = sys.getswitchinterval(); [t.join() for t in l]
 print(alone, many)
 `;
-test('Python: threads that are busy together take turns as without perfly, and the recording says what its shares are worth', () => {
+// With a longer interval of the program, the sampler gets the GIL later. Then there are few looks, as on a machine where it wakes late.
+for (const interval of [0.005, 0.05]) test(`Python: threads that are busy together take turns as without perfly, each ${interval * 1000} ms, and the recording says what its shares are worth`, () => {
   const dir = mkdtempSync(join(tmpdir(), 'perfly-switch-')), file = join(dir, 'switch.py');
   try {
     writeFileSync(file, SWITCH);
-    const { said, rec } = run(file), [alone, many] = said.split(/\s+/).map(Number);
+    const { said, rec } = run(file, interval === 0.005 ? [] : [`${interval}`]), [alone, many] = said.split(/\s+/).map(Number);
     assert.ok(alone < 0.0001, `${alone}`);
-    assert.equal(many, 0.005);
-    assert.equal(together(rec.meta.gaps), 1);
+    assert.ok(Math.abs(many - interval) < 1.5e-6, `${many}`);
+    assert.equal(together(rec.meta.gaps), 1, `${rec.samples.length} samples`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

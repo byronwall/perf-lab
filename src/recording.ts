@@ -20,7 +20,7 @@ export type Recording = {
   stacks: Id[][];
   /** Sorted by thread, then t. A sample stands for the `us` before `t`. */
   samples: Sample[];
-  /** When the recorder's own work took the thread, from samples. It is in no sample above. Only the recorder for Node tells it: see `Meta.apart`. Sorted by thread, then t. */
+  /** When the recorder's own work took the thread: for Node from samples, for the files of Python by the CPU clock. It is in no sample above. See `Meta.apart`. Sorted by thread, then t. */
   recorder: Omit<Sample, 'stack'>[];
   /** Sorted by thread, then t. */
   memory: Memory[];
@@ -194,7 +194,7 @@ export type DiskOp = {
   /** The program without a recorder. */ by?: string;
   /** Whether it shares blocks is not known, so its bytes are the most that it can hold. */ most?: 1;
   stack: Id; node: Id; root: Id };
-/** What one process writes: `disk-<pid>.json`. `took`: how long the looking took, in the time of the program. */
+/** What one process writes: `disk-<pid>.json`. `took`: how long the looking took, in the time of the program. For looks from a thread of the recorder, their CPU. */
 export type DiskFile = { pid: number; took: Us; ops: DiskOp[] };
 /** `free`: the free bytes of the volume of the folder that the command began in, which other programs change too. `gone`: files that were not there any more at the end,
  *  and nobody saw them go. */

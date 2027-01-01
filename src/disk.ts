@@ -11,10 +11,18 @@ const under = (p: string, top: string) => p === top || p.startsWith(`${top}/`);
 
 /** Goes through the changes in order, up to a time. `seen` gets each of them with what it did to the total, and the file that it is about. */
 export function replay(ops: Op[], seen?: (o: Op, d: { change: number; wrote: number; made: boolean; freed: number }, f: File) => void, until = Infinity) {
-  const alive = new Map<number, File>(), at = new Map<string, number>(), told = new Set(ops.filter(o => o.op === 'put').map(o => `${o.ino}:${o.path}`)), known = new Set(ops.filter(o => o.op === 'put' || o.op === 'found').map(o => o.ino));
+  const alive = new Map<number, File>(), at = new Map<string, number>(), told = new Set<string>(), key = new Map<Op, string>();
   let total = 0;
+  // Linux gives the number of a deleted file to a new one, also in the same folder with the same name. So a number stands for one file only until that is deleted.
+  const known = new Map<number, string>(), used = new Map<number, { n: number; t: Us }>(), ends = (ino: number, t: Us) => { known.delete(ino); used.set(ino, { n: (used.get(ino)?.n ?? 0) + 1, t }); };
   // A file that is new, and that nobody saw before it was deleted: a program without a recorder wrote it. It is there from its last change on.
-  const all: Op[] = ops.flatMap((o): Op[] => o.op === 'drop' && !o.old && o.ino !== undefined && !known.has(o.ino) ? (known.add(o.ino), [{ ...o, op: 'found', t: Math.min(o.made ?? o.t, o.t), stack: -1, node: -1, by: '' }, o]) : [o]).sort((a, b) => a.t - b.t);
+  const all: Op[] = [...ops].sort((a, b) => a.t - b.t).flatMap((o): Op[] => {
+    if (o.op === 'gone') for (const [ino, p] of [...known]) if (under(p, o.path)) ends(ino, o.t);
+    if (o.ino === undefined) return [o]; const last = used.get(o.ino);
+    if (o.op === 'put' || o.op === 'found') { const k = `${last?.n ?? 0}:${o.ino}:${o.path}`; known.set(o.ino, o.path); key.set(o, k); if (o.op === 'put') told.add(k); }
+    if (o.op !== 'drop') return [o]; const unseen = !o.old && !known.has(o.ino); ends(o.ino, o.t);
+    return unseen ? [{ ...o, op: 'found', t: Math.max(last?.t ?? 0, Math.min(o.made ?? o.t, o.t)), stack: -1, node: -1, by: '' }, o] : [o];
+  }).sort((a, b) => a.t - b.t);
   const end = (ino: number, o: Op, bytes: number) => { const f = alive.get(ino)!; alive.delete(ino); if (at.get(f.path) === ino) at.delete(f.path); const change = -Math.min(bytes, total); total += change; seen?.(o, { change, wrote: 0, made: false, freed: bytes }, f); };
   for (const o of all) {
     if (o.t > until) break;
@@ -26,7 +34,7 @@ export function replay(ops: Op[], seen?: (o: Op, d: { change: number; wrote: num
       const f = alive.get(o.ino!), bytes = o.bytes ?? 0;
       if (f) end(o.ino!, o, f.base || o.most ? f.mine : bytes); // the rest of what it held was there before
     } else {
-      if (o.op === 'found' && (told.has(`${o.ino}:${o.path}`) || alive.get(o.ino!)?.by.op === 'put')) continue; // a program with a recorder wrote it, below one without
+      if (o.op === 'found' && (told.has(key.get(o) ?? '') || alive.get(o.ino!)?.by.op === 'put')) continue; // a program with a recorder wrote it, below one without
       let f = alive.get(o.ino!); const made = !f && !o.was && !o.old, bytes = o.bytes ?? 0;
       if (!f) { f = { path: o.path, bytes: o.was ?? 0, base: o.was ?? 0, mine: 0, copied: 0, by: o, most: false }; alive.set(o.ino!, f); }
       if (f.path !== o.path) at.delete(f.path); f.path = o.path; at.set(o.path, o.ino!);

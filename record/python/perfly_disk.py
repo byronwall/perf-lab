@@ -13,6 +13,7 @@ import stat
 import sys
 import threading
 from heapq import heappop, heappush
+from time import thread_time_ns
 
 O_WRITES = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC
 FIRST, GROW = 10_000, 50_000  # us: how soon a written file is looked at, and again when it grew
@@ -20,11 +21,14 @@ PER_LOOK = 200                # files that the sampler looks at in one turn: it 
 MOST = int(os.environ.get('PERFLY_MOST_FILES') or 200_000)
 WALK_US, WALKS_US = 500_000, 2_000_000  # the time for what one child left, and for all of them
 MAC = sys.platform == 'darwin'
+LAG = 1000 if MAC else 10_000  # us: Linux takes the time of a file from its last clock tick, so a file can look older than it is
+EMPTY = 1_000_000  # us: how long an open file with nothing in it is expected to get something
 
 HERE = (lambda: 0).__code__.co_filename
 on = [False]
 ops = []
 waits = {}      # path -> Written, for a file that can still grow
+fresh = {}      # the same, for those that had grown at the last look, or had no look yet
 turns = []      # a heap of (when to look, path)
 mine = set()    # inodes that this process has told of
 left_out = [0]
@@ -74,6 +78,21 @@ def private():
 
 exact = [False]
 only = [None]
+born = [None]
+
+
+def birth():
+    """Linux: a function that gives when a file was made, in us, or None. `os.stat` has only the last change, and a new mode or name is one too."""
+    import ctypes as c
+    call, buf = c.PyDLL(None).statx, (c.c_uint64 * 32)()
+    call.argtypes = [c.c_int, c.c_char_p, c.c_int, c.c_uint, c.c_void_p]
+    HERE, NOFOLLOW, BTIME = -100, 0x100, 0x800
+
+    def read(path):
+        if call(HERE, os.fsencode(path), NOFOLLOW, BTIME, buf) or not buf[0] & BTIME:
+            return None
+        return buf[10] * 1_000_000 + (buf[11] & 0xffffffff) // 1000
+    return read
 
 
 class Look:
@@ -87,7 +106,11 @@ class Look:
             b = only[0](path)
             if b is not None:
                 self.bytes = min(b, self.of)
-        self.new = s.st_ino > began[2] if MAC and s.st_dev == began[1] else min(self.changed, int(getattr(s, 'st_birthtime', s.st_ctime) * 1e6)) >= began[0]
+        if MAC and s.st_dev == began[1]:
+            self.new = s.st_ino > began[2]
+        else:
+            made = s.st_birthtime * 1e6 if hasattr(s, 'st_birthtime') else born[0] and self.changed >= began[0] and born[0](path) or self.changed
+            self.new = min(self.changed, made) >= began[0]
 
 
 def look(path, dir_fd=None):
@@ -156,7 +179,9 @@ def who():
 def settle(path, w, t):
     """Reads what a written file holds now. None when it is not there."""
     x = look(path)
+    first = w.bytes < 0
     if x is None:
+        fresh.pop(path, None)
         return None
     if w.bytes < 0 and not w.new and x.bytes == w.was:
         w.bytes = x.bytes  # opened, and as large as before
@@ -164,14 +189,17 @@ def settle(path, w, t):
         more = {k: v for k, v in (('from', w.source), ('was', w.was)) if v}
         if w.new:
             more['full'] = 1
-        first = w.bytes < 0
         add('put', min(t, max(w.t, x.changed)), path, x, w.who, **more)
         mine.add(x.ino)
         w.bytes, w.due = x.bytes, t + GROW
         if first:
             w.due = t + FIRST if not w.source else 0  # a copy is whole when it is there, so only the end looks again
         w.new = False
+        if w.source:
+            fresh.pop(path, None)
     else:
+        if not first and (x.bytes or t - w.t > EMPTY):
+            fresh.pop(path, None)
         w.due = t + max(FIRST, t - w.t)  # one that does not grow is asked for less and less
     return x
 
@@ -180,6 +208,7 @@ def poll(t):
     """The sampler calls it at each of its turns."""
     if not turns or turns[0][0] > t or not on[0]:
         return
+    began = thread_time_ns()
     for _ in range(PER_LOOK):
         if not turns or turns[0][0] > t:
             break
@@ -191,7 +220,18 @@ def poll(t):
             waits.pop(path, None)
         elif w.due:
             heappush(turns, (w.due, path))
-    spent[0] += R.now() - t
+    spent[0] += (thread_time_ns() - began) // 1000  # not by the clock: this thread also waits for the GIL, while the program goes on
+
+
+def before_child(*_):
+    """A child is about to start, and it can delete what was just written before the sampler comes by."""
+    t = R.now()
+    for path, w in list(fresh.items()):
+        if waits.get(path) is not w:
+            del fresh[path]
+        elif settle(path, w, t):
+            w.due = t + FIRST  # also for a copy: another thread can be in the middle of it
+            heappush(turns, (w.due, path))
 
 
 def ahead(path, t):
@@ -228,7 +268,7 @@ def write(path, empties=0):
     if had:
         settle(path, had, t)
     was = x.bytes if x and not x.new and not (had and had.was) else 0
-    waits[path] = w = Written(t, was, not x or empties, source, who())
+    waits[path] = fresh[path] = w = Written(t, was, not x or empties, source, who())
     heappush(turns, (w.due, path))
 
 
@@ -250,6 +290,7 @@ def moved(src, dst, src_fd=-1, dst_fd=-1):
     t = R.now()
     w = ahead(a, t)[0]
     if not w and os.path.isdir(a):
+        before_child()  # the folder takes them along
         for p in [p for p in waits if p.startswith(a + '/')]:
             waits[b + p[len(a):]] = waits.pop(p)
             heappush(turns, (waits[b + p[len(a):]].due, b + p[len(a):]))
@@ -270,6 +311,7 @@ def copied(src, dst):
 
 
 EVENTS = {'open': opened, 'os.remove': removed, 'os.rename': moved, 'shutil.copyfile': copied,
+          'subprocess.Popen': before_child, 'os.system': before_child, 'os.posix_spawn': before_child,
           'os.truncate': lambda path, length: None if isinstance(path, int) else write(full(path)),
           'sqlite3.connect': lambda path: None if path in (':memory:', b':memory:', '') or str(path).startswith('file:') else write(full(path))}
 
@@ -283,7 +325,7 @@ def hook(event, args):
     own.busy = True
     t = R.now()
     try:
-        f(*args)
+        tell(f, args)
     except FileNotFoundError:
         pass  # the call of the program will say so
     except Exception as e:
@@ -293,16 +335,22 @@ def hook(event, args):
         spent[0] += R.now() - t
 
 
-def works(f):
-    """Whether a thread with this innermost frame is in the work of this file. `hook` alone is no work of ours: Python calls it for each event, and most
-    need nothing. But it is the first code of Python after a long call in C, so there a thread gives the GIL to the sampler. That time is of the call."""
-    for depth in range(12):
-        if f is None:
-            return False
-        if f.f_code.co_filename == __file__:
-            return depth > 0 or f.f_code is not hook.__code__
-        f = f.f_back
-    return False
+def at_work(f):
+    """Counts the CPU of a call of ours, so that the sampler takes it from the time of the program."""
+    def run(*a):
+        ts = getattr(R.tls, 'state', None) if R else None
+        if ts is None or ts.working:
+            return f(*a)
+        ts.working = thread_time_ns()
+        try:
+            return f(*a)
+        finally:
+            ts.ours += thread_time_ns() - ts.working
+            ts.working = 0
+    return run
+
+
+tell = at_work(lambda f, args: f(*args))
 
 
 # ---------------------------------------------------------------- what a child without a recorder did
@@ -318,6 +366,7 @@ def words_of(parts, shell):
     return parts[:65]
 
 
+@at_work
 def started(parts, shell, cwd):
     """What the command line names and is there now."""
     if not on[0]:
@@ -328,6 +377,7 @@ def started(parts, shell, cwd):
     return R.now(), who(), paths, [p for p in paths if os.path.lexists(p)], tidy(home), os.path.basename(words[0])
 
 
+@at_work
 def ended(pid, seen):
     """A child that left no recording has ended. What it made is looked for where its command line points, and in its folder: only in a folder
     that changed since the child began, so that a command that only reads costs nothing."""
@@ -359,7 +409,7 @@ def ended(pid, seen):
                 gaps['A child without a recorder left more files than perfly looked at, so the disk that it took is at least this.'] = None
                 break
             try:
-                if os.lstat(d).st_ctime_ns // 1000 < t0 - 1000:
+                if os.lstat(d).st_ctime_ns // 1000 < t0 - LAG:
                     continue
                 entries = list(os.scandir(d))
             except OSError:
@@ -395,7 +445,7 @@ def source(p, top, had):
 
 
 def found(p, x, t0, t, at, name, copy_of):
-    if x.new and x.ino not in mine and p not in waits and x.changed >= t0 - 1000:
+    if x.new and x.ino not in mine and p not in waits and x.changed >= t0 - LAG:
         add('found', min(t, max(t0, x.changed)), p, x, at, by=name, **({'from': copy_of} if copy_of else {}))
         mine.add(x.ino)
 
@@ -414,17 +464,23 @@ def start(recorder):
         only[0] = private()
     except Exception as e:
         gaps[f'What files share is not known: {type(e).__name__}'] = None
+    if not MAC:
+        try:
+            born[0] = birth()
+        except Exception:
+            pass  # an older C library: then the last change stands for it
     on[0] = True
     sys.addaudithook(hook)
 
 
 def forget():
     """After a fork: the parent tells of what it wrote."""
-    for d in (ops, waits, turns, mine, gaps):
+    for d in (ops, waits, fresh, turns, mine, gaps):
         d.clear()
     left_out[0] = spent[0] = spent[1] = 0
 
 
+@at_work
 def stop(t):
     """The last look at each file that this process wrote."""
     if on[0]:

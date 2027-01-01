@@ -5,10 +5,11 @@
    wrote has its blocks for itself. What a program without a recorder left can share them. So the Perl of macOS asks for those files, in one process for each such program.
    Where that gives no answer, the file is marked `most`. */
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, readdirSync } from 'node:fs';
+import { constants, existsSync, lstatSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 
 const run = spawnSync, look0 = lstatSync, list = readdirSync, exists = existsSync, MAC = process.platform === 'darwin', QUIET = { throwIfNoEntry: false };
+const LAG = MAC ? 1000 : 10_000; // us: see python/perfly_disk.py
 const FIRST = 10, GROW = 50, WALK = 500, WALKS = 2000; // ms: see python/perfly_disk.py
 const MOST = +(process.env.PERFLY_MOST_FILES ?? 200_000);
 
@@ -59,13 +60,13 @@ export function disk({ out, now, us, tidy, folder, gaps, quietly }) {
   const before = ours((m, a, pathOf, writes) => {
     const at = x => { const p = pathOf(x); return p && tidy(p); }, p = at(a[0]); m = m.replace('Sync', ''); if (!p || skip(p)) return;
     if (/^(writeFile|appendFile|truncate|open)$/.test(m)) {
-      const x = look(p), flag = m === 'open' ? a[1] : typeof a[2] === 'object' ? a[2]?.flag : undefined, empties = typeof flag === 'number' ? (flag & 0x400) !== 0 : m === 'writeFile' ? !/^a|^r/.test(flag ?? 'w') : m === 'open' && /^w/.test(flag ?? ''); if (x && !x.file || m === 'open' && !writes(a[1])) return;
+      const x = look(p), flag = m === 'open' ? a[1] : typeof a[2] === 'object' ? a[2]?.flag : undefined, empties = typeof flag === 'number' ? (flag & constants.O_TRUNC) !== 0 : m === 'writeFile' ? !/^a|^r/.test(flag ?? 'w') : m === 'open' && /^w/.test(flag ?? ''); if (x && !x.file || m === 'open' && !writes(a[1])) return;
       return ours(span => { const w = written(p, span, x, empties); if (settle(p, w)) waits.set(p, w); });
     }
     if (m === 'copyFile') { const to = at(a[1]), x = to && look(to); return to && !skip(to) ? ours(span => { settle(to, written(to, span, x, true, p)); }) : undefined; }
     if (m === 'cp') {
       const to = at(a[1]), t = us(now()), x = to && look(to); if (!to || skip(to)) return;
-      return ours(span => { const y = look(to); if (y?.file) settle(to, written(to, span, x, true, p)); else if (y?.dir) for (const r of below(to)) { const z = file(to + r); if (z && z.changed >= t - 1000) settle(to + r, written(to + r, span, z.fresh ? undefined : z, true, p + r)); } });
+      return ours(span => { const y = look(to); if (y?.file) settle(to, written(to, span, x, true, p)); else if (y?.dir) for (const r of below(to)) { const z = file(to + r); if (z && z.changed >= t - LAG) settle(to + r, written(to + r, span, z.fresh ? undefined : z, true, p + r)); } });
     }
     if (m === 'rename') {
       const to = at(a[1]); if (!to || skip(to)) return; const w = waits.get(p), x = file(to), had = file(p); if (w) settle(p, w); if (waits.has(to)) settle(to, waits.get(to));
@@ -94,8 +95,8 @@ export function disk({ out, now, us, tidy, folder, gaps, quietly }) {
       if (['', '.gz'].some(z => exists(join(out, `proc-${pid}.json${z}`)))) return;
       const end = us(now()), all = [], until = now() + Math.min(WALK, WALKS - walked), from = now();
       for (const p of had) if (!skip(p) && !look(p)) add('gone', end, p, undefined, span, { by: name });
-      const one = (p, top) => { const x = file(p); if (!x?.fresh || mine.has(x.ino) || waits.has(p) || x.changed < t - 1000) return; const s = source(p, top, x.size); all.push({ path: p, x, s }); };
-      for (const p of new Set([...paths, home])) { const x = look(p); if (!x || skip(p)) continue; if (x.file) one(p, p); else if (x.dir) for (const r of below(p, until, d => !skip(d + '/') && look(d)?.changed >= t - 1000)) one(p + r, p); }
+      const one = (p, top) => { const x = file(p); if (!x?.fresh || mine.has(x.ino) || waits.has(p) || x.changed < t - LAG) return; const s = source(p, top, x.size); all.push({ path: p, x, s }); };
+      for (const p of new Set([...paths, home])) { const x = look(p); if (!x || skip(p)) continue; if (x.file) one(p, p); else if (x.dir) for (const r of below(p, until, d => !skip(d + '/') && look(d)?.changed >= t - LAG)) one(p + r, p); }
       shares(all); for (const { path, x, s, known } of all) if (!mine.has(x.ino)) { add('found', Math.min(end, Math.max(t, x.changed)), path, x, span, { by: name, ...(known ? {} : { most: 1 }), ...(s ? { from: s } : {}) }); mine.add(x.ino); }
       walked += now() - from;
     });
