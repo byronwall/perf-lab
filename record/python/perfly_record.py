@@ -2173,7 +2173,14 @@ def hook_subprocess(m):
     patch(h, P, '__init__', init)
     if hasattr(P, '_handle_exitstatus'):
         patch(h, P, '_handle_exitstatus', status)
-    patch(h, P, 'wait', blocking('child', 'subprocess', what))
+
+    def wait(orig):
+        slow = blocking('child', 'subprocess', what)(orig)
+
+        def wait(self, *a, **k):  # `run` calls it once more after the child has ended: that is no second wait, however long a busy machine takes for it
+            return (slow if self.returncode is None else orig)(self, *a, **k)
+        return wait
+    patch(h, P, 'wait', wait)
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
     attempt(h, hook_pipes, h, m, what)
 

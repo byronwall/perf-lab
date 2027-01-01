@@ -42,3 +42,19 @@ test('Python: a wait in a child process names that process, and a wait of the co
     assert.match(overview(a), /Not listed, since each place has under 5% of the time: 2 × a wait for sleep in the command itself\./);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('Python: one command is one wait, also when the machine is so busy that a look at a child that has ended takes a while', { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-once-'));
+  try {
+    writeFileSync(join(dir, 'once.py'), `import subprocess, time
+wait = subprocess.Popen._wait
+def slow(self, timeout):
+    if self.returncode is not None: time.sleep(0.005)
+    return wait(self, timeout)
+subprocess.Popen._wait = slow
+subprocess.run(['sleep', '0.1'], check=True)
+`);
+    assert.equal(await record([python, join(dir, 'once.py')], { out: join(dir, 'out'), heap: false }), 0);
+    assert.deepEqual(analyze(load(join(dir, 'out'))).whole().commands.map(c => [c.what, c.calls]), [['sleep', 1]]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
