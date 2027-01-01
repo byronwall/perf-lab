@@ -178,8 +178,10 @@ export function side(a: Analysis, joined = false): Side {
   const came = outer.map((r, i) => { while (over < ends.length && ends[over] <= r.t0) over++; const others = Math.max(0, i - over); return { name: r.name, t: r.t0, together: others + 1, idle: i ? others ? 0 : Math.max(0, r.t0 - ends[over - 1]) : undefined }; });
   const load = (l: typeof came): Load | undefined => { if (!l.length) return; const idle = sorted(l.flatMap(x => x.idle ?? [])); return { came: l.length, every: l.length > 1 ? (l.at(-1)!.t - l[0].t) / (l.length - 1) : undefined, idle: idle.length ? [at(idle, 0.5), at(idle, 0.9)] : undefined, idles: idle, together: mean(l.map(x => x.together)), most: l.reduce((m, x) => Math.max(m, x.together), 0) }; };
   for (const [name, k] of kinds) k.load = load(came.filter(x => x.name === name));
-  const pace = meta.pace ?? [], whole = outer.length === 1 && outer[0].kind === 'command' && outer[0].t1 >= 0 ? outer[0] : undefined, m = memory(a.rec), d = disk(a.rec), cpu = cpuTable(a.rec).sampled;
-  const used: Side['used'] = { ...(whole && { time: whole.t1 - whole.t0 }), ...(cpu && { cpu }), ...(m.hasRam && { ram: m.peakRam(0, meta.end).v }), ...(d && { disk: d.peak.v, copies: d.copiedAtPeak, left: d.left, files: d.files }) };
+  // A program can end before the first sample falls. That is no CPU time in the samples, and not a recording that cannot tell.
+  const sampled = threads.some(t => t.runtime === 'node' || t.runtime === 'python') && !meta.gaps.some(g => /CPU samples is not recorded|The sampler stopped/.test(g));
+  const pace = meta.pace ?? [], whole = outer.length === 1 && outer[0].kind === 'command' && outer[0].t1 >= 0 ? outer[0] : undefined, m = memory(a.rec), d = disk(a.rec), cpu = cpuTable(a.rec).sampled || (sampled ? 0 : undefined);
+  const used: Side['used'] = { ...(whole && { time: whole.t1 - whole.t0 }), ...(cpu !== undefined && { cpu }), ...(m.hasRam && { ram: m.peakRam(0, meta.end).v }), ...(d && { disk: d.peak.v, copies: d.copiedAtPeak, left: d.left, files: d.files }) };
   return { title: meta.title, command: meta.command, machine: meta.machine, date: meta.date, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds, whole: whole?.name, used,
     found: a.findings().flatMap(f => { const key = f.minor ? undefined : about(a, f); return key === undefined ? [] : [{ key, id: f.id, title: f.title, us: sum(f.cost.map(c => c.us)) }]; }) };
 }
@@ -308,17 +310,19 @@ function merge(l: Side[]): Side {
 
 const USED: [Used['key'], string, (x: number) => string, string][] = [
   ['time', 'time', ms, 'from the start of the command to its end'],
-  ['cpu', 'CPU', ms, 'in the samples, all processes and threads added up'],
+  ['cpu', 'CPU', ms, 'in the samples, all processes and threads added up: 0 when it ended before the first one'],
   ['ram', 'RAM at its peak', size, 'all processes together, with what the recorder keeps'],
   ['disk', 'disk at its peak', size, 'what the files hold alone, so a clone that shares its blocks is 0 B'],
   ['copies', 'of that, copies of files', size, 'a copy-on-write copy takes none of it until a file changes'],
   ['left', 'disk at the end', size, 'what it made and did not delete'],
   ['files', 'files made', num, 'also those that it deleted again']];
-function usedOf(A: Side[], B: Side[], told: (f: (s: Side) => number | undefined) => string | undefined): Used[] {
+/** us: a sample stands for about 1 ms, so less CPU time than this is a few samples, and two such times are not told apart. */
+const FEW = 5000;
+function usedOf(A: Side[], B: Side[], told: (f: (s: Side) => number | undefined, least: number) => string | undefined): Used[] {
   return USED.flatMap(([key, what, say, note]) => {
-    const [x, y] = [A, B].map(l => l.flatMap(s => s.used[key] ?? [])), v = [x, y].map(l => l.length ? at(sorted(l), 0.5) : null) as Used['v']; if (v.every(n => !n)) return [];
+    const [x, y] = [A, B].map(l => l.flatMap(s => s.used[key] ?? [])), v = [x, y].map(l => l.length ? at(sorted(l), 0.5) : null) as Used['v']; if (![...x, ...y].some(n => n)) return [];
     const both = v[0] !== null && v[1] !== null; if (key === 'time' && !both) return [];
-    return [{ key, what, v, was: v[0] === null ? null : say(v[0]), now: v[1] === null ? null : say(v[1]), note, by: both && (key === 'time' || key === 'cpu') ? told(s => s.used[key]) : undefined, each: A.length + B.length > 2 ? [x.map(say), y.map(say)] : undefined }];
+    return [{ key, what, v, was: v[0] === null ? null : say(v[0]), now: v[1] === null ? null : say(v[1]), note, by: both && (key === 'time' || key === 'cpu') ? told(s => s.used[key], key === 'cpu' ? FEW : 0) : undefined, each: A.length + B.length > 2 ? [x.map(say), y.map(say)] : undefined }];
   });
 }
 /** The measures for bars side by side: those of the peak, and not their parts. */
@@ -358,7 +362,7 @@ export function compareSides(before: Side | Side[], after: Side | Side[]): Compa
   // First the command itself, when nothing else came from outside. Then the kinds that fail or hang in another part of the events, then those with a change that is told, then those with other counts, then by the time that moved.
   const moved = (x: Change) => Math.abs((x.mean[1] ?? 0) - (x.mean[0] ?? 0)) * Math.min(...x.ok), total = (x: Change) => Math.max(...x.mean.map((m, i) => (m ?? 0) * x.ok[i])), all = [...As, ...Bs], command = all.every(s => s.whole !== undefined && s.whole === A.whole) ? A.whole : undefined, rank = (x: Change) => +(x.name === command) * 8 + +broke(x) * 4 + +(x.told === 'yes') * 2 + +(counted(x).length > 0);
   changes.sort((x, y) => rank(y) - rank(x) || moved(y) - moved(x) || total(y) - total(x));
-  const used = usedOf(As, Bs, f => { const j = judged(f), v = each(f).map(l => at(sorted(l), 0.5)) as Two; return say(j, v); });
+  const used = usedOf(As, Bs, (f, least) => { const j = judged(s => { const x = f(s); return x === undefined ? x : Math.max(x, least); }), v = each(f).map(l => at(sorted(l), 0.5)) as Two; return say(j, v); });
 
   const largest = (s: Side, key: string) => { const f = s.found.filter(f => f.key === key).sort((x, y) => y.us - x.us)[0]; return f && { id: f.id, title: f.title }; };
   const lost = [...new Set([...A.found, ...B.found].map(f => f.key))].map((key): Lost & { all: number } => {

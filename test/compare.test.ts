@@ -205,3 +205,12 @@ test('compare: a command has its time first, also with other arguments, and what
   // Events that come from outside: no time of the whole.
   assert.deepEqual(used(compare(program(every(10, { code: 5 })), program(every(10, { code: 5 })))), []);
 });
+
+test('compare: a recording in which no CPU sample fell has 0 ms, one without a profile has no number, and a few samples are no change', () => {
+  const run = (t: number, cpu: number, gap = '') => { const b = builder(), r = b.root('shop', t, t + 50), n = b.entry(r, t), stack = b.frame('count'); b.run(n, t, t + 50); Object.assign(b.rec.roots[r], { kind: 'command', first: n, last: n });
+    b.rec.meta.date = new Date(1.8e12 + t).toISOString(); if (gap) b.rec.meta.gaps.push(gap); if (cpu) b.rec.samples.push({ thread: 0, t: ms(t + cpu), us: ms(cpu), stack }); return analyze(b.done()); };
+  const cpu = (before: [number, string?][], after: [number, string?][]) => compare(before.map(([c, g], i) => run(i * 200, c, g)), after.map(([c, g], i) => run(i * 200 + 100, c, g))).used.find(u => u.key === 'cpu');
+  const some = cpu([[1.6], [1.1], [1.1]], [[3.2], [0], [0]])!; assert.deepEqual([some.was, some.now, some.by, some.each], ['1.1 ms', '0 ms', 'too close to tell', [['1.6 ms', '1.1 ms', '1.1 ms'], ['3.2 ms', '0 ms', '0 ms']]]);
+  assert.equal(cpu([[0], [0], [0]], [[1.1], [1.2], [1.3]])!.by, 'too close to tell'); assert.equal(cpu([[40], [41], [42]], [[20], [21], [22]])!.by, '49% less');
+  const lost = cpu([[30], [31], [32]], [[30], [0, 'CPU samples is not recorded: no session'], [32]])!; assert.deepEqual([lost.each![1], lost.by], [['30 ms', '32 ms'], 'needs more recordings']);
+});
