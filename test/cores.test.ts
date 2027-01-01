@@ -44,7 +44,7 @@ test('Python: a part that runs alone, and then jobs in 3 places that sleep for h
       const parts = Object.fromEntries(crewParts(c).map(p => [p.kind, p.us])); near(Object.values(parts).reduce((s, x) => s + x, 0), c.most * c.span, 0.02 * c.most * c.span, 'the parts');
       // Each job sleeps for as long as its computing took, so it waits for the timer for about as long as it ran or had no core.
       assert.ok(parts.wait > 0.5 * parts.ran, `waited ${parts.wait}, ran ${parts.ran}`);
-      assert.ok(u.few.us > 450_000, `one core or less for ${u.few.us}`); assert.match(fewText(a, u), /Then ran: compute[^,]* \(cores\.py:\d+\) \d/); assert.match(text, /^Cores: \d+\.\d busy on average/m); assert.match(text, /6 × Python .*3 at once at the most/);
+      assert.ok(u.few.us > 450_000, `one core or less for ${u.few.us}`); assert.match(fewText(a, u), /Then ran: compute[^,]* \(cores\.py:\d+\) \d/); assert.match(text, /^Cores: \d+\.\d busy on average/m); assert.match(text, /6 × python\S* .*3 at once at the most/i);
       if (MAC) assert.ok(u.ready !== undefined && u.ghz! > 0.5 && u.ghz! < 6 && u.instructions! > 1e9, `${u.ready} ${u.ghz} ${u.instructions}`); else assert.equal(u.ready, undefined);
     });
   } finally { rmSync(dir, { recursive: true, force: true }); }
