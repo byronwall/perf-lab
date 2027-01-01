@@ -72,7 +72,9 @@ from work import burn
 def start(name, **more):
     return subprocess.Popen([sys.executable, name], **more)
 `;
-const waits = (fs: Finding[], name: string) => fs.filter(f => f.kind === 'many-waits' && !f.minor && f.title.startsWith(`Python ${name} `));
+/** The name of the program is `Python` with a framework build on macOS, and `python3` or so elsewhere. */
+const of = (name: string, rest = '') => new RegExp(`^python\\S* ${name.replace('.', '\\.')}${rest}`, 'i');
+const waits = (fs: Finding[], name: string) => fs.filter(f => f.kind === 'many-waits' && !f.minor && of(name, ' ').test(f.title));
 
 test('a process that waits for its next job while its parent waits for another one has no finding', () => {
   const a = record({ 'work.py': BURN, 'waiter.py': WAITER, 'cook.py': 'from work import burn\nburn(1)\n', 'cafe.py': `${START}
@@ -80,7 +82,7 @@ waiter = start('waiter.py', stdin=subprocess.PIPE)
 start('cook.py').wait()
 waiter.stdin.close()
 waiter.wait()
-` }, 'cafe.py'), i = a.rec.roots.findIndex(r => r.name === 'Python waiter.py');
+` }, 'cafe.py'), i = a.rec.roots.findIndex(r => of('waiter.py', '$').test(r.name));
   assert.deepEqual(waits(a.findings(), 'waiter.py').map(f => f.title), []);
   assert.ok((a.ledger(i).totals.io ?? 0) > 600_000, 'the time is in the recording');
 });
@@ -91,8 +93,8 @@ burn(1)
 waiter.stdin.close()
 waiter.wait()
 ` }, 'cafe.py'), [f] = waits(a.findings(), 'waiter.py');
-  assert.match(f.title, /^Python waiter\.py waits [\d,]+ ms of [\d,]+ ms for input, most of it while its parent runs its own code\.$/); assert.match(finding(a, f), /of it Python cafe\.py #0 ran its own code/); assert.ok(f.saving.us < 200_000, `${f.saving.us}`);
-  assert.match(a.findings()[0].title, /^Python cafe\.py spends [\d,]+ ms of [\d,]+ ms in burn/, 'the code of the parent comes first');
+  assert.match(f.title, /^python\S* waiter\.py waits [\d,]+ ms of [\d,]+ ms for input, most of it while its parent runs its own code\.$/i); assert.match(finding(a, f), /of it python\S* cafe\.py #0 ran its own code/i); assert.ok(f.saving.us < 200_000, `${f.saving.us}`);
+  assert.match(a.findings()[0].title, /^python\S* cafe\.py spends [\d,]+ ms of [\d,]+ ms in burn/i, 'the code of the parent comes first');
 });
 // Nobody writes to this socket: it stands for a slow answer from another machine.
 const SHOP = `import select, socket, time
@@ -124,10 +126,10 @@ for guest in range(${work < .1 ? 9 : 3}):
         select.select([mine], [], [], ${every})
 `, 'cafe.py': `${START}\nstart('host.py').wait()\n` });
   const a = record(files(.02, .4), 'cafe.py'), [f] = waits(a.findings(), 'host.py');
-  assert.match(f.title, /^Python host\.py waits [\d,]+ ms of [\d,]+ ms, most of it while the 3 processes that it started work\.$/); assert.match(finding(a, f), /3 × Python cook\.py, of their time: own code/); const waited = +f.title.match(/waits ([\d,]+) ms/)![1].replaceAll(',', '') * 1000;
+  assert.match(f.title, /^python\S* host\.py waits [\d,]+ ms of [\d,]+ ms, most of it while the 3 processes that it started work\.$/i); assert.match(finding(a, f), /3 × python\S* cook\.py, of their time: own code/i); const waited = +f.title.match(/waits ([\d,]+) ms/)![1].replaceAll(',', '') * 1000;
   assert.ok(f.saving.us < 0.35 * waited, `the work of the cooks is no saving: ${f.saving.us} of ${waited}`);
   // Each cook is done long before the host looks.
-  const b = record(files(.6, .02), 'cafe.py'), [g] = waits(b.findings(), 'host.py'); assert.match(g.title, /^Python host\.py awaits one other I\/O call 9 times/); assert.ok(g.saving.us > 2_000_000);
+  const b = record(files(.6, .02), 'cafe.py'), [g] = waits(b.findings(), 'host.py'); assert.match(g.title, /^python\S* host\.py awaits one other I\/O call 9 times/i); assert.ok(g.saving.us > 2_000_000);
 });
 
 // A slow answer from elsewhere, asked for every 10 ms. Nobody writes to this socket.
@@ -137,7 +139,7 @@ def poll(times):
     for _ in range(times):
         select.select([mine], [], [], .01)
 `;
-const polls = (a: ReturnType<typeof record>, name: string) => a.findings().filter(f => f.kind === 'many-waits' && !f.minor && f.title.startsWith(`Python ${name} awaits one other I/O call`));
+const polls = (a: ReturnType<typeof record>, name: string) => a.findings().filter(f => f.kind === 'many-waits' && !f.minor && of(name, ' awaits one other I/O call').test(f.title));
 
 test('a process that waits for an answer while its parent is busy keeps its saving, because the parent needs it later', () => {
   const files = { 'work.py': BURN, 'poll.py': POLL, 'worker.py': 'from work import burn\nfrom poll import poll\npoll(25)\nburn(.65)\n', 'other.py': 'from work import burn\nburn(.55)\n' };
@@ -153,7 +155,7 @@ for guest in range(8):
     cook = start('cook.py')
     while cook.poll() is None:
         select.select([mine], [], [], .15)
-` }, 'main.py'), f = a.findings().find(f => f.kind === 'many-waits' && f.title.startsWith('Python main.py'))!;
+` }, 'main.py'), f = a.findings().find(f => f.kind === 'many-waits' && of('main.py').test(f.title))!;
   assert.match(f.title, /most of it while the 8 processes that it started work/); assert.ok(f.saving.us > 200_000, `${f.saving.us}`); assert.match(f.saving.text, /the part in which none of them worked/); assert.match(f.next, /looks for their end too late/);
 });
 test('each wait is judged by itself: not by another call of the process, and not by another process with the same name', () => {
@@ -168,7 +170,7 @@ burn(.45)
 p.wait()
 subprocess.Popen([sys.executable, 'fetch.py', '15']).wait()
 ` }, 'main.py');
-  assert.ok(b.findings().some(f => f.kind === 'many-waits' && f.title.startsWith('Python fetch.py') && f.saving.us > 120_000));
+  assert.ok(b.findings().some(f => f.kind === 'many-waits' && of('fetch.py').test(f.title) && f.saving.us > 120_000));
 });
 test('a wrapper that only waits for its own child does not work, so the process that holds both up keeps its finding', () => {
   const a = record({ 'work.py': BURN, 'poll.py': POLL, 'reader.py': WAITER, 'waiter.py': `${START}start('reader.py').wait()\n`, 'shop.py': 'from poll import poll\npoll(40)\n', 'main.py': `${START}
