@@ -2,7 +2,7 @@
 import { createMemo, createRoot, createSignal } from 'solid-js';
 
 /** r the open event · x a step of a command, in `evs()` · f fix · t time zoom · k name filter · c color filter · w the chosen row of What changed · s what is selected inside: s:from-to, n:function, b:run, x:lock or pool, g:large allocation, a:time of the memory, h:variable ·
- *  z zoom inside the event · cut waits cut out · m events, memory or disk: what the list shows · y off: no inspector · v compare: the comparison, off: left by choice · d before: the earlier of two recordings · l: the memory lane of the timeline is open ·
+ *  z zoom inside the event · cut waits cut out · m events, memory, disk or cores: what the list shows · y off: no inspector · v compare: the comparison, off: left by choice · d before: the earlier of two recordings · l: the memory lane of the timeline is open ·
  *  le: the memory lane of an event is open · q kept or made: what the list says about memory ·
  *  by type: the snapshot is shown by type, not by variable */
 const FIELDS = ['r', 'x', 'f', 't', 'k', 'c', 'w', 's', 'z', 'cut', 'm', 'y', 'v', 'd', 'l', 'le', 'q', 'by'] as const;

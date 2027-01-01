@@ -24,6 +24,7 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_cores
 import perfly_disk
 import perfly_vars
 
@@ -36,6 +37,7 @@ if sys.platform == 'darwin':  # the sampler needs it. In a busy program its thre
     except ImportError:
         pass
 START = (clock() + OFF) // 1000
+perfly_cores.start(START)
 OUT = os.environ.get('PERFLY_OUT', '')
 VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
 # The process that no recorded process started. Node and Python name a root to their child, and Python leaves its pid too, for the
@@ -2796,6 +2798,7 @@ def sampler(wake, gone):
                     lengths = False
                     gap(f'The lengths of variables are not read any more: {type(e).__name__}')
             perfly_disk.poll(now())
+            perfly_cores.look(now())
     except Exception as e:
         gap(f'The sampler stopped: {e!r}')
     finally:
@@ -2860,6 +2863,7 @@ def after_fork():
         del a[:]
     perfly_vars.forget()
     perfly_disk.forget()
+    perfly_cores.start(START)
     for d in (running, open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -3155,6 +3159,7 @@ def write(unread):
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
         'recorder': [{'thread': ours[i], 't': ours[i + 1], 'us': ours[i + 2]} for i in range(0, len(ours), 3)],
         'allocs': [],
+        'cores': perfly_cores.result(end, OFF),
         'frames': frames, 'stacks': out_stacks,
         **({'unread': True} if unread else {}),
     }

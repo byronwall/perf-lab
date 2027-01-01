@@ -1,6 +1,7 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, outside, placeOf, size, verdict, type Keeps } from './memory.ts';
 import { countedText } from './counted.ts';
+import { coresUse, crewText, fewText, headText, othersText, parallel, readyText, speedText, unseenText } from './cores.ts';
 import { disk, diskNotes, fellText, named, saving, shortPath, wroteText } from './disk.ts';
 import type { cpuTable } from './engine/cpu.ts';
 import type { Recording, Us } from './recording.ts';
@@ -69,6 +70,11 @@ function onHeap(rec: Recording): string[] {
   if (kept) return [`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''), ...countedText(rec, kept)];
   return rec.threads.some(t => t.runtime === 'node') && !rec.meta.gaps.some(g => g.startsWith(HEAP)) ? ['Which variables keep memory at the end is not recorded. Record again with --heap to see it.'] : [];
 }
+/** The cores: how many were busy, and why not more. */
+function onCores(a: Analysis): string[] {
+  const u = coresUse(a); if (!u) return []; const line = (t: string, tag = '') => t ? [`  ${t}${tag ? ` [${tag}]` : ''}.`] : [];
+  return [`Cores: ${headText(u)} [measured].`, ...line(fewText(a, u), 'inferred'), ...line(readyText(u), 'measured'), ...u.crews.slice(0, 3).flatMap(c => line(crewText(c))), ...(parallel(u) ? line(speedText(u), 'measured') : []), ...line(unseenText(u)), ...line(othersText(u))];
+}
 /** The disk: how much at the most, what is left, who wrote it and where. */
 function onDisk(a: Analysis): string[] {
   const d = disk(a.rec); if (!d) return []; if (!d.files && !d.written) return ['Disk: it wrote no file that perfly saw.'];
@@ -95,6 +101,7 @@ export function overview(a: Analysis, most = 8, late = false): string {
   const x = outside(rec);
   if (x) out.push(`Outside of the JavaScript heap, RAM grew by ${size(x.grew)}. ${x.buffers >= 0.5 * x.grew ? 'Most of that is in buffers or WebAssembly memory' : 'That is memory of native code or of the runtime'}, which a heap snapshot does not show.${x.frame >= 0 ? ` Most of it came while ${frameText(rec, x.frame)} ran.` : ''}`);
   out.push(...late ? ['Which variables keep memory at the end: see the last lines. The heap snapshot is still being read.'] : onHeap(rec));
+  const busy = onCores(a); if (busy.length) out.push('', ...busy);
   const used = onDisk(a); if (used.length) out.push('', ...used);
   const w = where(a); if (w.length) out.push('', ...w);
   const fs = a.findings();

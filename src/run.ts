@@ -29,14 +29,35 @@ let kept = 0;
 
 /** The free bytes of the volume of this folder. */
 const free = () => { const s = statfsSync('.'); return s.bavail * s.bsize; };
+/** Apple's chips have fast cores and slow ones, and the system says how many. */
+function cores(): NonNullable<RunInfo['cores']> {
+  const all = cpus().length; if (process.platform !== 'darwin') return { all };
+  try { const fast = +execFileSync('/usr/sbin/sysctl', ['-n', 'hw.perflevel0.logicalcpu'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); return fast && fast < all ? { all, fast } : { all }; } catch { return { all }; }
+}
+/** The CPU time of each service of the system: programs in the folders that only the system can write to. Other programs of the user have no name in a recording. */
+function services(): Map<string, { name: string; us: number }> {
+  const out = new Map<string, { name: string; us: number }>(); if (process.platform !== 'darwin') return out;
+  try {
+    for (const l of execFileSync('/bin/ps', ['-Axo', 'pid=,time=,comm='], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')) {
+      const m = /^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):([\d.]+)\s+(\/(?:System\/(?!Applications)|usr\/libexec\/|usr\/sbin\/|sbin\/).*)$/.exec(l); if (!m) continue;
+      out.set(m[1], { name: m[6].split('/').at(-1)!, us: Math.round((((+(m[2] ?? 0) * 24 + +(m[3] ?? 0)) * 60 + +m[4]) * 60 + +m[5]) * 1e6) });
+    }
+  } catch {} // it is only told beside the recording
+  return out;
+}
 /** Writes run.json, and measures the pace of the machine until the function that it returns is called. `disk`: also the free space, for a recorder that looks at files. */
 export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'again'>, disk = false): (more?: Partial<RunInfo>) => void {
-  const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [], ...(disk ? { free: [] } : {}) };
+  const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, cores: cores(), pace: [], machineCpu: [], ...(disk ? { free: [] } : {}) };
   for (let i = 0; i < 30; i++) { loop(); objects(); } // compiled before the first one counts
   const room = (t: number) => { if (info.free) try { info.free.push([Math.round(t), free()]); } catch {} }; room(Date.now() * 1000);
+  const all = (t: number) => { info.machineCpu!.push([Math.round(t), cpus().reduce((s, { times: x }) => s + x.user + x.nice + x.sys + x.irq, 0) * 1000]); };
+  const since = Date.now(), before = services(); all(Date.now() * 1000);
   saveInfo(out, info); // before the timer, which would keep us alive when this fails
-  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), loop(), objects()]); room(at); }, 100);
-  return more => { clearInterval(beat); saveInfo(out, Object.assign(info, more)); };
+  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), loop(), objects()]); room(at); all(at); }, 100);
+  return more => { clearInterval(beat); all(Date.now() * 1000); const now = services(), took = (Date.now() - since) * 1000, own = info.machineCpu!.at(-1)![0] - info.machineCpu![0][0];
+    // On a full machine `ps` or the start of the command can take long. Then the two looks tell of another time than the recording.
+    if (took < 1.5 * own + 1e6) info.services = [...now].map(([pid, x]) => ({ name: x.name, cores: Math.round((x.us - (before.get(pid)?.us ?? 0)) / took * 100) / 100 })).filter(x => x.cores >= 0.05).sort((a, b) => b.cores - a.cores).slice(0, 5);
+    saveInfo(out, Object.assign(info, more)); };
 }
 
 /** What tells the recorders which files are new: the time, and the volume and the number of a file that is made now. APFS counts these numbers up. */

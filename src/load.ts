@@ -2,9 +2,9 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { join } from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import { isNames, nameFrames } from './names.ts';
-import type { Again, DiskFile, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
+import type { Again, DiskFile, HeapFile, Id, Meta, ProcessFile, Recording, Span } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][]; /** The free bytes of the volume over time. Only with a recorder that looks at files. */ free?: [t: number, bytes: number][]; /** See `Disk`. */ gone?: number[] };
+export type RunInfo = { title: string; command: string; date: string; machine: string; cores?: Meta['cores']; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][]; /** The free bytes of the volume over time. Only with a recorder that looks at files. */ free?: [t: number, bytes: number][]; /** See `Meta`. */ machineCpu?: [t: number, us: number][]; services?: Meta['services']; /** See `Disk`. */ gone?: number[] };
 
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
@@ -110,7 +110,7 @@ function joined(parts: Part[]) {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo, cut = without(files, new Map())): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([key, p]) => cut.at(key, p.end))) - zero;
-  const { free: _, gone: __, ...told } = info, out: Recording = { meta: { ...told, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
+  const { free: _, gone: __, machineCpu, ...told } = info, out: Recording = { meta: { ...told, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), ...(machineCpu && { machineCpu: machineCpu.map(([t, us]): [number, number] => [t - zero, us]) }), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
   const ops: NonNullable<Recording['disk']>['ops'] = [];
   type Message = { pid: number; t: number; node: Id; pipe?: number };
@@ -136,6 +136,7 @@ export function merge(files: [string, ProcessFile][], info: RunInfo, cut = witho
     for (const s of p.samples) if (!cut.inside(key, s.t)) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
     for (const s of p.recorder ?? []) if (!cut.inside(key, s.t)) out.recorder.push({ ...s, thread: id('thread', s.thread), t: at(s.t) });
     for (const m of p.memory ?? []) if (!cut.inside(key, m.t)) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    if (p.cores) (out.cores ??= []).push({ ...p.cores, pid: p.pid, ppid: p.cores.ppid ?? p.ppid, t: p.cores.t.map(at), ...(p.cores.born === undefined ? {} : { born: at(p.cores.born) }) });
     for (const d of p.disk?.ops ?? []) ops.push({ ...d, pid: p.pid, t: at(d.t), ...(d.made === undefined ? {} : { made: at(d.made) }), stack: id('stack', d.stack), node: id('node', d.node), root: id('root', d.root) });
     for (const x of p.allocs ?? []) out.allocs.push({ ...x, stack: id('stack', x.stack), t0: at(x.t0 ?? p.start), t1: at(x.t1 ?? p.end) }); // an older recording has one slice
   }
