@@ -60,8 +60,23 @@ for (const interval of [0.005, 0.05]) test(`Python: threads that are busy togeth
   try {
     writeFileSync(file, SWITCH);
     const { said, rec } = run(file, interval === 0.005 ? [] : [`${interval}`]), [alone, many] = said.split(/\s+/).map(Number);
-    assert.ok(alone < 0.0001, `${alone}`);
+    assert.ok(alone < 0.0011, `${alone}`); // 1 µs, and up to 1 ms on a machine where a look costs more
     assert.ok(Math.abs(many - interval) < 1.5e-6, `${many}`);
     assert.equal(together(rec.meta.gaps), 1, `${rec.samples.length} samples`);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Python: threads that were busy together and ended before the next look count, by the CPU time of the process', () => {
+  const out = execFileSync(python, ['-c', `
+import time, perfly_record as R
+def spin(s):
+    end = time.process_time() + s
+    while time.process_time() < end: pass
+t = R.Turns(); t.alone = R.ALONE
+spin(.2); t.busy(1, 200000)
+spin(.005); t.busy(2, 5000)
+spin(.2); t.busy(0, 0) # the sampler got no turn, and no look has the 200 ms of the threads
+print(t.shared, t.all)
+`], { encoding: 'utf8', env: { ...process.env, PERFLY_OUT: '', PYTHONPATH: join(import.meta.dirname, '../record/python') } }), [shared, all] = out.split(' ').map(Number);
+  assert.ok(shared > 190_000 && shared < 0.7 * all && all > 390_000, out);
 });

@@ -2662,7 +2662,7 @@ class Turns:
     """When the sampler looks, and how fast it gets the GIL."""
     def __init__(self):
         self.next, self.seed, self.theirs, self.ours, self.alone, self.shared = clock(), os.getpid(), sys.getswitchinterval(), None, 0, 0
-        self.all = 0
+        self.all, self.seen = 0, (clock(), time.process_time_ns())
         self.at, self.own, self.program, self.looks = AT_ONCE, time.thread_time_ns(), 0, 0
 
     def wait(self):
@@ -2686,7 +2686,6 @@ class Turns:
     def busy(self, threads, cpu):
         """How many threads used the CPU since the look before, and how much in us."""
         self.program += cpu
-        self.all += cpu
         self.looks += 1
         if self.looks >= 10:
             own, before = time.thread_time_ns(), self.own
@@ -2700,9 +2699,18 @@ class Turns:
             self.alone = 0
         else:
             self.alone += 1
-        if self.alone < ALONE:
-            self.shared += cpu  # not the number of looks: with the interval of the program, a look comes late, so there are few
+        self.count()
         self.give(self.alone >= ALONE)
+
+    def count(self):
+        """The CPU time of Python since the last call, and how much of it was while threads shared the GIL. By the clock of the process: with the interval of the program,
+        a look can come so late that the threads have ended, and then no look has their time. One thread at a time has the GIL, so it is at most the time that passed."""
+        t, used = clock(), time.process_time_ns()
+        part = min(t - self.seen[0], used - self.seen[1]) // 1000
+        self.seen = t, used
+        self.all += part
+        if self.alone < ALONE:
+            self.shared += part
 
     def give(self, at_once):
         has = sys.getswitchinterval()
@@ -2792,6 +2800,7 @@ def sampler(wake, gone):
         gap(f'The sampler stopped: {e!r}')
     finally:
         turns.give(False)
+        turns.count()
         if turns.shared > 0.05 * turns.all:
             gap('More than one thread used the CPU at the same time. There, the samples of Python lean to calls that let the GIL go, such as `os.urandom` or a read of a file, so these can have a larger share than is true.')
         gone.release()
