@@ -1,6 +1,7 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, outside, placeOf, size, verdict, type Keeps } from './memory.ts';
 import { countedText } from './counted.ts';
+import { onceText, sameText, steps, stepsText } from './children.ts';
 import { coresUse, crewText, fewText, headText, othersText, parallel, readyText, speedText, unseenText } from './cores.ts';
 import { disk, diskNotes, fellText, named, saving, shortPath, wroteText } from './disk.ts';
 import type { cpuTable } from './engine/cpu.ts';
@@ -73,7 +74,7 @@ function onHeap(rec: Recording): string[] {
 /** The cores: how many were busy, and why not more. */
 function onCores(a: Analysis): string[] {
   const u = coresUse(a); if (!u) return []; const line = (t: string, tag = '') => t ? [`  ${t}${tag ? ` [${tag}]` : ''}.`] : [];
-  return [`Cores: ${headText(u)} [measured].`, ...line(fewText(a, u), 'inferred'), ...line(readyText(u), 'measured'), ...u.crews.slice(0, 3).flatMap(c => line(crewText(c))), ...(parallel(u) ? line(speedText(u), 'measured') : []), ...line(unseenText(u)), ...line(othersText(u))];
+  return [`Cores: ${headText(u)} [measured].`, ...line(fewText(a, u), 'inferred'), ...line(readyText(u), 'measured'), ...u.crews.slice(0, 3).flatMap(c => { const s = steps(a, c); return [...line(crewText(c)), ...(s ? [[stepsText(s), 'sampled'], [onceText(s), 'bound'], [sameText(a, s), 'inferred']].flatMap(([t, tag]) => line(t, tag)).map(l => `  ${l}`) : [])]; }), ...(parallel(u) ? line(speedText(u), 'measured') : []), ...line(unseenText(u)), ...line(othersText(u))];
 }
 /** The disk: how much at the most, what is left, who wrote it and where. */
 function onDisk(a: Analysis): string[] {
