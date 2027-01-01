@@ -39,6 +39,8 @@ function cpu(a: Analysis): string[] {
 /** What the list of CPU time leaves out. */
 export const aside = (h: Hot) => [(h.recorder ?? 0) >= 1000 ? `perfly itself used ${ms(h.recorder!)} more. That is not in these numbers.` : '', h.native >= 1000 ? 'Native threads are not in it.' : ''].filter(Boolean).join(' ');
 
+/** What a busy machine does to the numbers. The sampler of Python needs a core to look, and then it gets one more often at a call that lets other threads go on. */
+export const busyText = (rec: Recording) => rec.threads.some(t => t.runtime === 'python') ? 'Times are too long, and the CPU shares of Python functions are rough: a call that lets other threads go on, such as a read of a file, can have too much.' : 'Shares hold, but times are too long.';
 /** Calls for files and commands: what takes 5% or more of the recording, at most three. */
 export const large = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3);
 const from = (x: Place) => x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : '';
@@ -86,7 +88,7 @@ export function overview(a: Analysis, most = 8, late = false): string {
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`, '');
   out.push(...asked(a, most));
   const pace = (rec.meta.pace ?? []).map(p => p[1]).sort((x, y) => x - y), slow = pace.reduce((s, x) => s + x, 0) / pace.length / pace[Math.floor(pace.length / 10)];
-  if (slow > 1.25) out.push(`The machine was busy: a fixed piece of work took ${slow.toFixed(2)} times as long as it does when the machine is quiet. Shares hold, but times are too long.`, '');
+  if (slow > 1.25) out.push(`The machine was busy: a fixed piece of work took ${slow.toFixed(2)} times as long as it does when the machine is quiet. ${busyText(rec)}`, '');
   if (rec.meta.gaps.length) out.push('Not seen by the recorder:', ...rec.meta.gaps.map(g => `  ${g}`));
   return out.join('\n');
 }

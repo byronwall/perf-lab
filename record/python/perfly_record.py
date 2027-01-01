@@ -2620,8 +2620,77 @@ def resident():
     return rss
 
 
+# The sampler needs the GIL to look. After its sleep it waits for it up to the switch interval of Python (5 ms), unless the program lets it go first.
+# So nearly each look fell on a call that lets the GIL go, and that call got the time of the code around it: see patients/shares.py. Now it asks for the
+# GIL at once, and at times that do not follow from when it got it. Many busy threads would then take the GIL from each other all the time, so with more
+# than one the interval stays as the program has it.
+#
+# A thread that waits for the GIL wakes at each interval to ask again. That costs a part of a core while a long call keeps the GIL, or while the thread that
+# has it gets no core from the system. So the interval grows when the sampler used too much of the CPU, and goes back when it did not.
+AT_ONCE, SLOWEST = 1e-6, 1e-3
+ALONE = 20  # looks: how long no other thread used the CPU
+DEAR, CHEAP = 0.05, 0.015  # the CPU of the sampler, as a part of that of the program
+
+
+class Turns:
+    """When the sampler looks, and how fast it gets the GIL."""
+    def __init__(self):
+        self.next, self.seed, self.theirs, self.ours, self.alone, self.shared = clock(), os.getpid(), sys.getswitchinterval(), None, 0, 0
+        self.at, self.own, self.program, self.looks = AT_ONCE, time.thread_time_ns(), 0, 0
+
+    def wait(self):
+        """Seconds to the next look. The looks are from half to one and a half times the pace apart, in an order of our own, since the program can have
+        seeded `random`. One that is over while a long call kept the GIL is not made later: then that call would have the time before it too."""
+        t = clock()
+        if self.next <= t:
+            self.due()
+        return (self.next - t) / 1e9
+
+    def due(self):
+        """When this look was to be made, or the last one that is over by now, in the time of the recording."""
+        t = clock()
+        late = t - self.next
+        while self.next <= t:
+            late = t - self.next
+            self.seed = (self.seed * 1103515245 + 12345) & 0x7fffffff
+            self.next += int(SAMPLE_S * 1e9 * (0.5 + self.seed / 0x7fffffff))
+        return now() - max(0, late) // 1000
+
+    def busy(self, threads, cpu):
+        """How many threads used the CPU since the look before, and how much in us."""
+        self.program += cpu
+        self.looks += 1
+        if self.looks >= 10:
+            own, before = time.thread_time_ns(), self.own
+            part = (own - before) / 1000 / max(self.program, 1000)
+            at = min(SLOWEST, self.at * 5) if part > DEAR else max(AT_ONCE, self.at / 5) if part < CHEAP else self.at
+            if at != self.at:
+                self.give(False)
+                self.at = at
+            self.own, self.program, self.looks = own, 0, 0
+        if threads > 1:
+            self.alone = 0
+            self.shared += 1
+        else:
+            self.alone += 1
+        self.give(self.alone >= ALONE)
+
+    def give(self, at_once):
+        has = sys.getswitchinterval()
+        if self.ours is None or has != self.ours:
+            self.theirs, self.ours = has, None  # the program has set it
+        if at_once and self.ours is None:
+            sys.setswitchinterval(self.at)
+            self.ours = sys.getswitchinterval()
+        elif not at_once and self.ours is not None:
+            sys.setswitchinterval(self.theirs)
+            self.ours = None
+
+
 def sampler(wake, gone):
     me = _thread.get_ident()
+    turns = Turns()
+    turns.alone = ALONE
     try:
         try:
             cpu = thread_clock()
@@ -2634,19 +2703,13 @@ def sampler(wake, gone):
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
         lengths, unknown = VARS, set()
-        while not wake.acquire(True, SAMPLE_S):
-            if rss:
-                readings.extend((now(), rss()))
-            if lengths:
-                try:
-                    perfly_vars.look(now())
-                except Exception as e:
-                    lengths = False
-                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
-            frames = sys._current_frames()
+        turns.give(True)
+        while not wake.acquire(True, turns.wait()):
+            frames = sys._current_frames()  # first: what comes after can let the program go on
             unknown, had = {i for i in frames if i not in live and i != me}, unknown
             if unknown & had:  # not only one that starts now
                 perfly_vars.strange[0] = True
+            busy, due, spent = 0, turns.due(), 0
             for ident, f in frames.items():
                 ts = live.get(ident)
                 if ts is None or ident == me:
@@ -2658,8 +2721,14 @@ def sampler(wake, gone):
                         used = cpu(ident)
                     except OSError:
                         pass
-                before, ts.cpu = ts.cpu, used
-                since, ts.sampled = ts.sampled, t
+                before, since = ts.cpu, ts.sampled
+                spent += used - before if used is not None and before is not None else 0
+                if ts.running and max(since, ts.t0) < due < t:  # what came after it is a part of the next look
+                    if used is not None and before is not None:
+                        used = before + (used - before) * (due - since) // (t - since)
+                    t = due
+                ts.cpu, ts.sampled = used, t
+                busy += used is None or before is not None and used - before > 100
                 if not ts.running or (ts.hide and not ts.loop):
                     continue
                 span = t - max(since, ts.t0)
@@ -2674,9 +2743,21 @@ def sampler(wake, gone):
                         samples.extend((ts.tid, t - (span - work), work, s, 0))
                     samples.extend((ts.tid, t, span - work, s, 1))
             del frames, f
+            turns.busy(busy, spent)
+            if rss:
+                readings.extend((now(), rss()))
+            if lengths:
+                try:
+                    perfly_vars.look(now())
+                except Exception as e:
+                    lengths = False
+                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
     except Exception as e:
         gap(f'The sampler stopped: {e!r}')
     finally:
+        turns.give(False)
+        if turns.shared > ALONE:
+            gap('More than one thread used the CPU at the same time. There, the samples of Python lean to calls that let the GIL go, such as `os.urandom` or a read of a file, so these can have a larger share than is true.')
         gone.release()
 
 

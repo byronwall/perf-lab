@@ -22,7 +22,7 @@ function ofFinding(a: Analysis, f: Finding): Of<'finding'> {
   const own = (i: number) => rec.frames[i]?.kind === 'own' && rec.frames[i].line > 0, at = f.evidence.map(e => e.frame !== undefined && own(e.frame) ? e.frame : e.node !== undefined && e.node >= 0 ? site(rec, rec.nodes[e.node].stack) : -1).find(own), fr = at === undefined ? undefined : rec.frames[at];
   let text = ''; if (fr && !changed(a).includes(fr.file)) try { text = readFileSync(fr.file, 'utf8').split('\n')[fr.line - 1]?.trim().slice(0, 300) ?? ''; } catch {}
   const L = f.exemplar < 0 ? undefined : a.ledger(f.exemplar);
-  return { of: 'finding', title: rec.meta.title, command: rec.meta.command, finding: { ...f, change: undefined, cost: [] }, findings: a.findings().length, end: rec.meta.end, events: ended.length, spots: [...spots.values()], slow: pace.length ? pace.reduce((s, x) => s + x, 0) / pace.length / pace[Math.floor(pace.length / 10)] : 0,
+  return { of: 'finding', title: rec.meta.title, command: rec.meta.command, finding: { ...f, change: undefined, cost: [] }, findings: a.findings().length, end: rec.meta.end, events: ended.length, spots: [...spots.values()], slow: pace.length ? pace.reduce((s, x) => s + x, 0) / pace.length / pace[Math.floor(pace.length / 10)] : 0, rough: rec.threads.some(t => t.runtime === 'python'),
     example: L && { name: rec.roots[f.exemplar].name, root: f.exemplar, us: L.t1 - L.t0, at: [f.at[0] - L.t0, f.at[1] - L.t0], segs: L.segs.map(s => [s.t0 - L.t0, s.t1 - L.t0, s.cause]) }, code: fr && { name: fnName(rec, at!), file: fr.file.split('/').slice(-2).join('/'), line: fr.line, text } };
 }
 

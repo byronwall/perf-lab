@@ -1,0 +1,65 @@
+// Whether the CPU shares of Python are true. patients/shares.py times each of its parts with the CPU clock of the thread, and prints the shares.
+// PERFLY_PYTHON picks the Python, as in python-recorder.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { cpuTable } from '../src/engine/cpu.ts';
+import { load, saveInfo } from '../src/load.ts';
+import type { Recording } from '../src/recording.ts';
+import { recorderEnv } from '../src/run.ts';
+import { busyText } from '../src/text.ts';
+
+const repo = join(import.meta.dirname, '..'), want = process.env.PERFLY_PYTHON ?? 'python3';
+const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
+/** Runs a program with the recorder. Gives what it printed, and the recording. */
+function run(file: string, args: string[] = []) {
+  const out = mkdtempSync(join(tmpdir(), 'perfly-shares-'));
+  try {
+    const env = recorderEnv(out);
+    saveInfo(out, { title: 't', command: 't', date: '', machine: '' });
+    const said = execFileSync(python, [file, ...args], { env, encoding: 'utf8' });
+    return { said, rec: load(out) };
+  } finally { rmSync(out, { recursive: true, force: true }); }
+}
+const together = (gaps: string[]) => gaps.filter(g => /More than one thread used the CPU/.test(g)).length;
+
+test('Python: each part has the share of the CPU that it took, also one that lets the GIL go at each call', () => {
+  const { said, rec } = run(join(repo, 'patients/shares.py'), ['4']), truth: Record<string, number> = JSON.parse(said), { rows, sampled } = cpuTable(rec);
+  // Without a free core for the sampler, a call that lets the GIL go gets too much: up to 22 points were seen. The recording shows that by itself: the program, which only computes, then had no core for a part of its time.
+  // Each limit finds the old error, where `lets_go` had 97% in place of 11%.
+  const ran = sampled / (rec.roots[0].t1 - rec.roots[0].t0), limit = ran > 0.9 ? 0.08 : 0.35;
+  for (const [name, share] of Object.entries(truth)) {
+    const got = rows.find(r => r.name === name)?.share ?? 0;
+    assert.ok(Math.abs(got - share) < limit, `${name} took ${share.toFixed(3)} and has ${got.toFixed(3)}. The program had a core for ${ran.toFixed(2)} of its time`); // about 800 samples: 0.08 is over 4 times their spread
+  }
+  assert.equal(together(rec.meta.gaps), 0);
+});
+
+test('a busy machine: the words for a Python program say that its shares are rough, and those for Node that they hold', () => {
+  const rec = (runtime: 'node' | 'python') => ({ threads: [{ name: 'main', pid: 1, runtime, loop: false }] }) as unknown as Recording;
+  assert.match(busyText(rec('python')), /CPU shares of Python functions are rough/); assert.match(busyText(rec('node')), /^Shares hold/);
+});
+
+const SWITCH = `
+import sys, threading, time
+def spin(s):
+    end = time.perf_counter() + s
+    while time.perf_counter() < end: pass
+spin(.2); alone = sys.getswitchinterval()
+l = [threading.Thread(target=spin, args=(.6,)) for _ in range(2)]
+[t.start() for t in l]; time.sleep(.4); many = sys.getswitchinterval(); [t.join() for t in l]
+print(alone, many)
+`;
+test('Python: threads that are busy together take turns as without perfly, and the recording says what its shares are worth', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-switch-')), file = join(dir, 'switch.py');
+  try {
+    writeFileSync(file, SWITCH);
+    const { said, rec } = run(file), [alone, many] = said.split(/\s+/).map(Number);
+    assert.ok(alone < 0.0001, `${alone}`);
+    assert.equal(many, 0.005);
+    assert.equal(together(rec.meta.gaps), 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
