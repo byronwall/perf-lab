@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib';
 import { analyze, site, spot, stackOf, type Analysis } from './engine/index.ts';
 import { functionKey } from './engine/cpu.ts';
 import { compare } from './compare.ts';
+import { briefly } from './disk.ts';
 import { load } from './load.ts';
 import type { PageData, Source } from '../page/src/shape.ts';
 import { LISTS, pack } from '../page/src/pack.ts';
@@ -108,7 +109,7 @@ const about = (a: Analysis, dir: string) => `${a.rec.meta.title}, ${a.rec.meta.d
 /** A recording and all that the page needs beside it, packed. */
 function payload(a: Analysis, dir: string, compare: PageData['compare']): string {
   const lists = Object.fromEntries(Object.entries(LISTS).map(([k, near]) => [k, pack(a.rec[k as keyof typeof LISTS], near)]));
-  const data = { rec: { ...a.rec, ...lists }, findings: a.findings(), sources: sources(a), ...names(a), dir: resolve(dir), changed: changed(a), compare } satisfies Record<keyof PageData, unknown>;
+  const data = { rec: { ...a.rec, ...lists, disk: undefined }, disk: briefly(a.rec), findings: a.findings(), sources: sources(a), ...names(a), dir: resolve(dir), changed: changed(a), compare } satisfies Record<keyof PageData, unknown>;
   // JSON has no Infinity. A change with k = Infinity removes the thing.
   return gzipSync(JSON.stringify(data, (_, v) => v === Infinity ? '\u221e' : v)).toString('base64');
 }

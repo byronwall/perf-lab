@@ -7,10 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { disk, diskAt, replay } from '../src/disk.ts';
+import { briefly, disk, diskAt, named, replay } from '../src/disk.ts';
 import { analyze } from '../src/engine/index.ts';
 import { load } from '../src/load.ts';
-import type { DiskOp } from '../src/recording.ts';
+import type { DiskOp, Recording } from '../src/recording.ts';
 import { record } from '../src/run.ts';
 import { overview } from '../src/text.ts';
 
@@ -37,6 +37,16 @@ test('a file of an unknown program counts from its last change', () => {
 test('a file that a recorded program wrote is not counted again when its parent finds it', () => assert.deepEqual(line([put(1, '/a', 1, 10), op({ op: 'found', t: 2, path: '/a', ino: 1, bytes: 10, by: 'sh' })]), [10]));
 test('a number of a deleted file that Linux gives to the next one is another file', () => assert.deepEqual(line([put(1, '/a', 1, 10), drop(2, '/a', 1, 10), op({ op: 'found', t: 3, path: '/b', ino: 1, bytes: 4, by: 'cp' })]), [10, 0, 4]));
 test('a folder that a program without a recorder deleted takes all files in it along', () => assert.deepEqual(line([put(1, '/w/a', 1, 10), put(2, '/w2/b', 2, 5), op({ op: 'gone', t: 3, path: '/w', by: 'rm' })]), [10, 15, 5]));
+
+test('the short line for the page keeps the peak and the end', () => {
+  const ops = Array.from({ length: 9000 }, (_, i) => put(i + 1, `/w/${i}`, i, 1)).concat(Array.from({ length: 8000 }, (_, i) => drop(9001 + i, `/w/${i}`, i, 1))).map(o => ({ ...o, pid: 1 }));
+  const rec = { meta: { end: 17_000 }, roots: [], stacks: [], frames: [], disk: { ops, took: 0, free: [], gone: [] } } as unknown as Recording, d = briefly(rec)!;
+  assert.ok(d.line.t.length <= 3002, `${d.line.t.length}`); assert.equal(d.line.t.length, d.copies.length); assert.equal(Math.max(...d.line.v), 9000); assert.equal(d.line.v.at(-1), 1000); assert.equal(diskAt(d, 20_000), d.left);
+});
+test('a path that all folders share is said once', () => {
+  const at = (path: string) => ({ path, bytes: 1, files: 1 });
+  assert.deepEqual([named([at('/a/b/c'), at('/a/bd')]).top, named([at('/a/b/c'), at('/a/bd')]).rows.map(r => r.name)], ['/a', ['b/c', 'bd']]); assert.deepEqual(named([at('/a/b')]).rows[0].name, '/a/b'); assert.equal(named([at('/a'), at('/b')]).top, '');
+});
 
 const KB = 1024, MB = KB * KB, SHELF = 40 * 256 * KB;
 const near = (got: number, want: number, what: string, room = 40 * KB) => assert.ok(Math.abs(got - want) <= room, `${what}: ${got} is not ${want}`);

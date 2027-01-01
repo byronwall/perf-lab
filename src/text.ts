@@ -75,7 +75,7 @@ function onDisk(a: Analysis): string[] {
   const rows = d.writers.filter(w => w.atPeak >= 0.03 * d.peak.v && w.atPeak > 0 || w.wrote >= 0.03 * d.written && w.wrote > 0 || w.shared >= 1e6).slice(0, 8);
   const { top, rows: where } = named(d.folders);
   return [`Disk: up to ${size(d.peak.v)} at ${ms(d.peak.t)}, ${size(d.left)} left at the end [${d.known}]. It made ${d.files.toLocaleString('en')} file${d.files === 1 ? '' : 's'} and wrote ${size(d.written)}, and ${size(d.deleted)} of that went again.`,
-    ...(saving(d) ? [`  ${saving(d)}.`] : []),
+    ...(saving(d) ? [`  ${saving(d)} [bound].`] : []),
     ...(rows.length ? [`  ${num('at peak', 9)}${num('wrote', 10)}${num('deleted', 10)}${num('files', 8)}  by`] : []),
     ...rows.map(w => `  ${num(size(w.atPeak), 9)}${num(size(w.wrote), 10)}${num(size(w.deleted), 10)}${num(w.files.toLocaleString('en'), 8)}  ${wroteText(a.rec, w)}${a.rec.roots.length > 1 ? `  (${pad(w.name, 30).trim()})` : ''}${w.copied >= 0.5 * w.wrote && w.copied ? '  [copies]' : ''}${w.shared >= 1e5 ? `  [shares ${size(w.shared)} with other files]` : ''}`),
     ...(where.length ? [`  At the peak it was in${top ? ` ${shortPath(top)}` : ''}: ${where.map(f => `${shortPath(f.name)} ${size(f.bytes)}`).join(', ')}.`] : []),

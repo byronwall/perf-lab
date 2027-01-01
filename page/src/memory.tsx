@@ -31,7 +31,7 @@ export const openLaneNow = () => { hideTip(); go({ l: 1, m: 'memory', s: undefin
 export const closeLane = () => { hideTip(); go({ l: undefined, m: at('m') === 'memory' ? undefined : at('m'), s: /^[agh]:/.test(at('s') ?? '') ? undefined : at('s') }); };
 
 /* ---------- how a number is known ---------- */
-const KNOWN = { measured: ['Measured', 'Read from the running program.'], exact: ['Exact', 'Counted object by object, in a snapshot of the heap at the end of the process.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'] } as const;
+const KNOWN = { measured: ['Measured', 'Read from the running program.'], exact: ['Exact', 'Counted object by object, in a snapshot of the heap at the end of the process.'], sampled: ['Sampled', 'One of each 128 KB that the program made was looked at.'], likely: ['Likely', 'Worked out from what ran at the same time. It is a good place to look, not a proof.'], bound: ['At most', 'The real number can be lower, and is not higher.'] } as const;
 export const Tag = (p: { k: keyof typeof KNOWN; why?: string }) => <span class={`tag ${p.k}`} onPointerMove={e => tip(e, () => <><b>{KNOWN[p.k][0]}</b><div>{p.why ?? (p.k === 'exact' && onlyWalk() ? walkWhy() : KNOWN[p.k][1])}</div></>, 260)} onPointerLeave={hideTip}>{KNOWN[p.k][0]}</span>;
 export const WHY_BIG = 'The size and the time are measured. The function is likely: it is the one that was on the CPU the most in that time.';
 

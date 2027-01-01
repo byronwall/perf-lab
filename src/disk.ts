@@ -90,6 +90,12 @@ export type DiskUse = ReturnType<typeof read>;
 const cache = new WeakMap<Recording, DiskUse>();
 /** Nothing when the recorder did not look at files. */
 export function disk(rec: Recording): DiskUse | undefined { if (!rec.disk) return; let d = cache.get(rec); if (!d) cache.set(rec, d = read(rec, rec.disk)); return d; }
+/** The same with a shorter line, for the page and for JSON: of many changes, the highest and the last in each part of the time stay. */
+export function briefly(rec: Recording, parts = 1500): DiskUse | undefined {
+  const d = disk(rec); if (!d || d.line.t.length <= 2 * parts) return d; const { t, v } = d.line, end = rec.meta.end || 1, part = (i: number) => Math.floor(t[i] / end * parts), keep: number[] = [];
+  for (let i = 0; i < t.length;) { let most = i, j = i; for (; j < t.length && part(j) === part(i); j++) if (v[j] > v[most]) most = j; keep.push(most); if (most !== j - 1) keep.push(j - 1); i = j; }
+  return { ...d, line: { t: keep.map(i => t[i]), v: keep.map(i => v[i]) }, copies: keep.map(i => d.copies[i]) };
+}
 /** What it held at a time. */
 export function diskAt(d: DiskUse, t: Us): number { const l = d.line; let lo = 0, hi = l.t.length; while (lo < hi) { const m = (lo + hi) >> 1; if (l.t[m] <= t) lo = m + 1; else hi = m; } return lo ? l.v[lo - 1] : 0; }
 
@@ -103,7 +109,7 @@ export function named(list: Folder[]): { top: string; rows: (Folder & { name: st
   return { top, rows: list.map(f => ({ ...f, name: top ? f.path.slice(top.length + 1) : f.path })) };
 }
 /** What a copy-on-write copy would have saved. */
-export const saving = (d: DiskUse) => d.copiedAtPeak >= 1e6 && d.copiedAtPeak >= 0.1 * d.peak.v ? `Of the peak, ${size(d.copiedAtPeak)} is copies of other files. A copy-on-write copy takes none of that until a file changes [bound]` : '';
+export const saving = (d: DiskUse) => d.copiedAtPeak >= 1e6 && d.copiedAtPeak >= 0.1 * d.peak.v ? `Of the peak, ${size(d.copiedAtPeak)} is copies of other files. A copy-on-write copy takes none of that until a file changes` : '';
 export const wroteText = (rec: Recording, w: Writer) => {
   const line = frameText(rec, w.frame) || (w.by === '' ? 'seen only when they were deleted' : 'line not recorded');
   return `${w.by === undefined ? '' : w.by ? `${w.by}, started by ` : 'a program without a recorder: '}${line}`;
