@@ -28,6 +28,7 @@ export type Recording = {
   allocs: Alloc[];
   /** What was on the heap at the end, for each process that has a snapshot. */
   kept: Kept[];
+  /** The files that the command changed. Absent: the recorder did not look. */ disk?: Disk;
 };
 
 export type Again = { cwd: string; args: string[] };
@@ -180,6 +181,25 @@ export type Counts = { /** Entries when the count began. */ before: number; step
 /** What the reader of a snapshot writes: `heap-<pid>.json`. `failed`: why there are no sums. */
 export type HeapFile = { kept: Omit<Kept, 'end'> } | { failed: string } | { /** No variable holds data. */ nothing: true };
 
+/** One change of a file, as one process saw it. Bytes are what only this file holds: on APFS a clone shares its blocks, so it holds none until it changes. */
+export type DiskOp = {
+  /** put: it was written. found: a program without a recorder left it, and perfly saw it when that program ended. drop: it was deleted. move: it has another name, and has no
+   *  bytes here. gone: a program without a recorder deleted all that has this path or is below it. */ op: 'put' | 'found' | 'drop' | 'move' | 'gone';
+  t: Us; path: string; /** The number that the file system gives it: a file keeps it when it gets another name. */ ino?: number; bytes?: number;
+  /** All its blocks, when it shares some of them. */ of?: number;
+  /** It was there before the command, with `was` bytes. */ old?: 1; was?: number;
+  /** It was made or emptied for this, so all its bytes were written. */ full?: 1;
+  /** When it last changed, for a file that this process did not write. */ made?: Us;
+  /** The file that it is a copy of, or for a move its name before. */ from?: string;
+  /** The program without a recorder. */ by?: string;
+  /** Whether it shares blocks is not known, so its bytes are the most that it can hold. */ most?: 1;
+  stack: Id; node: Id; root: Id };
+/** What one process writes: `disk-<pid>.json`. `took`: how long the looking took, in the time of the program. */
+export type DiskFile = { pid: number; took: Us; ops: DiskOp[] };
+/** `free`: the free bytes of the volume of the folder that the command began in, which other programs change too. `gone`: files that were not there any more at the end,
+ *  and nobody saw them go. */
+export type Disk = { ops: (DiskOp & { pid: number })[]; took: Us; free: [Us, number][]; gone: number[] };
+
 /** How a number is known. */
 export type Known = 'measured' | 'inferred' | 'bound';
 
@@ -189,7 +209,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
  *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder' | 'disk'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; /** Its `disk-<pid>.json`, which `load.ts` puts here. */ disk?: DiskFile; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Python: the process that started it. */ ppid?: number;
   /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */

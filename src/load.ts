@@ -2,14 +2,14 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, r
 import { join } from 'node:path';
 import { constants, gunzipSync, gzipSync } from 'node:zlib';
 import { isNames, nameFrames } from './names.ts';
-import type { Again, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
+import type { Again, DiskFile, HeapFile, Id, ProcessFile, Recording, Span } from './recording.ts';
 
-export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][] };
+export type RunInfo = { title: string; command: string; date: string; machine: string; again?: Again; /** Times since the Unix epoch. */ pace?: [t: number, loop: number, made?: number][]; /** The free bytes of the volume over time. Only with a recorder that looks at files. */ free?: [t: number, bytes: number][]; /** See `Disk`. */ gone?: number[] };
 
 /** Whether a recorder wrote this file, by its name (a process, a worker or a page) and its first bytes. The folder can hold files of the user with such a name. */
 export function ours(folder: string, f: string): boolean {
   if (isNames(folder, f)) return true;
-  if (!/^(proc|heap)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^proc-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json\.gz(\.part)?$|^busy-\d+(\.tmp)?$|^stopping$/.test(f)) return false;
+  if (!/^(proc|heap|disk)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json$|^(proc|disk)-(\d+(-\d+)?|page-[a-z0-9]{1,8})\.json\.gz(\.part)?$|^busy-\d+(\.tmp)?$|^stopping$/.test(f)) return false;
   let fd; const b = Buffer.alloc(1024);
   try {
     fd = openSync(join(folder, f), 'r'); let head = b.subarray(0, readSync(fd, b, 0, 1024, 0)); if (/\.gz/.test(f)) head = gunzipSync(head, { finishFlush: constants.Z_SYNC_FLUSH }); // only its start
@@ -29,7 +29,7 @@ export const wrote = (folder: string, pid: number | undefined) => ['', '.gz'].so
 export function packFiles(folder: string): { files: number; left: number; was: number; is: number } {
   const sum = { files: 0, left: 0, was: 0, is: 0 };
   for (const f of readdirSync(folder)) {
-    if (!/^proc-.*\.json$/.test(f) || !ours(folder, f)) continue;
+    if (!/^(proc|disk)-.*\.json$/.test(f) || !ours(folder, f)) continue;
     const file = join(folder, f), part = `${file}.gz.part`;
     if (existsSync(`${file}.gz`) && !ours(folder, `${f}.gz`)) { sum.left++; continue; } // not ours to replace
     try {
@@ -42,13 +42,18 @@ export function packFiles(folder: string): { files: number; left: number; was: n
   return sum;
 }
 
+function text(folder: string, f: string): string {
+  try { const b = readFileSync(join(folder, f)); return (f.endsWith('.gz') ? gunzipSync(b) : b).toString(); } catch (e) { if (f.endsWith('.gz') || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return text(folder, `${f}.gz`); } // packed since the folder was listed
+}
+/** The changes of files that each process saw, by its name in the recording. */
+export const disksOf = (folder: string) => new Map(readdirSync(folder).filter(f => /^disk-.*\.json(\.gz)?$/.test(f) && ours(folder, f)).map((f): [string, DiskFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(folder, f))]));
+/** The runtimes whose recorder looks at files. */
+const LOOKS = new Set<string>(['python']);
 /** What each process wrote, with its name in the recording. */
 function read(folder: string): [string, ProcessFile][] {
-  const files = filesOf(folder), text = (f: string): string => {
-    try { const b = readFileSync(join(folder, f)); return (f.endsWith('.gz') ? gunzipSync(b) : b).toString(); } catch (e) { if (f.endsWith('.gz') || (e as NodeJS.ErrnoException).code !== 'ENOENT') throw e; return text(`${f}.gz`); } // packed since the folder was listed
-  };
+  const files = filesOf(folder), disks = disksOf(folder);
   if (!files.length) throw new Error(`${folder} holds no recording. Did the program start, and is it Node or Python?`);
-  return files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(f))]);
+  return files.map((f): [string, ProcessFile] => [f.slice(5).replace(/\.json(\.gz)?$/, ''), JSON.parse(text(folder, f))]).map(([key, p]) => [key, disks.has(key) ? { ...p, disk: disks.get(key) } : p]);
 }
 /** The processes as they were recorded, with places in the code that ran and not in its source. */
 export const processesOf = (folder: string): ProcessFile[] => read(folder).map(([, p]) => p);
@@ -105,8 +110,9 @@ function joined(parts: Part[]) {
 
 export function merge(files: [string, ProcessFile][], info: RunInfo, cut = without(files, new Map())): Recording {
   const zero = Math.min(...files.map(([, p]) => p.start)), end = Math.max(...files.map(([key, p]) => cut.at(key, p.end))) - zero;
-  const out: Recording = { meta: { ...info, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
+  const { free: _, gone: __, ...told } = info, out: Recording = { meta: { ...told, noted: files.map(([, { argv, by, settings, marks }]) => ({ of: argv.slice(1).find(a => !a.startsWith('-'))?.split('/').at(-1) ?? '', by, settings, marks })), end, gaps: [], ...(files.some(([, p]) => p.recorder) ? { apart: true as const } : {}), pace: info.pace?.map(([t, ...us]) => [t - zero, ...us] as [number, number, number?]).filter(([t]) => t >= 0 && t <= end) }, threads: [], roots: [], nodes: [], runs: [], resources: [], holds: [], pauses: [], spans: [], frames: [], stacks: [], samples: [], recorder: [], memory: [], allocs: [], kept: [] };
   const rootAt = new Map<string, Id>(), wants: [Id, string][] = [], gaps = new Map<string, Set<string>>();
+  const ops: NonNullable<Recording['disk']>['ops'] = [];
   type Message = { pid: number; t: number; node: Id; pipe?: number };
   const sent = new Map<string, Message[]>(), got: (Message & { key: string })[] = [];
   for (const [key, p] of files) {
@@ -130,8 +136,10 @@ export function merge(files: [string, ProcessFile][], info: RunInfo, cut = witho
     for (const s of p.samples) if (!cut.inside(key, s.t)) out.samples.push({ ...s, thread: id('thread', s.thread), t: at(s.t), stack: id('stack', s.stack) });
     for (const s of p.recorder ?? []) if (!cut.inside(key, s.t)) out.recorder.push({ ...s, thread: id('thread', s.thread), t: at(s.t) });
     for (const m of p.memory ?? []) if (!cut.inside(key, m.t)) out.memory.push({ ...m, thread: id('thread', m.thread), t: at(m.t) });
+    for (const d of p.disk?.ops ?? []) ops.push({ ...d, pid: p.pid, t: at(d.t), ...(d.made === undefined ? {} : { made: at(d.made) }), stack: id('stack', d.stack), node: id('node', d.node), root: id('root', d.root) });
     for (const x of p.allocs ?? []) out.allocs.push({ ...x, stack: id('stack', x.stack), t0: at(x.t0 ?? p.start), t1: at(x.t1 ?? p.end) }); // an older recording has one slice
   }
+  if (info.free && files.some(([, p]) => p.disk || p.threads.some(t => LOOKS.has(t.runtime)))) out.disk = { ops: ops.sort((a, b) => a.t - b.t), took: files.reduce((s, [, p]) => s + (p.disk?.took ?? 0), 0), free: info.free.map(([t, b]): [number, number] => [t - zero, b]), gone: info.gone ?? [] };
   for (const [r, key] of wants) out.roots[r].parent = rootAt.get(key) ?? -1;
   out.meta.gaps = [...gaps].map(([g, keys]) => keys.size < files.length ? `${g} (${keys.size} of ${files.length} processes)` : g);
   const unread = files.filter(([, p]) => p.unread).length;

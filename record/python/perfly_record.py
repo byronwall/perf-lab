@@ -24,6 +24,7 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_disk
 import perfly_vars
 
 clock = time.perf_counter_ns
@@ -85,6 +86,7 @@ OFF_CPU = '(off CPU)'
 HEADER = 'x-perfly-root'
 CMD = -2  # the root of the whole command, until something needs its index
 HERE = os.path.abspath(__file__)
+OURS = os.path.join(os.path.dirname(HERE), 'perfly_')  # each file of the recorder
 STD = os.path.dirname(os.path.abspath(os.__file__)) + os.sep
 
 ENTRY, REACTION, TIMER, IO, TICK = range(5)
@@ -107,6 +109,7 @@ pauses = []
 readings = array('q')  # t, rss
 ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
+ours = array('q')  # thread, t, us: CPU time of the recorder's looks at files, which is in no sample
 spans = []
 roots = []
 resources = []       # [name or None, site, fallback name, kind, capacity]
@@ -126,7 +129,7 @@ children = {}        # pid -> (command, is python)
 gaps = dict.fromkeys([
     'The time a request spent in the kernel before the server read it is not seen. `kernel_wait_max_us` on a root is its upper limit.',
     'Python does not say which thread holds the GIL. Time under the frame "(off CPU)" is a blocking call that the recorder does not know, a wait for the GIL, or a busy machine.',
-    'Reads and writes of files are not recorded as I/O. They show only in the samples.',
+    'Reads and writes of files are not recorded as I/O. How long they take shows only in the samples.',
 ])
 parents = {}
 messages = {'sent': [], 'got': []}  # [size:checksum, time, node, and for a sent one its pipe] of each message between processes; load.ts pairs them
@@ -338,7 +341,7 @@ def stack(f):
         i = id(code)
         have = known(i)
         if have is None:
-            codes[i] = have = code if code.co_filename != HERE else SKIP
+            codes[i] = have = code if not code.co_filename.startswith(OURS) else SKIP
         if have is STOP:
             break
         if have is not SKIP:
@@ -2112,7 +2115,24 @@ def command(args):
 
 
 def hook_subprocess(m):
-    h, P = m.__name__, m.Popen
+    h, P, left = m.__name__, m.Popen, {}  # left: what the command line of a child names, until it ends
+
+    @safe
+    def begins(a, k):
+        given = dict(zip(('args', 'bufsize', 'executable', 'stdin', 'stdout', 'stderr', 'preexec_fn', 'close_fds', 'shell', 'cwd'), a), **k)
+        return perfly_disk.started(command(given['args'])[1], given.get('shell'), given.get('cwd'))
+
+    @safe
+    def ends(pid):
+        perfly_disk.ended(pid, left.pop(pid, None))
+
+    def status(orig):
+        def _handle_exitstatus(self, *a, **k):
+            try:
+                return orig(self, *a, **k)
+            finally:
+                ends(self.pid)
+        return _handle_exitstatus
 
     def init(orig):
         def __init__(self, *a, **k):
@@ -2127,6 +2147,7 @@ def hook_subprocess(m):
                     k['env'] = env
             except Exception as e:
                 gap(f'{h}: {e!r}')
+            seen = begins(a, k)
             orig(self, *a, **k)
             try:
                 if not sampling[0]:
@@ -2136,6 +2157,8 @@ def hook_subprocess(m):
                     f = getattr(getattr(f, 'buffer', f), 'raw', f)
                     if type(f).__name__ == 'Pipe':
                         f.pid = self.pid
+                if seen:
+                    left[self.pid] = seen
                 children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERFLY_OUT')))
             except Exception as e:
                 gap(f'{h}: {e!r}')
@@ -2144,6 +2167,8 @@ def hook_subprocess(m):
     def what(a, k):
         return children.get(a[0].pid, ('a child process',))[0], a[0].pid
     patch(h, P, '__init__', init)
+    if hasattr(P, '_handle_exitstatus'):
+        patch(h, P, '_handle_exitstatus', status)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
     attempt(h, hook_pipes, h, m, what)
@@ -2736,7 +2761,11 @@ def sampler(wake, gone):
                     continue
                 work = span if used is None or before is None else min(span, max(0, used - before))
                 s = stack(f)
-                if span - work < 1000:
+                if work and perfly_disk.works(f):
+                    ours.extend((ts.tid, t - (span - work), work))
+                    if span - work >= 1000:
+                        samples.extend((ts.tid, t, span - work, s, 1))
+                elif span - work < 1000:
                     samples.extend((ts.tid, t, span, s, 0))
                 else:
                     if work:
@@ -2752,6 +2781,7 @@ def sampler(wake, gone):
                 except Exception as e:
                     lengths = False
                     gap(f'The lengths of variables are not read any more: {type(e).__name__}')
+            perfly_disk.poll(now())
     except Exception as e:
         gap(f'The sampler stopped: {e!r}')
     finally:
@@ -2811,9 +2841,10 @@ def after_fork():
     tls = _thread._local()
     dumped = False
     START = now()
-    for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
+    for a in (nodes, fixes, runs, holds, samples, ours, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
     perfly_vars.forget()
+    perfly_disk.forget()
     for d in (running, open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -2873,6 +2904,7 @@ def install():
     first_run()
     attempt('threading', hook_threading)
     attempt('time.sleep', hook_time)
+    attempt('The disk', perfly_disk.start, sys.modules[__name__])
     attempt('os', hook_os)
     attempt('signal', hook_signals)
     hooks = {}
@@ -2979,6 +3011,10 @@ def save(first):
 def write(unread):
     import json
     end = now()
+    try:
+        perfly_disk.stop(end)
+    except Exception as e:
+        gap(f'The disk: the last look at the files failed: {e!r}')
     if VARS and ram[0]:
         readings.extend((end, ram[0]()))  # the RAM at the moment of which the variables are read
     me = state()
@@ -3080,6 +3116,11 @@ def write(unread):
     for pid, (line, is_python) in children.items():
         if is_python and not any(os.path.exists(os.path.join(OUT, f'proc-{pid}.json{z}')) for z in ('', '.gz')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
+    try:
+        perfly_disk.write_file(OUT, os.getpid(), stack_of, at, root)
+    except Exception as e:
+        gap(f'The disk that this process took is not known: {e!r}')
+    gaps.update(perfly_disk.gaps)
     perfly_vars.stop()
     if perfly_vars.failed[0]:
         gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
@@ -3097,6 +3138,7 @@ def write(unread):
         'spans': [{'name': s[0], 'root': root(s[1]), 'parent': -1, 'node': at.get(s[2], -1), 't0': s[3], 't1': s[4], 'attrs': s[5]} for s in spans],
         'samples': [{'thread': s[0], 't': s[1], 'us': s[2], 'stack': stack_of(s[3], s[4])} for s in out_samples],
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
+        'recorder': [{'thread': ours[i], 't': ours[i + 1], 'us': ours[i + 2]} for i in range(0, len(ours), 3)],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
         **({'unread': True} if unread else {}),

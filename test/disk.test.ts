@@ -1,0 +1,135 @@
+// The disk that a command took. First the sums, from changes of files that are written here. Then real programs that take known amounts: see
+// patients/disk.py. PERFLY_PYTHON picks the Python, as in python-recorder.test.ts.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { disk, diskAt, replay } from '../src/disk.ts';
+import { analyze } from '../src/engine/index.ts';
+import { load } from '../src/load.ts';
+import type { DiskOp } from '../src/recording.ts';
+import { record } from '../src/run.ts';
+import { overview } from '../src/text.ts';
+
+const MAC = process.platform === 'darwin', repo = join(import.meta.dirname, '..'), want = process.env.PERFLY_PYTHON ?? 'python3';
+const python = /^\d/.test(want) ? execFileSync('uv', ['python', 'find', '--no-project', want], { encoding: 'utf8' }).trim() : want;
+const op = (o: Partial<DiskOp> & Pick<DiskOp, 'op' | 't' | 'path'>): DiskOp => ({ stack: -1, node: -1, root: -1, ...o });
+const put = (t: number, path: string, ino: number, bytes: number, more: Partial<DiskOp> = {}) => op({ op: 'put', t, path, ino, bytes, ...more }), drop = (t: number, path: string, ino: number, bytes: number, more: Partial<DiskOp> = {}) => op({ op: 'drop', t, path, ino, bytes, ...more });
+/** The total after each change. */
+const line = (ops: DiskOp[]) => { const out: number[] = []; let n = 0; replay(ops, (_, d) => { out.push(n += d.change); }); return out; };
+
+test('a file counts from its write to its delete, also with another name', () => {
+  assert.deepEqual(line([put(1, '/a', 1, 10), put(2, '/a', 1, 30), op({ op: 'move', t: 3, path: '/b', from: '/a' }), drop(4, '/b', 1, 30)]), [10, 30, 0]);
+  assert.deepEqual([...replay([put(1, '/x/a', 1, 10), op({ op: 'move', t: 2, path: '/y', from: '/x' })]).alive.values()].map(f => f.path), ['/y/a']);
+});
+test('a file that was there before counts only for what it grew', () => {
+  assert.deepEqual(line([put(1, '/old', 1, 50, { was: 40, old: 1 }), put(2, '/old', 1, 30), drop(3, '/old', 1, 30, { old: 1 })]), [10, 0, 0]);
+  assert.deepEqual(line([drop(1, '/old', 1, 40, { old: 1 })]), []);
+});
+test('a full copy that is cloned goes only with its last clone', () => assert.deepEqual(line([put(1, '/a', 1, 10), put(2, '/b', 2, 0, { of: 10 }), drop(3, '/a', 1, 0), drop(4, '/b', 2, 10)]), [10, 10, 10, 0]));
+test('a file of an unknown program counts from its last change', () => {
+  const seen: [number, number][] = []; let n = 0; replay([put(5, '/a', 1, 1), drop(9, '/x', 7, 20, { made: 3 })], (o, d) => seen.push([o.t, n += d.change]));
+  assert.deepEqual(seen, [[3, 20], [5, 21], [9, 1]]);
+});
+test('a file that a recorded program wrote is not counted again when its parent finds it', () => assert.deepEqual(line([put(1, '/a', 1, 10), op({ op: 'found', t: 2, path: '/a', ino: 1, bytes: 10, by: 'sh' })]), [10]));
+test('a number of a deleted file that Linux gives to the next one is another file', () => assert.deepEqual(line([put(1, '/a', 1, 10), drop(2, '/a', 1, 10), op({ op: 'found', t: 3, path: '/b', ino: 1, bytes: 4, by: 'cp' })]), [10, 0, 4]));
+test('a folder that a program without a recorder deleted takes all files in it along', () => assert.deepEqual(line([put(1, '/w/a', 1, 10), put(2, '/w2/b', 2, 5), op({ op: 'gone', t: 3, path: '/w', by: 'rm' })]), [10, 15, 5]));
+
+const KB = 1024, MB = KB * KB, SHELF = 40 * 256 * KB;
+const near = (got: number, want: number, what: string, room = 40 * KB) => assert.ok(Math.abs(got - want) <= room, `${what}: ${got} is not ${want}`);
+/** Records a command in a folder of its own, which has a shelf of 10 MB. */
+async function run(of: (dir: string) => string[], f: (d: NonNullable<ReturnType<typeof disk>>, text: string, dir: string) => void) {
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-disk-')), out = join(dir, 'out');
+  try {
+    mkdirSync(join(dir, 'shelf')); mkdirSync(join(dir, 'work')); for (let i = 0; i < 40; i++) writeFileSync(join(dir, 'shelf', `book-${i}`), randomBytes(256 * KB));
+    assert.equal(await record(of(dir), { out, heap: false }), 0); const a = analyze(load(out)), d = disk(a.rec); assert.ok(d); assert.deepEqual(a.rec.meta.gaps.filter(g => /disk|file was/i.test(g)), []); f(d, overview(a), dir);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+const script = (dir: string, name: string, text: string) => { const f = join(dir, name); writeFileSync(f, text); return f; };
+
+for (const [name, cmd] of [['Python', [python, join(repo, 'patients/disk.py')]]] as const) test(`${name}: what it took, what is left, who wrote it`, { skip: !MAC && 'the clone needs APFS' }, () => run(dir => [...cmd, join(dir, 'shelf'), join(dir, 'work')], (d, text, dir) => {
+  near(d.peak.v, 3 * SHELF + MB, 'the peak'); near(d.left, 2 * SHELF + MB, 'what is left'); near(d.written, 3 * SHELF + 13 * MB, 'written'); near(d.deleted, SHELF + 12 * MB, 'deleted'); near(d.copiedAtPeak, 3 * SHELF, 'copies');
+  assert.equal(d.known, 'measured'); assert.equal(d.files, 4 * 40 + 3); assert.equal(diskAt(d, d.peak.t), d.peak.v);
+  const by = (x: string) => text.split('\n').find(l => l.includes(x)) ?? '';
+  assert.match(by('copy_shelf (disk.py:15)'), /10\.5 MB +10\.5 MB .* 40 .*\[copies\]/); assert.match(by('write_draft (disk.py:19)'), /0 B +6\.3 MB +6\.3 MB +1 /);
+  assert.match(by('shares'), /cp, started by main .*shares 10\.5 MB/); assert.match(text, /At the peak it was in \S+\/work: child-\d 10\.5 MB, /); assert.match(text, /Disk: up to 32\.5 MB .* 22 MB left at the end \[measured\]/);
+  assert.deepEqual(d.folders.map(f => f.path.split('/').at(-1)).sort(), ['child-0', 'child-1', 'whole']);
+  // The truth of another program: the full size of what is there is a clone more than what it takes.
+  const du = +execFileSync('du', ['-sk', join(dir, 'work')], { encoding: 'utf8' }).split('\t')[0] * KB; near(du, d.left + SHELF, 'du');
+}));
+
+test('a clone that is changed takes only what changed', { skip: !MAC && 'the clone needs APFS' }, () => run(dir => [python, script(dir, 'edit.py', `
+import subprocess
+subprocess.run(['cp', '-c', 'shelf/book-1', 'work/a'], cwd=${JSON.stringify(dir)}, check=True)
+with open(${JSON.stringify(join(dir, 'work/a'))}, 'r+b') as f:
+    f.write(bytes(64 * 1024))
+`)], d => near(d.left, 64 * KB, 'left', 16 * KB)));
+
+test('what no recorder saw is known from its delete, and what a command deletes goes', () => run(dir => [python, script(dir, 'killed.py', `
+import os, shutil, signal, subprocess, sys
+work = ${JSON.stringify(join(dir, 'work'))}
+os.mkdir(work + '/a'); os.mkdir(work + '/b')
+# It writes 3 MB and is killed, so it leaves no recording, and nothing on its command line says where.
+subprocess.run([sys.executable, '-c', "import os, signal; open(os.environ['TO'], 'wb').write(os.urandom(3 << 20)); os.kill(os.getpid(), signal.SIGKILL)"], env={**os.environ, 'TO': work + '/a/lost'})
+with open(work + '/b/mine', 'wb') as f:
+    f.write(os.urandom(2 << 20))
+shutil.rmtree(work + '/a')
+subprocess.run(['rm', '-r', work + '/b'], check=True)
+`)], d => { near(d.unseen, 3 * MB, 'unseen'); near(d.peak.v, 5 * MB, 'the peak'); near(d.left, 0, 'left'); near(d.deleted, 5 * MB, 'deleted'); }));
+
+test('a file that disappears with nobody looking is not left at the end', () => run(dir => [python, script(dir, 'late.py', `
+import os
+p = ${JSON.stringify(join(dir, 'work/x'))}
+with open(p, 'wb') as f:
+    f.write(os.urandom(2 << 20))
+os.system('rm ' + p)
+`)], d => { near(d.peak.v, 2 * MB, 'the peak'); near(d.left, 0, 'left'); }));
+
+test('Python: a fork, a file that is replaced, a folder that moves, a database', () => run(dir => [python, script(dir, 'more.py', `
+import os, sqlite3, sys
+from pathlib import Path
+w = Path(${JSON.stringify(join(dir, 'work'))})
+def write(p, n):
+    p.write_bytes(os.urandom(n << 20))
+write(w / 'a', 1); write(w / 'b', 2); os.replace(w / 'b', w / 'a')
+(w / 'd').mkdir(); write(w / 'd/c', 1); (w / 'd').rename(w / 'e')
+pid = os.fork()
+if not pid:
+    write(w / 'forked', 1); (w / 'e/c').unlink(); os._exit(0)
+os.waitpid(pid, 0)
+db = sqlite3.connect(w / 'db'); db.execute('create table t(x)'); db.execute('insert into t values (zeroblob(3000000))'); db.commit(); db.close()
+`)], d => { near(d.left, 3 * MB + 3_000_000, 'left', 100 * KB); near(d.written, 8 * MB, 'written', 200 * KB); assert.ok(d.writers.some(x => x.by === undefined && x.wrote >= 2.9e6)); }));
+
+test('the program sees the same errors, and a program that writes nothing says so', async () => {
+  const code = `import os, shutil
+for f in (lambda: open('/no/such/file', 'w'), lambda: os.remove('/no/such'), lambda: os.rename('/no/a', '/no/b'), lambda: shutil.copyfile('/no/a', '/no/b'), lambda: open(b'\\0', 'w')):
+    try: f()
+    except Exception as e: print(type(e).__name__, e)
+`;
+  await run(dir => [python, script(dir, 'err.py', `import sys\nsys.stdout = open(${JSON.stringify(join(dir, 'said'))}, 'w')\n${code}`)], (_, __, dir) => assert.equal(execFileSync('cat', [join(dir, 'said')], { encoding: 'utf8' }), spawnSync(python, ['-c', code], { encoding: 'utf8' }).stdout));
+  await run(() => [python, '-c', '0'], (d, text) => { assert.equal(d.files, 0); assert.match(text, /Disk: it wrote no file that perfly saw/); });
+});
+
+
+test('Python: what perfly does for a file is its own work, and its hook is in no table of the program', { timeout: 60_000 }, async () => {
+  const MAIN = `import argparse, dataclasses, json, random, time
+def write_drafts():
+    for i in range(3000):
+        with open(f'work/{i % 50}', 'w') as f: f.write('x' * 100)
+def compute():
+    end = time.process_time() + 0.2
+    while time.process_time() < end: pass
+write_drafts(); compute()
+`;
+  const dir = mkdtempSync(join(tmpdir(), 'perfly-hook-')), cwd = process.cwd();
+  try {
+    mkdirSync(join(dir, 'work')); writeFileSync(join(dir, 'main.py'), MAIN); process.chdir(dir); assert.equal(await record([python, 'main.py'], { out: 'out', heap: false }), 0);
+    const a = analyze(load('out')), { rec } = a, own = rec.recorder.reduce((s, x) => s + x.us, 0), took = rec.disk!.took;
+    assert.deepEqual(rec.frames.filter(f => /perfly_\w+\.py$/.test(f.file)), []);
+    // `took` is by the clock, so it has the waits of the thread too.
+    assert.ok(own > 0.2 * took && own < 1.3 * took, `samples ${own}, counted ${took}`); assert.match(overview(a), /perfly itself used [\d.]+ ms more\. That is not in these numbers/);
+  } finally { process.chdir(cwd); rmSync(dir, { recursive: true, force: true }); }
+});
