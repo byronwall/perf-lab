@@ -55,11 +55,18 @@ export function callText(x: Calls): string {
   const which = !many || x.different === undefined ? '' : x.different === 1 ? ', the same one' : x.different === x.calls ? ', each a different one' : `, ${n(x.different)} different`;
   return `${n(x.calls)} × ${x.waits ? 'a wait for ' : ''}${x.what}${which}${order}: ${x.where || `${x.by ? `${x.by}, ` : ''}line not recorded`}${from(x)}${x.inside ? inside(x.inside) : ''}`;
 }
+/** What `large` leaves out, so that nobody reads "not listed" as "none": how many calls for what, and where those ran when the recording has child processes that asked. '' when nothing is left out. */
+export function restText(l: Calls[]): string {
+  const shown = new Set(large(l)), rest = l.filter(x => !shown.has(x)), by = new Map<string, number>(), children = l.some(x => x.inside), n = (x: number) => x.toLocaleString('en'); if (!rest.length) return '';
+  for (const x of rest) { const k = `${x.waits ? 'a wait for ' : ''}${x.what}${!children ? '' : !x.inside ? ' in the command itself' : x.inside.own ? ' in the command and its child processes' : ' in child processes'}`; by.set(k, (by.get(k) ?? 0) + x.calls); }
+  const all = [...by].sort((a, b) => b[1] - a[1]), less = all.slice(3).reduce((s, x) => s + x[1], 0);
+  return `Not listed, ${rest.some(x => x.share >= 0.05) ? 'since each place has less than the three above' : 'since each place has under 5% of the time'}: ${all.slice(0, 3).map(([k, c]) => `${n(c)} × ${k}`).join(', ')}${less ? ` and ${n(less)} others` : ''}.`;
+}
 /** Where the time of the whole recording is. The samples of native code are not in the list of CPU time, so its functions have lines of their own. */
 function where(a: Analysis): string[] {
   const w = a.whole(), native = a.rec.threads.some(t => t.runtime === 'native'), row = (k: string, x: Place, text: string) => `  ${pad(k, 10)}${num(`${Math.round(x.share * 100)}%`, 5)}${num(ms(x.us), 11)}  ${text}`;
-  const code = native ? large(w.code).map((x, i) => row(i ? '' : 'Code', x, x.where + from(x))) : [], calls = ([['Files', w.files], ['Commands', w.commands]] as const).flatMap(([k, l]) => large(l).map((x, i) => row(i ? '' : k, x, callText(x)))), out = [...code, ...calls];
-  return [...cpu(a), ...(out.length ? ['Where the time of the whole recording is (these overlap)', ...out, `  ${[code.length ? 'Code: share of the sampled time in which code ran or a call blocked it.' : '', calls.length ? 'Files and commands: share of the recording in which one was open.' : ''].filter(Boolean).join(' ')}`] : [])];
+  const code = native ? large(w.code).map((x, i) => row(i ? '' : 'Code', x, x.where + from(x))) : [], calls = ([['Files', w.files], ['Commands', w.commands]] as const).flatMap(([k, l]) => { const rest = restText(l), big = large(l).map((x, i) => row(i ? '' : k, x, callText(x))); return rest ? [...big, `  ${pad(big.length ? '' : k, 10)}${rest}`] : big; }), out = [...code, ...calls];
+  return [...cpu(a), ...(code.length || [w.files, w.commands].some(l => large(l).length) ? ['Where the time of the whole recording is (these overlap)', ...out, `  ${[code.length ? 'Code: share of the sampled time in which code ran or a call blocked it.' : '', calls.length ? 'Files and commands: share of the recording in which one was open.' : ''].filter(Boolean).join(' ')}`] : [])];
 }
 
 const HEAP = 'What is on the heap of';

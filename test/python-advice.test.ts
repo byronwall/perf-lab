@@ -38,5 +38,7 @@ test('Python: a wait in a child process names that process, and a wait of the co
     assert.equal(await record([python, file], { out: dir, heap: false }), 0); const a = analyze(load(dir)), of = (calls: number) => a.whole().commands.find(c => c.what === 'sleep' && c.calls === calls);
     assert.deepEqual([of(20)?.inside?.n, of(20)?.inside?.own], [5, false]); assert.match(of(20)!.inside!.name, /errands\.py check …$/); assert.ok(of(1)); assert.equal(of(1)!.inside, undefined);
     assert.match(overview(a), /20 × a wait for sleep: ask \(errands\.py:\d+\), from check \(errands\.py:\d+\), in 5 child processes \(python\S* errands\.py check …\)/i);
+    // What is too small for the list is not "none".
+    assert.match(overview(a), /Not listed, since each place has under 5% of the time: 2 × a wait for sleep in the command itself\./);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,7 +1,7 @@
 /** Where the time went: the rows that `perfly why` prints, from the same engine functions. */
 import { createMemo, For, Show } from 'solid-js';
 import { hot, kinds, shows, start, tags, type Hot, type HotRow } from '../../src/engine/index.ts';
-import { aside, callText, large } from '../../src/text.ts';
+import { aside, callText, large, restText } from '../../src/text.ts';
 import { a, ms, pct, S } from './data.ts';
 import { at, go } from './state.ts';
 import { card, Code, Some } from './ui.tsx';
@@ -22,8 +22,9 @@ export function CpuRows(p: { h: Hot; keep: string }) {
 }
 /** Above the fixes. Files and commands are known for the whole recording only. */
 export function WhereTime() {
-  const h = createMemo(seen), w = a.whole(), calls = () => at('t') ? [] : [...large(w.files), ...large(w.commands)];
+  const h = createMemo(seen), w = a.whole(), calls = () => at('t') ? [] : [...large(w.files), ...large(w.commands)], rest = [restText(w.files), restText(w.commands)].filter(Boolean);
   return <section class="where" aria-label="Where the time went"><CpuRows h={h()} keep="where" />
     <Show when={calls().length}><For each={calls()}>{x => <div class="row callrow still" ><span class="wrapped">{callText(x)}</span><span class="num r">{pct(x.share)}</span><span class="num r sub">{ms(x.us)}</span></div>}</For>
+      <For each={rest}>{t => <p class="hotsum sub">{t}</p>}</For>
       <p class="hotsum sub">Files and commands: the part of the recording in which one was open. They can overlap with CPU time.</p></Show></section>;
 }
