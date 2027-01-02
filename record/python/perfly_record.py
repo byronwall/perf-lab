@@ -2072,6 +2072,26 @@ def hook_mp_process(m):
     patch(h, P, 'join', blocking('child', 'Process.join', lambda a, k: f'process {a[0].name}'))
 
 
+# Linux, from Python 3.14 on: a process that imports the program once, and then forks itself for each new process.
+SERVER = any('multiprocessing.forkserver' in a for a in sys.orig_argv)
+
+
+def hook_mp_server(m):
+    """Writes the recording of that server when its imports are done. After that it only forks and waits, and it ends after the program, when perfly may have read all files."""
+    def close(orig):
+        def _close_stdin():
+            if SERVER and os.getpid() == PID and not dumped:  # each child of it calls this too
+                cmd['parent'] = cmd['parent'] or f'{PARENT}:command'
+                save(False)
+            return orig()
+        return _close_stdin
+    patch(m.__name__, m.util, '_close_stdin', close)
+    # In the program: it waits here until the server has done its imports and takes the next request.
+    what = lambda a, k: ('the server of multiprocessing', getattr(m._forkserver, '_forkserver_pid', None) or -1)
+    patch(m.__name__, m, 'connect_to_new_process', blocking('child', 'multiprocessing', what))
+    patch(m.__name__, m, 'read_signed', blocking('child', 'multiprocessing', what))  # the answer, with the pid of the new process
+
+
 def hook_mp_queues(m):
     for cls in (m.Queue, m.SimpleQueue):
         patch(m.__name__, cls, 'get', blocking('other', 'multiprocessing.Queue.get', lambda a, k: 'a message from another process'))
@@ -2494,6 +2514,7 @@ HOOKS = {
     'concurrent.futures.process': hook_process_pool,
     'multiprocessing.process': hook_mp_process,
     'multiprocessing.queues': hook_mp_queues,
+    'multiprocessing.forkserver': hook_mp_server,
     'multiprocessing.connection': hook_mp_connection,
     'multiprocessing.pool': not_seen('Jobs of a multiprocessing.Pool are not linked to the code that asked for them.'),
     'subprocess': hook_subprocess,
@@ -2994,8 +3015,8 @@ def dump(told=False):
     """`told`: by a signal, which then ends this process. Write the file once. Later events are lost, which only a signal or os._exit can cause."""
     if dumped or not OUT:
         return
-    if cmd['name'] is None and any('multiprocessing.forkserver' in a for a in sys.orig_argv):
-        return  # it only starts the other processes
+    if cmd['name'] is None and SERVER:
+        return  # see hook_mp_server
     first = FIRST and os.getpid() == PID
     if first and told or threading.current_thread() is not threading.main_thread():
         return save(first)
@@ -3055,7 +3076,7 @@ def write(unread):
         holds.extend((hold, res, o[2], o[0], o[1], -1, o[4]))
 
     if cmd['index'] is not None or not roots:
-        r = Root('command', cmd['name'] or command([a.rstrip('/').rsplit('/', 1)[-1] for a in sys.orig_argv])[0][:120], START, cmd['first'])
+        r = Root('command', cmd['name'] or SERVER and 'server of multiprocessing' or command([a.rstrip('/').rsplit('/', 1)[-1] for a in sys.orig_argv])[0][:120], START, cmd['first'])
         r.t1, r.last = end, last
         r.failed = getattr(sys, 'last_value', None) is not None
         if cmd['index'] is None:

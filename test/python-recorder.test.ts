@@ -89,7 +89,9 @@ test('the app lives and dies as it does without the recorder', () => {
 });
 
 test('every file keeps the rules of the format', () => {
-  assert.equal(files.length, 2, 'the server and its pool worker');
+  // Linux, from Python 3.14 on: the pool starts its worker from a server process of `multiprocessing`, which has a recording of its own.
+  const method = execFileSync(python, ['-c', 'import multiprocessing; print(multiprocessing.get_start_method())'], { encoding: 'utf8' }).trim();
+  assert.deepEqual(files.filter(f => f !== p).map(f => f.roots[0].name).sort(), ['crunch', ...method === 'forkserver' ? ['server of multiprocessing'] : []], `the program and its pool worker, started by ${method}`);
   for (const f of files) {
     const id = (i: number, list: unknown[], what: string) => assert.ok(Number.isInteger(i) && i >= -1 && i < list.length, `${what} ${i}`);
     for (const n of f.nodes) { id(n.creator, f.nodes, 'creator'); id(n.trigger, f.nodes, 'trigger'); id(n.settler, f.nodes, 'settler'); id(n.stack, f.stacks, 'stack'); id(n.root, f.roots, 'root'); }
@@ -169,7 +171,7 @@ test('thread pool: the queue apart from the work', () => {
 test('child process and process pool', () => {
   const [child] = roots('child');
   near(sum(ledger(child.id), 'wait', `child: ${truth.child.command}`), truth.child.wall, 'child');
-  const t = truth.procpool, mine = roots('procpool'), worker = files.find(f => f !== p)!;
+  const t = truth.procpool, mine = roots('procpool'), worker = files.find(f => f.roots.some(r => r.kind === 'job'))!;
   mine.forEach((r, i) => { near(wall(r), t.walls[i], `procpool ${i}`, 80); near(sum(ledger(r.id), 'held', /^workers /), t.walls[i] - t.job, `procpool ${i} held`); });
   const jobs = worker.roots.map((r, i) => ({ ...r, i })).filter(r => r.kind === 'job' && wall(r) > 50);
   assert.deepEqual(jobs.map(j => worker.parents[j.i]).sort(), mine.map(r => `${p.pid}:${r.id}`).sort());
