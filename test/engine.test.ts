@@ -713,6 +713,13 @@ test('CPU time: in Python a generator expression that spans lines is one row, an
   assert.deepEqual(analyze(b.rec).hot().rows.map(r => [r.depth, r.where, r.us]), [[0, 'run (a.py:5)', 100], [1, 'run.<locals>.<genexpr> (a.py:6)', 70], [2, 'keep (a.py:1)', 30], [1, 'run.<locals>.<genexpr> (a.py:9)', 30]]);
 });
 
+test('CPU time: the row of a function that calls itself has the time of its first call, and not of a later one', () => {
+  const f = (name: string, line: number) => ({ name, file: '/app/a.py', line, kind: 'own' as const });
+  const b = builder(); b.rec.threads[0].runtime = 'python'; b.rec.frames.push(f('run', 1), f('sums', 5), f('load', 9)); b.rec.stacks.push([0, 2], [0, 1], [0, 1, 1], [0, 1, 1, 1]);
+  b.rec.samples.push(...[60, 1, 1, 38].map((us, i) => ({ thread: 0, t: 100 * (i + 1), us, stack: i })));
+  assert.deepEqual(analyze(b.rec).hot().rows.map(r => [r.depth, r.where, r.us]), [[0, 'run (a.py:1)', 100], [1, 'load (a.py:9)', 60], [1, 'sums (a.py:5)', 40]]);
+});
+
 test('CPU time: work of Node has words, a function with two callers in one chain is one row, and rows never add up to more than their parent', () => {
   const f = (name: string, file: string, kind: 'own' | 'lib' | 'sys' = 'own') => ({ name, file, line: 1, kind });
   const rec: Recording = {

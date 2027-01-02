@@ -101,6 +101,7 @@ export function hot(g: Graph, only?: Where): Hot {
       // The chain of calls in which the time stays together. The row has the deepest function of it that is not the runtime's, and only the time in that one. What the others of the chain call beside it gets rows next to it.
       const chain = [k]; for (let c = most(k); c && c.us >= TOGETHER * k.us; c = most(c)) chain.push(c);
       let i = chain.findLastIndex(c => program(c.at)); if (i < 0) i = chain.length - 1;
+      i = chain.findIndex(c => c.at === chain[i].at); // of a function that calls itself, the first call: a later one has less of its time
       // Keep the application call above a WebAssembly bridge visible even when all its time goes through one wrapper.
       if (k.wasmUs > k.us / 2) {
         const caller = chain.findLastIndex(c => c.at >= 0 && rec.frames[c.at].kind === 'own' && !wasm(rec.frames[c.at]));

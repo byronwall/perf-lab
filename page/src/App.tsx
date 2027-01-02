@@ -3,6 +3,7 @@
 import { createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import { count, data, elapsed, later, many, ms, noun, pct, S, type Totals } from './data.ts';
 import { CAUSE_TEXT, type Cause } from '../../src/engine/index.ts';
+import { busyText } from '../../src/text.ts';
 import { colorOf, flipTheme, GROUP_TEXT, GROUPS, P, theme } from './look.ts';
 import { at, go, toTimeline } from './state.ts';
 import { whole } from './request.ts';
@@ -46,7 +47,7 @@ function Bar() {
     <svg width="20" height="20" viewBox="0 0 16 16" aria-hidden="true"><rect width="16" height="16" rx="3" fill="var(--ink)" /><rect x="3" y="4" width="4" height="2" fill="var(--c-work)" /><rect x="6" y="7" width="6" height="2" fill="var(--c-blocked)" /><rect x="10" y="10" width="3" height="2" fill="var(--c-outside)" /></svg>
     <strong class="title cut">{data.rec.meta.title}</strong>
     <span class="sub num">{many(evs().filter(e => !stepMode() || e.step).length, noun(1))} in {ms(data.rec.meta.end)}</span>
-    <Show when={slowness() > 1.25}><span class="flag" onPointerMove={e => tip(e, () => <>A fixed piece of work took {slowness().toFixed(2)} times as long as on the quiet machine. Shares hold, but times are too long.</>, 280)} onPointerLeave={hideTip}>Machine busy: {slowness().toFixed(1)}×</span></Show>
+    <Show when={slowness() > 1.25}><span class="flag" onPointerMove={e => tip(e, () => <>A fixed piece of work took {slowness().toFixed(2)} times as long as on the quiet machine. {busyText(data.rec)}</>, 280)} onPointerLeave={hideTip}>Machine busy: {slowness().toFixed(1)}×</span></Show>
     <span class="grow" />
     <Show when={!comparing() && at('k')}>{k => <button class="chip" aria-label={`Remove ${k()}`} onClick={() => go({ k: undefined })}><span class="cut">Only {k()}</span><Cross /></button>}</Show>
     <Show when={!comparing() && group()}>{g => <button class="chip" aria-label="Remove the color" onClick={() => go({ c: undefined })}><i class="dot" style={{ background: P()[g()] }} /><span class="cut">Only {GROUP_TEXT[g()].split(':')[0].toLowerCase()}</span><Cross /></button>}</Show>

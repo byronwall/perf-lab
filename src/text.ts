@@ -1,6 +1,7 @@
 /** The analysis as text, for a terminal and for an agent. */
 import { keeps, memory, outside, placeOf, size, verdict, type Keeps } from './memory.ts';
 import { countedText } from './counted.ts';
+import { disk, diskNotes, fellText, named, saving, shortPath, wroteText } from './disk.ts';
 import type { cpuTable } from './engine/cpu.ts';
 import type { Recording, Us } from './recording.ts';
 import { CAUSES, CAUSE_TEXT, frameText, handed, kinds, ms, shows, start, tags, type Again, type Analysis, type Calls, type Cause, type Cohort, type Finding, type Hot, type Place } from './engine/index.ts';
@@ -39,6 +40,8 @@ function cpu(a: Analysis): string[] {
 /** What the list of CPU time leaves out. */
 export const aside = (h: Hot) => [(h.recorder ?? 0) >= 1000 ? `perfly itself used ${ms(h.recorder!)} more. That is not in these numbers.` : '', h.native >= 1000 ? 'Native threads are not in it.' : ''].filter(Boolean).join(' ');
 
+/** What a busy machine does to the numbers. The sampler of Python needs a core to look, and then it gets one more often at a call that lets other threads go on. */
+export const busyText = (rec: Recording) => rec.threads.some(t => t.runtime === 'python') ? 'Times are too long, and the CPU shares of Python functions are rough: a call that lets other threads go on, such as a read of a file, can have too much.' : 'Shares hold, but times are too long.';
 /** Calls for files and commands: what takes 5% or more of the recording, at most three. */
 export const large = <T extends { share: number }>(l: T[]) => l.filter(x => x.share >= 0.05).slice(0, 3);
 const from = (x: Place) => x.callers === 1 ? `, from ${x.from}` : x.fromShare > 0.5 ? `, mostly from ${x.from}` : x.callers ? `, from ${x.callers} places` : '';
@@ -66,6 +69,18 @@ function onHeap(rec: Recording): string[] {
   if (kept) return [`${kept.ended ? words(kept) : `At the end: ${words(kept)[0].toLowerCase()}${words(kept).slice(1)}`}. ${kept.variables.slice(0, 3).map(v => [v.name, placeOf(v), size(v.bytes)].filter(Boolean).join(' ')).join(', ')}`.trim() + (kept.earlier ? `. Earlier: ${words(kept.earlier)}` : ''), ...countedText(rec, kept)];
   return rec.threads.some(t => t.runtime === 'node') && !rec.meta.gaps.some(g => g.startsWith(HEAP)) ? ['Which variables keep memory at the end is not recorded. Record again with --heap to see it.'] : [];
 }
+/** The disk: how much at the most, what is left, who wrote it and where. */
+function onDisk(a: Analysis): string[] {
+  const d = disk(a.rec); if (!d) return []; if (!d.files && !d.written) return ['Disk: it wrote no file that perfly saw.'];
+  const rows = d.writers.filter(w => w.atPeak >= 0.03 * d.peak.v && w.atPeak > 0 || w.wrote >= 0.03 * d.written && w.wrote > 0 || w.shared >= 1e6).slice(0, 8);
+  const { top, rows: where } = named(d.folders);
+  return [`Disk: up to ${size(d.peak.v)} at ${ms(d.peak.t)}, ${size(d.left)} left at the end [${d.known}]. It made ${d.files.toLocaleString('en')} file${d.files === 1 ? '' : 's'} and wrote ${size(d.written)}, and ${size(d.deleted)} of that went again.`,
+    ...(saving(d) ? [`  ${saving(d)} [bound].`] : []),
+    ...(rows.length ? [`  ${num('at peak', 9)}${num('wrote', 10)}${num('deleted', 10)}${num('files', 8)}  by`] : []),
+    ...rows.map(w => `  ${num(size(w.atPeak), 9)}${num(size(w.wrote), 10)}${num(size(w.deleted), 10)}${num(w.files.toLocaleString('en'), 8)}  ${wroteText(a.rec, w)}${a.rec.roots.length > 1 ? `  (${pad(w.name, 30).trim()})` : ''}${w.copied >= 0.5 * w.wrote && w.copied ? '  [copies]' : ''}${w.shared >= 1e5 ? `  [shares ${size(w.shared)} with other files]` : ''}`),
+    ...(where.length ? [`  At the peak it was in${top ? ` ${shortPath(top)}` : ''}: ${where.map(f => `${shortPath(f.name)} ${size(f.bytes)}`).join(', ')}.`] : []),
+    `  ${fellText(d)}${diskNotes(d) ? ` ${diskNotes(d)}` : ''}`];
+}
 /** The lines that a snapshot adds to the text, for when the text came first. */
 export const heapText = (rec: Recording) => [...onHeap(rec), ...rec.meta.gaps.filter(g => g.startsWith(HEAP))].join('\n');
 
@@ -80,13 +95,14 @@ export function overview(a: Analysis, most = 8, late = false): string {
   const x = outside(rec);
   if (x) out.push(`Outside of the JavaScript heap, RAM grew by ${size(x.grew)}. ${x.buffers >= 0.5 * x.grew ? 'Most of that is in buffers or WebAssembly memory' : 'That is memory of native code or of the runtime'}, which a heap snapshot does not show.${x.frame >= 0 ? ` Most of it came while ${frameText(rec, x.frame)} ran.` : ''}`);
   out.push(...late ? ['Which variables keep memory at the end: see the last lines. The heap snapshot is still being read.'] : onHeap(rec));
+  const used = onDisk(a); if (used.length) out.push('', ...used);
   const w = where(a); if (w.length) out.push('', ...w);
   const fs = a.findings();
   out.push('', ...fs.slice(0, most).flatMap(f => [finding(a, f), '']));
   if (fs.length > most) out.push(`${fs.length - most} more findings: --all`, '');
   out.push(...asked(a, most));
   const pace = (rec.meta.pace ?? []).map(p => p[1]).sort((x, y) => x - y), slow = pace.reduce((s, x) => s + x, 0) / pace.length / pace[Math.floor(pace.length / 10)];
-  if (slow > 1.25) out.push(`The machine was busy: a fixed piece of work took ${slow.toFixed(2)} times as long as it does when the machine is quiet. Shares hold, but times are too long.`, '');
+  if (slow > 1.25) out.push(`The machine was busy: a fixed piece of work took ${slow.toFixed(2)} times as long as it does when the machine is quiet. ${busyText(rec)}`, '');
   if (rec.meta.gaps.length) out.push('Not seen by the recorder:', ...rec.meta.gaps.map(g => `  ${g}`));
   return out.join('\n');
 }

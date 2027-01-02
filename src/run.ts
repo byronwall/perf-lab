@@ -1,9 +1,10 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import { connect } from 'node:net';
 import { cpus, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ours, saveInfo, wrote, type RunInfo } from './load.ts';
+import { disksOf, ours, saveInfo, wrote, type RunInfo } from './load.ts';
+import { replay } from './disk.ts';
 import type { Again, HeapFile } from './recording.ts';
 import { inApp, nativeDone, nativeEnv } from './native.ts';
 
@@ -12,7 +13,7 @@ const RECORD = resolve(import.meta.dirname, '../record');
 /** With `heap`, a Node program writes a snapshot of its heap at the end, and a second process with this Node turns it into sums. `stop`: only when somebody stops the program. perfly makes this file when it does. */
 export function recorderEnv(out: string, light = false, heap = false, stop?: string): NodeJS.ProcessEnv {
   const e = process.env;
-  return { ...e, PERFLY_OUT: resolve(out), PERFLY_HOME: process.cwd(), ...(light ? { PERFLY_MODE: 'light' } : {}), ...(heap ? { PERFLY_HEAP: process.execPath } : {}), ...(stop ? { PERFLY_HEAP_WHEN: stop } : {}),
+  return { ...e, PERFLY_OUT: resolve(out), PERFLY_DISK: marker(out), PERFLY_HOME: process.cwd(), ...(light ? { PERFLY_MODE: 'light' } : {}), ...(heap ? { PERFLY_HEAP: process.execPath } : {}), ...(stop ? { PERFLY_HEAP_WHEN: stop } : {}),
     NODE_OPTIONS: `${e.NODE_OPTIONS ?? ''} --import "${join(RECORD, 'node.mjs')}"`.trim(),
     PYTHONPATH: [join(RECORD, 'python'), e.PYTHONPATH].filter(Boolean).join(':') };
 }
@@ -26,13 +27,24 @@ const loop = () => clock(() => { let h = 1; for (let i = 0; i < 1_000_000; i++) 
 const TEXT = JSON.stringify(Array.from({ length: 1500 }, (_, k) => ({ k, name: `row ${k}` })));
 let kept = 0;
 
-/** Writes run.json, and measures the pace of the machine until the function that it returns is called. */
-export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'again'>): () => void {
-  const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [] };
+/** The free bytes of the volume of this folder. */
+const free = () => { const s = statfsSync('.'); return s.bavail * s.bsize; };
+/** Writes run.json, and measures the pace of the machine until the function that it returns is called. `disk`: also the free space, for a recorder that looks at files. */
+export function pace(out: string, what: Pick<RunInfo, 'title' | 'command' | 'again'>, disk = false): (more?: Partial<RunInfo>) => void {
+  const info: RunInfo = { ...what, date: new Date().toISOString(), machine: `${cpus()[0].model}, ${cpus().length} cores`, pace: [], ...(disk ? { free: [] } : {}) };
   for (let i = 0; i < 30; i++) { loop(); objects(); } // compiled before the first one counts
+  const room = (t: number) => { if (info.free) try { info.free.push([Math.round(t), free()]); } catch {} }; room(Date.now() * 1000);
   saveInfo(out, info); // before the timer, which would keep us alive when this fails
-  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), loop(), objects()]); }, 100);
-  return () => { clearInterval(beat); saveInfo(out, info); };
+  const beat = setInterval(() => { const at = (performance.timeOrigin + performance.now()) * 1000; info.pace!.push([Math.round(at), loop(), objects()]); room(at); }, 100);
+  return more => { clearInterval(beat); saveInfo(out, Object.assign(info, more)); };
+}
+
+/** What tells the recorders which files are new: the time, and the volume and the number of a file that is made now. APFS counts these numbers up. */
+function marker(out: string) { mkdirSync(out, { recursive: true }); const f = join(out, 'disk-began'); writeFileSync(f, ''); const s = lstatSync(f); rmSync(f); return `${Date.now() * 1000}:${s.dev}:${s.ino}`; }
+/** The files that the command wrote, that nobody saw go, and that are not there at the end. */
+function gone(out: string): number[] {
+  const left = replay([...disksOf(out).values()].flatMap(d => d.ops).sort((a, b) => a.t - b.t)).alive;
+  return [...left].filter(([ino, e]) => { try { return lstatSync(e.path).ino !== ino; } catch { return true; } }).map(([ino]) => ino);
 }
 
 /** Makes the folder, without the files of an older recording. */
@@ -65,11 +77,11 @@ export async function record(cmd: string[], o: Options): Promise<number | NodeJS
   if (o.native) cmd = inApp(cmd);
   empty(o.out);
   if (o.drive && o.port && await open(o.port)) throw new Error(`port ${o.port} is already in use, so the requests would go to another program`);
-  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), again: o.again });
+  const paced = pace(o.out, { title: o.title ?? cmd.join(' '), command: cmd.join(' '), again: o.again }, true);
   const alone = !!(o.drive || o.seconds); // its own process group, so that stopping it also stops what a wrapper started
   const stopping = join(tmpdir(), `perfly-stop-${process.pid}-${Date.now()}`); process.on('exit', () => rmSync(stopping, { force: true })); // a child can look for it after the command has ended
   const native = o.native ? await nativeEnv(o.out) : undefined, began = Date.now() * 1000;
-  const finish = async () => { paced(); if (native && 'end' in native) { await native.end(); native.close(); } };
+  const finish = async () => { let more; try { more = { gone: gone(o.out) }; } catch {} paced(more); if (native && 'end' in native) { await native.end(); native.close(); } };
   let p: ChildProcess; try { p = spawn(cmd[0], cmd.slice(1), { env: { ...recorderEnv(o.out, o.light, o.heap ?? !o.light, o.heap ? undefined : stopping), ...(native && 'env' in native ? native.env : {}) }, stdio: 'inherit', detached: alone }); } catch (e) { await finish(); throw e; } // for example too many arguments
   let endedAt = 0, over = false, failed = false, stopped = false, interrupted = false, told = new Map<number, string>();
   const sent = new Set<NodeJS.Signals>();

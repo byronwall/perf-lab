@@ -24,6 +24,7 @@ import time
 from array import array
 from weakref import ref as weakref
 
+import perfly_disk
 import perfly_vars
 
 clock = time.perf_counter_ns
@@ -85,6 +86,7 @@ OFF_CPU = '(off CPU)'
 HEADER = 'x-perfly-root'
 CMD = -2  # the root of the whole command, until something needs its index
 HERE = os.path.abspath(__file__)
+OURS = os.path.join(os.path.dirname(HERE), 'perfly_')  # each file of the recorder
 STD = os.path.dirname(os.path.abspath(os.__file__)) + os.sep
 
 ENTRY, REACTION, TIMER, IO, TICK = range(5)
@@ -107,6 +109,7 @@ pauses = []
 readings = array('q')  # t, rss
 ram = [None]           # gives the bytes in RAM
 samples = array('q')  # thread, t, us, stack, off
+ours = array('q')  # thread, t, us: CPU time of the recorder's looks at files, which is in no sample
 spans = []
 roots = []
 resources = []       # [name or None, site, fallback name, kind, capacity]
@@ -126,7 +129,7 @@ children = {}        # pid -> (command, is python)
 gaps = dict.fromkeys([
     'The time a request spent in the kernel before the server read it is not seen. `kernel_wait_max_us` on a root is its upper limit.',
     'Python does not say which thread holds the GIL. Time under the frame "(off CPU)" is a blocking call that the recorder does not know, a wait for the GIL, or a busy machine.',
-    'Reads and writes of files are not recorded as I/O. They show only in the samples.',
+    'Reads and writes of files are not recorded as I/O. How long they take shows only in the samples.',
 ])
 parents = {}
 messages = {'sent': [], 'got': []}  # [size:checksum, time, node, and for a sent one its pipe] of each message between processes; load.ts pairs them
@@ -267,7 +270,8 @@ class Loader:
 class State:
     """What one thread does now."""
     __slots__ = ('tid', 'ident', 'name', 'node', 'root', 'running', 't0', 'turn', 'loop', 'isloop', 'hide', 'linger', 'settled',
-                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got', 'task', 'ending')
+                 'settles', 'last', 'end', 'poll', 'busy', 'io', 'sampled', 'cpu', 'got', 'task', 'ending',
+                 'ours', 'working', 'told')  # CPU ns of our looks at files: of all that are over, when the one that runs began or 0, and what the sampler knows of
 
     def __init__(self):
         self.ident = _thread.get_ident()
@@ -277,7 +281,7 @@ class State:
         self.root = CMD
         self.running = self.isloop = self.hide = self.io = False
         self.t0 = self.end = self.poll = self.sampled = self.settled = 0
-        self.turn = self.loop = 0
+        self.turn = self.loop = self.ours = self.working = self.told = 0
         self.busy = (0, 0, 0)
         self.linger = None
         self.settles = {}
@@ -338,7 +342,7 @@ def stack(f):
         i = id(code)
         have = known(i)
         if have is None:
-            codes[i] = have = code if code.co_filename != HERE else SKIP
+            codes[i] = have = code if not code.co_filename.startswith(OURS) else SKIP
         if have is STOP:
             break
         if have is not SKIP:
@@ -2112,7 +2116,24 @@ def command(args):
 
 
 def hook_subprocess(m):
-    h, P = m.__name__, m.Popen
+    h, P, left = m.__name__, m.Popen, {}  # left: what the command line of a child names, until it ends
+
+    @safe
+    def begins(a, k):
+        given = dict(zip(('args', 'bufsize', 'executable', 'stdin', 'stdout', 'stderr', 'preexec_fn', 'close_fds', 'shell', 'cwd'), a), **k)
+        return perfly_disk.started(command(given['args'])[1], given.get('shell'), given.get('cwd'))
+
+    @safe
+    def ends(pid):
+        perfly_disk.ended(pid, left.pop(pid, None))
+
+    def status(orig):
+        def _handle_exitstatus(self, *a, **k):
+            try:
+                return orig(self, *a, **k)
+            finally:
+                ends(self.pid)
+        return _handle_exitstatus
 
     def init(orig):
         def __init__(self, *a, **k):
@@ -2127,6 +2148,7 @@ def hook_subprocess(m):
                     k['env'] = env
             except Exception as e:
                 gap(f'{h}: {e!r}')
+            seen = begins(a, k)
             orig(self, *a, **k)
             try:
                 if not sampling[0]:
@@ -2136,6 +2158,8 @@ def hook_subprocess(m):
                     f = getattr(getattr(f, 'buffer', f), 'raw', f)
                     if type(f).__name__ == 'Pipe':
                         f.pid = self.pid
+                if seen:
+                    left[self.pid] = seen
                 children[self.pid] = (line, os.path.basename(parts[0]).startswith('python') and bool(env.get('PERFLY_OUT')))
             except Exception as e:
                 gap(f'{h}: {e!r}')
@@ -2144,6 +2168,8 @@ def hook_subprocess(m):
     def what(a, k):
         return children.get(a[0].pid, ('a child process',))[0], a[0].pid
     patch(h, P, '__init__', init)
+    if hasattr(P, '_handle_exitstatus'):
+        patch(h, P, '_handle_exitstatus', status)
     patch(h, P, 'wait', blocking('child', 'subprocess', what))
     patch(h, P, 'communicate', blocking('child', 'subprocess', what))
     attempt(h, hook_pipes, h, m, what)
@@ -2620,8 +2646,88 @@ def resident():
     return rss
 
 
+# The sampler needs the GIL to look. After its sleep it waits for it up to the switch interval of Python (5 ms), unless the program lets it go first.
+# So nearly each look fell on a call that lets the GIL go, and that call got the time of the code around it: see patients/shares.py. Now it asks for the
+# GIL at once, and at times that do not follow from when it got it. Many busy threads would then take the GIL from each other all the time, so with more
+# than one the interval stays as the program has it.
+#
+# A thread that waits for the GIL wakes at each interval to ask again. That costs a part of a core while a long call keeps the GIL, or while the thread that
+# has it gets no core from the system. So the interval grows when the sampler used too much of the CPU, and goes back when it did not.
+AT_ONCE, SLOWEST = 1e-6, 1e-3
+ALONE = 20  # looks: how long no other thread used the CPU
+DEAR, CHEAP = 0.05, 0.015  # the CPU of the sampler, as a part of that of the program
+
+
+class Turns:
+    """When the sampler looks, and how fast it gets the GIL."""
+    def __init__(self):
+        self.next, self.seed, self.theirs, self.ours, self.alone, self.shared = clock(), os.getpid(), sys.getswitchinterval(), None, 0, 0
+        self.all, self.seen = 0, (clock(), time.process_time_ns())
+        self.at, self.own, self.program, self.looks = AT_ONCE, time.thread_time_ns(), 0, 0
+
+    def wait(self):
+        """Seconds to the next look. The looks are from half to one and a half times the pace apart, in an order of our own, since the program can have
+        seeded `random`. One that is over while a long call kept the GIL is not made later: then that call would have the time before it too."""
+        t = clock()
+        if self.next <= t:
+            self.due()
+        return (self.next - t) / 1e9
+
+    def due(self):
+        """When this look was to be made, or the last one that is over by now, in the time of the recording."""
+        t = clock()
+        late = t - self.next
+        while self.next <= t:
+            late = t - self.next
+            self.seed = (self.seed * 1103515245 + 12345) & 0x7fffffff
+            self.next += int(SAMPLE_S * 1e9 * (0.5 + self.seed / 0x7fffffff))
+        return now() - max(0, late) // 1000
+
+    def busy(self, threads, cpu):
+        """How many threads used the CPU since the look before, and how much in us."""
+        self.program += cpu
+        self.looks += 1
+        if self.looks >= 10:
+            own, before = time.thread_time_ns(), self.own
+            part = (own - before) / 1000 / max(self.program, 1000)
+            at = min(SLOWEST, self.at * 5) if part > DEAR else max(AT_ONCE, self.at / 5) if part < CHEAP else self.at
+            if at != self.at:
+                self.give(False)
+                self.at = at
+            self.own, self.program, self.looks = own, 0, 0
+        if threads > 1:
+            self.alone = 0
+        else:
+            self.alone += 1
+        self.count()
+        self.give(self.alone >= ALONE)
+
+    def count(self):
+        """The CPU time of Python since the last call, and how much of it was while threads shared the GIL. By the clock of the process: with the interval of the program,
+        a look can come so late that the threads have ended, and then no look has their time. One thread at a time has the GIL, so it is at most the time that passed."""
+        t, used = clock(), time.process_time_ns()
+        part = min(t - self.seen[0], used - self.seen[1]) // 1000
+        self.seen = t, used
+        self.all += part
+        if self.alone < ALONE:
+            self.shared += part
+
+    def give(self, at_once):
+        has = sys.getswitchinterval()
+        if self.ours is None or has != self.ours:
+            self.theirs, self.ours = has, None  # the program has set it
+        if at_once and self.ours is None:
+            sys.setswitchinterval(self.at)
+            self.ours = sys.getswitchinterval()
+        elif not at_once and self.ours is not None:
+            sys.setswitchinterval(self.theirs + 5e-7)  # Python cuts it to whole us, so without the half it gets shorter each time
+            self.ours = None
+
+
 def sampler(wake, gone):
     me = _thread.get_ident()
+    turns = Turns()
+    turns.alone = ALONE
     try:
         try:
             cpu = thread_clock()
@@ -2634,19 +2740,13 @@ def sampler(wake, gone):
             rss = None
             gap(f'This Python cannot read its memory: {e!r}')
         lengths, unknown = VARS, set()
-        while not wake.acquire(True, SAMPLE_S):
-            if rss:
-                readings.extend((now(), rss()))
-            if lengths:
-                try:
-                    perfly_vars.look(now())
-                except Exception as e:
-                    lengths = False
-                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
-            frames = sys._current_frames()
+        turns.give(True)
+        while not wake.acquire(True, turns.wait()):
+            frames = sys._current_frames()  # first: what comes after can let the program go on
             unknown, had = {i for i in frames if i not in live and i != me}, unknown
             if unknown & had:  # not only one that starts now
                 perfly_vars.strange[0] = True
+            busy, due, spent = 0, turns.due(), 0
             for ident, f in frames.items():
                 ts = live.get(ident)
                 if ts is None or ident == me:
@@ -2658,25 +2758,51 @@ def sampler(wake, gone):
                         used = cpu(ident)
                     except OSError:
                         pass
-                before, ts.cpu = ts.cpu, used
-                since, ts.sampled = ts.sampled, t
+                own = ts.ours + (used * 1000 - ts.working if ts.working and used is not None else 0)
+                before, since = ts.cpu, ts.sampled
+                spent += used - before if used is not None and before is not None else 0
+                if ts.running and max(since, ts.t0) < due < t:  # what came after it is a part of the next look
+                    if used is not None and before is not None:
+                        used = before + (used - before) * (due - since) // (t - since)
+                    t = due
+                ts.cpu, ts.sampled = used, t
+                busy += used is None or before is not None and used - before > 100
                 if not ts.running or (ts.hide and not ts.loop):
+                    ts.told = own
                     continue
                 span = t - max(since, ts.t0)
                 if span <= 0:
                     continue
                 work = span if used is None or before is None else min(span, max(0, used - before))
                 s = stack(f)
-                if span - work < 1000:
-                    samples.extend((ts.tid, t, span, s, 0))
-                else:
-                    if work:
-                        samples.extend((ts.tid, t - (span - work), work, s, 0))
-                    samples.extend((ts.tid, t, span - work, s, 1))
+                idle = span - work if span - work >= 1000 else 0
+                # Our own work is told by the CPU clock and not by where the look fell: a look falls more often on a call that lets the GIL go.
+                mine = min(work, max(0, own - ts.told) // 1000)
+                ts.told += mine * 1000
+                if mine:
+                    ours.extend((ts.tid, t - idle, mine))
+                if span > idle + mine:
+                    samples.extend((ts.tid, t - idle - mine, span - idle - mine, s, 0))
+                if idle:
+                    samples.extend((ts.tid, t, idle, s, 1))
             del frames, f
+            turns.busy(busy, spent)
+            if rss:
+                readings.extend((now(), rss()))
+            if lengths:
+                try:
+                    perfly_vars.look(now())
+                except Exception as e:
+                    lengths = False
+                    gap(f'The lengths of variables are not read any more: {type(e).__name__}')
+            perfly_disk.poll(now())
     except Exception as e:
         gap(f'The sampler stopped: {e!r}')
     finally:
+        turns.give(False)
+        turns.count()
+        if turns.shared > 0.05 * turns.all:
+            gap('More than one thread used the CPU at the same time. There, the samples of Python lean to calls that let the GIL go, such as `os.urandom` or a read of a file, so these can have a larger share than is true.')
         gone.release()
 
 
@@ -2730,9 +2856,10 @@ def after_fork():
     tls = _thread._local()
     dumped = False
     START = now()
-    for a in (nodes, fixes, runs, holds, samples, pauses, readings, spans, roots, states, *messages.values()):
+    for a in (nodes, fixes, runs, holds, samples, ours, pauses, readings, spans, roots, states, *messages.values()):
         del a[:]
     perfly_vars.forget()
+    perfly_disk.forget()
     for d in (running, open_holds, live, pend, readers, infos, children, parents):
         d.clear()
     node_base[0] = next(node_ids)
@@ -2792,6 +2919,7 @@ def install():
     first_run()
     attempt('threading', hook_threading)
     attempt('time.sleep', hook_time)
+    attempt('The disk', perfly_disk.start, sys.modules[__name__])
     attempt('os', hook_os)
     attempt('signal', hook_signals)
     hooks = {}
@@ -2898,6 +3026,10 @@ def save(first):
 def write(unread):
     import json
     end = now()
+    try:
+        perfly_disk.stop(end)
+    except Exception as e:
+        gap(f'The disk: the last look at the files failed: {e!r}')
     if VARS and ram[0]:
         readings.extend((end, ram[0]()))  # the RAM at the moment of which the variables are read
     me = state()
@@ -2999,6 +3131,11 @@ def write(unread):
     for pid, (line, is_python) in children.items():
         if is_python and not any(os.path.exists(os.path.join(OUT, f'proc-{pid}.json{z}')) for z in ('', '.gz')):
             gap(f'The Python child {pid} left no recording: {line[:120]}')
+    try:
+        perfly_disk.write_file(OUT, os.getpid(), stack_of, at, root)
+    except Exception as e:
+        gap(f'The disk that this process took is not known: {e!r}')
+    gaps.update(perfly_disk.gaps)
     perfly_vars.stop()
     if perfly_vars.failed[0]:
         gap(f'Which event filled a variable is not known any more after an error: {perfly_vars.failed[0]}')
@@ -3016,6 +3153,7 @@ def write(unread):
         'spans': [{'name': s[0], 'root': root(s[1]), 'parent': -1, 'node': at.get(s[2], -1), 't0': s[3], 't1': s[4], 'attrs': s[5]} for s in spans],
         'samples': [{'thread': s[0], 't': s[1], 'us': s[2], 'stack': stack_of(s[3], s[4])} for s in out_samples],
         'memory': [{'thread': 0, 't': readings[i], 'rss': readings[i + 1], 'heap': -1, 'buffers': -1} for i in range(0, len(readings), 2)] if states else [],
+        'recorder': [{'thread': ours[i], 't': ours[i + 1], 'us': ours[i + 2]} for i in range(0, len(ours), 3)],
         'allocs': [],
         'frames': frames, 'stacks': out_stacks,
         **({'unread': True} if unread else {}),
