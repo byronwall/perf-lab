@@ -1,0 +1,13 @@
+$ perfly why --no-heap -- python3 children.py
+Cores: 1.6 busy on average and 2.1 at the most, of 11 (5 fast, 6 slow) [measured].
+  One core or less for 680 ms, 38% of the time. Then ran: compute (children.py:15) 335 ms, <module> (catalog.py:5) 179 ms, <module> (children.py:8) 39.8 ms [inferred].
+  5 × Python children.py job …: 2 at once at the most, for 1,749 ms. Of that: ran 80%, no free core 2%, fewer than 2 there 18%.
+    CPU 2,803 ms, 561 ms each: start of the process 9%, perfly's start 3%, imports 41% (patients/catalog.py 37%, Python's own 4%), own work 47% [sampled].
+    Each starts Python and imports again. One process that imports first and then forks for each job would save up to 1,116 ms of CPU [bound].
+
+$ perfly why --no-heap -- python3 disk.py shelf work
+Disk: up to 49.2 MB at 631 ms, 33.2 MB left at the end [measured]. It made 163 files and wrote 61.8 MB, and 28.6 MB of that went again.
+  Of the peak, 48.2 MB is copies of other files. A copy-on-write copy takes none of that until a file changes [bound].
+    at peak     wrote   deleted   files  by
+    16.1 MB   16.1 MB       0 B      40  copy_shelf (disk.py:15)  (Python disk.py shelf work 1)  [copies]
+    16.1 MB   16.1 MB       0 B      40  cp, started by main (disk.py:39)  (Python disk.py shelf work)  [copies]

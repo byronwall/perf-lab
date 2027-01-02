@@ -48,7 +48,7 @@ const values: Record<string, string> = {
   id: String(id), fix: f.id, total: one(total / 1000), cpu: one(L.cpu / 1000), behind: one(behind / 1000),
   barCpu: bar(spans.filter(s => s.g === 'work')), barAll: bar(spans),
   proofRows: [...rows].sort((x, y) => y.before - x.before).map(proofRow).join('\n'), edits: String(new Set(rows.map(x => x.name.split(':')[0])).size), results: String(rows.length), judged: String(judged.length), refused: String(rows.length - judged.length),
-  board: board.measures.map(boardRow).join('\n'), help: esc(help.trim()), finding: esc(finding),
+  board: board.measures.map(boardRow).join('\n'), help: esc(help.trim()), finding: esc(finding), command: esc(read('site/data/command.txt').trim()),
 };
 const fill = (t: string) => t.replace(/\{\{(\w+)\}\}/g, (_, k: string) => { if (!(k in values)) throw new Error(`no value for {{${k}}}`); return values[k]; });
 

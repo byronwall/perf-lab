@@ -15,11 +15,17 @@ No install: `npx perfly --help`. It needs macOS and Node 24.2 or later.
 3. Read one request, step by step: `npx perfly root DIR N`
 4. After a fix, record again and compare: `npx perfly compare BEFORE AFTER`
 
+For a command, such as a build or a test run: `npx perfly why --out DIR -- python3 app.py`. The lines `Cores` and `Disk` above the findings say how many cores it kept busy and why not more, what Python child processes of the same kind do again, how much disk it took, and which line wrote it. With `--json` these are `cores` and `disk`.
+
 Each number is measured, inferred or bound. A saving is a prediction from a replay of the recording. Time the change without the recorder before you quote a number.
 
 ## Example finding
 
 {{finding}}
+
+## Example: the cores and the disk of a command
+
+{{command}}
 
 ## Proof
 
