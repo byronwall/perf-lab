@@ -6,6 +6,7 @@
 import { CAUSE_TEXT, CAUSES, ledger, ms, type Analysis, type Cause, type Finding, type Seg } from './engine/index.ts';
 import type { Ledger } from './engine/ledger.ts';
 import { cpuTable } from './engine/cpu.ts';
+import { coresUse } from './cores.ts';
 import { disk } from './disk.ts';
 import { memory, size } from './memory.ts';
 import type { Meta } from './recording.ts';
@@ -56,7 +57,7 @@ export type Lost = {
   found: Two<{ id: string; title: string } | undefined>;
 };
 /** What the whole program used, all processes together: the median of the recordings of a side, and null where no recording has it. */
-export type Used = Pair & { key: 'time' | 'cpu' | 'ram' | 'disk' | 'copies' | 'left' | 'files'; v: Two<number | null>; /** Only for a time: if it is told. */ by?: string; /** Each recording, when a side has more than one. */ each?: Two<string[]>; /** What the number leaves out or counts too. */ note: string };
+export type Used = Pair & { key: 'time' | 'cpu' | 'cores' | 'work' | 'pace' | 'ram' | 'disk' | 'copies' | 'left' | 'files'; v: Two<number | null>; /** Only for a time: if it is told. */ by?: string; /** Each recording, when a side has more than one. */ each?: Two<string[]>; /** What the number leaves out or counts too. */ note: string };
 export type Told = 'yes' | 'more' | 'close';
 export type Comparison = {
   titles: Two<string>;
@@ -180,8 +181,8 @@ export function side(a: Analysis, joined = false): Side {
   for (const [name, k] of kinds) k.load = load(came.filter(x => x.name === name));
   // A program can end before the first sample falls. That is no CPU time in the samples, and not a recording that cannot tell.
   const sampled = threads.some(t => t.runtime === 'node' || t.runtime === 'python') && !meta.gaps.some(g => /CPU samples is not recorded|The sampler stopped/.test(g));
-  const pace = meta.pace ?? [], whole = outer.length === 1 && outer[0].kind === 'command' && outer[0].t1 >= 0 ? outer[0] : undefined, m = memory(a.rec), d = disk(a.rec), cpu = cpuTable(a.rec).sampled || (sampled ? 0 : undefined);
-  const used: Side['used'] = { ...(whole && { time: whole.t1 - whole.t0 }), ...(cpu !== undefined && { cpu }), ...(m.hasRam && { ram: m.peakRam(0, meta.end).v }), ...(d && { disk: d.peak.v, copies: d.copiedAtPeak, left: d.left, files: d.files }) };
+  const pace = meta.pace ?? [], whole = outer.length === 1 && outer[0].kind === 'command' && outer[0].t1 >= 0 ? outer[0] : undefined, m = memory(a.rec), d = disk(a.rec), c = coresUse(a), cpu = c?.cpu ?? (cpuTable(a.rec).sampled || (sampled ? 0 : undefined));
+  const used: Side['used'] = { ...(whole && { time: whole.t1 - whole.t0 }), ...(cpu !== undefined && { cpu }), ...(c && whole && { cores: c.mean }), ...(c?.instructions && { work: c.instructions, pace: c.instructions / c.cpu * 1e6 }), ...(m.hasRam && { ram: m.peakRam(0, meta.end).v }), ...(d && { disk: d.peak.v, copies: d.copiedAtPeak, left: d.left, files: d.files }) };
   return { title: meta.title, command: meta.command, machine: meta.machine, date: meta.date, noted: meta.noted ?? [], python: threads.some(t => t.runtime === 'python'), joined, pace: [sorted(pace.map(p => p[1])), sorted(pace.flatMap(p => p[2] ?? []))], load: load(came), ended: ends.length, shared, kinds, whole: whole?.name, used,
     found: a.findings().flatMap(f => { const key = f.minor ? undefined : about(a, f); return key === undefined ? [] : [{ key, id: f.id, title: f.title, us: sum(f.cost.map(c => c.us)) }]; }) };
 }
@@ -310,7 +311,10 @@ function merge(l: Side[]): Side {
 
 const USED: [Used['key'], string, (x: number) => string, string][] = [
   ['time', 'time', ms, 'from the start of the command to its end'],
-  ['cpu', 'CPU', ms, 'in the samples, all processes and threads added up: 0 when it ended before the first one'],
+  ['cpu', 'CPU', ms, 'all processes and threads added up, with the recorder. In an older recording it is from samples: 0 when it ended before the first one'],
+  ['cores', 'cores busy on average', x => x.toFixed(1), 'the CPU time by the time that it took'],
+  ['work', 'instructions', x => `${(x / 1e9).toFixed(1)} billion`, 'how much was computed, on any core, with the recorder'],
+  ['pace', 'instructions for each second of CPU', x => `${(x / 1e9).toFixed(1)} billion`, 'less on a slow core, and when many cores work or wait for memory'],
   ['ram', 'RAM at its peak', size, 'all processes together, with what the recorder keeps'],
   ['disk', 'disk at its peak', size, 'what the files hold alone, so a clone that shares its blocks is 0 B'],
   ['copies', 'of that, copies of files', size, 'a copy-on-write copy takes none of it until a file changes'],

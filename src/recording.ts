@@ -29,6 +29,7 @@ export type Recording = {
   /** What was on the heap at the end, for each process that has a snapshot. */
   kept: Kept[];
   /** The files that the command changed. Absent: the recorder did not look. */ disk?: Disk;
+  /** The processor over time, for each process. Absent in an older recording. */ cores?: Cores[];
 };
 
 export type Again = { cwd: string; args: string[] };
@@ -41,6 +42,12 @@ export type Meta = {
   /** Length of the recording. */
   end: Us;
   machine: string;
+  /** How many cores the machine has, and how many of them are the fast ones, when it has two kinds. */
+  cores?: { all: number; fast?: number };
+  /** The CPU time of all programs on the machine, counted from some time before. */
+  machineCpu?: [t: Us, us: Us][];
+  /** Services of the system that used the CPU while the command ran, and how many cores on average. They can have worked for any program. */
+  services?: { name: string; cores: number }[];
   /** For each process: its program, and what it noted. */
   noted?: ({ of: string } & Noted)[];
   /** What the recorder could not see: dropped events, a process without a recorder, a library it does not know. */
@@ -209,7 +216,11 @@ export type Known = 'measured' | 'inferred' | 'bound';
 /** What changes the speed of the same code. `by`: the runtime, its version and flags, and `light` when the recorder was in its light mode. `settings`: the variables that change the runtime, by name. A value that can be a path or a
  *  secret is not in them. `marks` tells two such values apart, by the name of the option or variable. An older recording has only `by`, or none. */
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
-export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder' | 'disk'> & Partial<Pick<Recording, 'recorder'>> & Noted & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; /** Its `disk-<pid>.json`, which `load.ts` puts here. */ disk?: DiskFile; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
+/** How much of the processor one process had. The numbers count from its start, in microseconds. */
+export type Cores = { pid: number; ppid?: number; /** When the system started it. The recorder begins later. */ born?: Us; t: Us[]; cpu: Us[];
+  /** How long its threads were ready to run and had no core, added up. Absent: the system does not tell. */ ready?: Us[];
+  /** The CPU time of the children that it waited for, and of theirs. */ kids?: Us; /** CPU time on fast cores. */ fast?: Us; instructions?: number; cycles?: number };
+export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder' | 'disk' | 'cores'> & Partial<Pick<Recording, 'recorder'>> & Noted & { cores?: Omit<Cores, 'pid'> } & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; /** Its `disk-<pid>.json`, which `load.ts` puts here. */ disk?: DiskFile; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];
   /** Python: the process that started it. */ ppid?: number;
   /** Python: see `unread` of Meta. */ unread?: boolean;
   /** Each message between processes: its size and checksum, the time, and the node that sent it or waited for it. A sent one also has the number of its pipe. */

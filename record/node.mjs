@@ -47,7 +47,7 @@ const like = (w, f) => Object.defineProperties(w, Object.getOwnPropertyDescripto
 const attempt = (what, f) => { try { f(); } catch (e) { gaps.push(`${what} is not recorded: ${e.message}`); } };
 
 // ---- the log ----
-const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15;
+const INIT = 0, BEFORE = 1, AFTER = 2, SETTLE = 3, ROOT = 4, END = 5, SPAN = 6, SPANEND = 7, ASK = 8, GRANT = 9, RELEASE = 10, ENTER = 11, LEAVE = 12, MEMORY = 13, HELD = 14, BACK = 15, CPU = 16;
 const CHUNK = W * 65536, log = [new Float64Array(CHUNK)];
 let buffers = log[0].byteLength; // our own, which the readings leave out
 let cur = log[0], at = 0, count = 0, on = false, writing = false, full = 0; // when the log was full: the recording ends there
@@ -335,7 +335,8 @@ function profile() { certificates(); session = new Session(); session.connect();
 
 // ---- memory: a reading (1 us) between two steps, when the last one is over 1 ms old. The collector's own numbers fill the time inside a long step. ----
 let readAt = -Infinity, reads = 0, collector;
-function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); put(HELD, m.heapTotal, 0, 0, t); if (t - lowAt > 500) { lowAt = t; low = [m.heapUsed, low[0]]; } else if (m.heapUsed < low[0]) low[0] = m.heapUsed; }
+let cpuAt = -Infinity; const cpuOf = () => { const { user, system } = process.cpuUsage(); return user + system; };
+function memory(t) { if (writing || t - readAt < (reads < 50_000 ? 1 : 20)) return; readAt = t; reads++; if (isMainThread && t - cpuAt > 20) { cpuAt = t; put(CPU, cpuOf(), 0, 0, t); } const m = process.memoryUsage(); put(MEMORY, m.rss, m.heapUsed, m.external - buffers, t); put(HELD, m.heapTotal, 0, 0, t); if (t - lowAt > 500) { lowAt = t; low = [m.heapUsed, low[0]]; } else if (m.heapUsed < low[0]) low[0] = m.heapUsed; }
 function heap() { collector = new GCProfiler(); collector.start(); if (LIGHT) return; sample(); sliceAt = now(); }
 
 /** Who makes objects, in slices, so that each allocation has a time range. V8 ends a slice with one full collection. It is ours, not the
@@ -407,7 +408,7 @@ const pauses = [], KIND = { 1: 'minor', 4: 'major', 8: 'incremental', 16: 'weak 
 let stopped = false; // by a signal: a server, or a command that somebody gave up on
 function finish(signal) {
   if (signal) notTheirs.set(executionAsyncId(), Infinity); // no listener of the program has this signal
-  if (writing || !on) return; readAt = -Infinity; memory(now()); writing = true; if (typeof signal === 'string') stopBy(signal);
+  if (writing || !on) return; readAt = cpuAt = -Infinity; memory(now()); writing = true; if (typeof signal === 'string') stopBy(signal);
   const end = full || now(), last = executionAsyncId(); clearTimeout(timer); files?.stop();
   attempt('The recording', () => {
     hook.disable();
@@ -486,7 +487,7 @@ function compact(nodes, runs, roots, spans) {
 }
 
 function build(end, last) {
-  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], recorder = [], readings = [], ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
+  const nodes = [], runs = [], byId = new Map(), T = 0, frames = [], stacks = [], samples = [], recorder = [], readings = [], cores = { ppid: process.ppid, t: [], cpu: [], born: us(0) }, ownAt = [], allocs = []; let taken = 0, begun = 0; // how many stacks and spans there are so far, and our own bytes at each reading
   const text = new Map(), frameIds = new Map(), stackIds = new Map(), home = import.meta.url, folder = u => new URL(u, home).href.replace('file://', ''), OURS = folder('.'), SDK = folder('../sdk/'), mine = f => frames[f].file.startsWith(OURS);
   // `begins`: this is the place where the function begins, and not a line of it that made a call. Two functions of a bundle can have one name.
   const frame = (name, file, line, col, begins = false) => {
@@ -562,6 +563,7 @@ function build(end, last) {
       case RELEASE: H[a].release = us(t); break;
       case MEMORY: ownAt.push(heldStacks * taken / (errors.length || 1) + heldSpans * begun / (spans.length || 1)); readings.push({ thread: T, t: us(t), rss: a, heap: b, buffers: x }); break;
       case HELD: readings.at(-1).held = a; break;
+      case CPU: cores.t.push(us(t)); cores.cpu.push(a); break;
     }
   }
   if (full) gaps.push(`The log was full after ${MOST / 1e6} million events. Nothing after ${Math.round(full - START).toLocaleString('en')} ms is recorded.`);
@@ -623,7 +625,7 @@ function build(end, last) {
   });
   const used = files?.file(s => ({ stack: S[s]?.stack ?? -1, node: S[s]?.node ?? -1, root: S[s]?.root ?? -1 })); if (used) { mkdirSync(OUT, { recursive: true }); writeFileSync(join(OUT, `disk-${ME}.json`), JSON.stringify(used)); }
   return { pid: process.pid, argv: process.argv, ...NOTED, start: us(START), end: us(end), gaps, parents: Object.fromEntries(R.map((r, i) => [i, r.kind === 'command' ? process.env.PERFLY_ROOT : roots[i]?.parent]).filter(x => x[1])),
-    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder };
+    threads: [{ name: isMainThread ? 'main' : `worker ${threadId}`, pid: process.pid, runtime: 'node', loop: true }], roots: R, nodes, runs, resources, holds: H, pauses: gcs, memory: readings, ...(isMainThread && { cores }), allocs, spans: S.map(s => (s.t1 < 0 ? { ...s, t1: us(end), open: true } : s)), frames, stacks, samples, recorder };
 }
 
 if (OUT) {
