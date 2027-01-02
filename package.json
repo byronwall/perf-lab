@@ -1,6 +1,6 @@
 {
   "name": "perfly",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Says what every request, click or command waited for, and what a fix would save.",
   "keywords": [
     "performance",
