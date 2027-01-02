@@ -3,7 +3,7 @@ import { bar } from '../bar.ts';
 import { For, Show, type JSX } from 'solid-js';
 import { render } from 'solid-js/web';
 import { CAUSE_TEXT, ms, type Cause } from '../../../src/engine/index.ts';
-import { endsNote, NOT_WHY, partOf, sayPair, timeOf, type Change, type Comparison } from '../../../src/compare.ts';
+import { barsOf, endsNote, NOT_WHY, partOf, sayNow, sayPair, sayWas, timeOf, type Change, type Comparison } from '../../../src/compare.ts';
 import type { Picture } from '../shape.ts';
 import { count, many, noun, tidy } from '../data.ts';
 import { colorOf, flipTheme, GROUP_OF, GROUP_TEXT, GROUPS, P, theme } from '../look.ts';
@@ -31,21 +31,30 @@ function ChangeCard(p: { d: Extract<Picture, { of: 'change' }> }) {
     <T x={L} y={96} s={sized(t, R - L, 34, 22)} w={600}>{fit(t, R - L, sized(t, R - L, 34, 22), 600)}</T>
     <Show when={x}>{x => <Body x={x()} c={c} />}</Show><Foot d={p.d} /></>;
 }
+/** Two bars for each measure of the whole program. Each pair has a scale of its own, from 0. */
+function Measures(p: { c: Comparison; y: number }) {
+  const l = barsOf(p.c), w = (R - L - 32 * (l.length - 1)) / l.length, copies = p.c.used.find(u => u.key === 'copies');
+  const sub = (k: string) => k === 'cpu' ? 'all processes and threads' : k === 'ram' ? 'all processes, with the recorder' : k === 'disk' ? copies ? `copies of files in it: ${sayWas(copies)} → ${sayNow(copies)}` : 'what the files hold alone' : 'start to end of the command';
+  return <For each={l}>{(u, i) => { const x = L + i() * (w + 32), top = Math.max(1, ...u.v.map(v => v ?? 0)), room = w - 92, Row = (q: { i: 0 | 1 }) => { const v = u.v[q.i], y = p.y + 34 + q.i * 36, bw = v === null ? 0 : Math.max(2, v / top * room); return <><rect x={x} y={y} width={bw} height="26" rx="2" fill={q.i ? P().muted : P().busy} /><T x={x + bw + 8} y={y + 19} s={16} w={q.i ? 600 : 400} c={q.i ? P().ink : P().subtle}>{q.i ? sayNow(u) : sayWas(u)}</T></>; };
+    return <><T x={x} y={p.y + 16} s={15} w={600}>{u.what[0].toUpperCase() + u.what.slice(1)}</T><Row i={0} /><Row i={1} /><T x={x} y={p.y + 128} s={12} c={P().subtle}>{fit(sub(u.key), w, 12)}</T></>; }}</For>;
+}
 function Body(p: { x: Change; c: Comparison }) {
   const x = p.x, c = p.c, was = x.ok[0] ? timeOf(x, 'p50', 0) : x.failed[0] ? 'failed' : x.open[0] ? 'no end' : 'not there', now = x.ok[1] ? timeOf(x, 'p50', 1) : x.failed[1] ? 'failed' : x.open[1] ? 'no end' : 'not there', x1 = L + width(was, 54, 600) + 22, x2 = x1 + 62, x3 = x2 + width(now, 54, 600) + 22;
   const side = [L, L + 70], PW = R - side[1], s = logScale([x], PW, 8, 90), py = 212, ph = 156, b0 = py + ph;
   const all = x.ran[0] === x.ran[1] ? many(x.ran[0], noun(1)).replace(/^1 /, 'one ') : `${count(x.ran[0])} → ${count(x.ran[1])} ${noun()}`, ends = endsNote(x), n = fit(ends ? `${all}, ${ends}` : `${Math.max(...x.ok) > 1 ? 'median of ' : ''}${all}`, R - x3, 14);
+  // One time for each recording is no spread to draw, so the picture has what the whole program used. Else it is one line of text.
+  const few = x.ok.every((n, i) => n <= c.recordings[i]) && barsOf(c).length > 1, whole = few ? '' : barsOf(c).filter(u => u.key !== 'time').map(sayPair).join(', ');
   const big = (k: Change['causes'][number]) => Math.max(k.was ?? 0, k.now ?? 0);
   const top = Math.max(1, ...x.mean.map(m => m ?? 0)), BW = 400, by0 = b0 + 76, parts = [...x.causes].sort((a, b) => GROUPS.indexOf(GROUP_OF[a.cause]) - GROUPS.indexOf(GROUP_OF[b.cause]) || big(b) - big(a));
   const Bar = (q: { i: 0 | 1; y: number }) => { let at = side[1]; const all = parts.map(k => { const w = ((q.i ? k.now : k.was) ?? 0) / top * BW, r = { x: at, w, c: k.cause }; at += w; return r; }); return <Show when={x.ok[q.i]}><For each={all.filter(r => r.w > 0.2)}>{r => <rect x={r.x} y={q.y} width={Math.max(0.6, r.w - (r.w > 3 ? 1 : 0))} height="18" fill={colorOf(r.c)} />}</For><T x={at + 8} y={q.y + 14} s={14} w={q.i ? 600 : 400} c={q.i ? P().ink : P().subtle}>{timeOf(x, 'mean', q.i)}</T></Show>; };
   const key = x.causes.filter(k => big(k) >= top * 0.03).slice(0, 4), RX = 680, RW = R - RX;
   // The page has all of it. Here is what the picture must not leave out: how far the machine goes, the calls, and that something else was not the same.
-  const said = [x.machine ? `Machine alone: ${x.machine.map(ms).join(' to ')}, an estimate.` : c.pace ? '' : 'The machine was not measured.', x.calls.length ? `Calls seen for each ${noun(1)}: ${x.calls.map(sayPair).join(', ')}.` : '', c.differs.length ? `Also not the same: ${c.differs.map(d => d.what).join(', ')}.` : '', ...c.more.map(m => `${m}.`)].filter(Boolean).map(t => wrap(t, RW, 13, 400, 2)).reduce((l, t) => l.length + t.length <= 6 ? [...l, ...t] : l, []);
+  const said = [x.machine ? `Machine alone: ${x.machine.map(ms).join(' to ')}, an estimate.` : c.pace ? '' : 'The machine was not measured.', x.calls.length ? `Calls seen for each ${noun(1)}: ${x.calls.map(sayPair).join(', ')}.` : '', c.differs.length ? `Also not the same: ${c.differs.map(d => d.what).join(', ')}.` : '', whole && `The whole program: ${whole}.`, ...c.more.map(m => `${m}.`)].filter(Boolean).map(t => wrap(t, RW, 13, 400, 2)).reduce((l, t) => l.length + t.length <= 6 ? [...l, ...t] : l, []);
   return <><T x={L} y={160} s={54} w={600} c={P().subtle}>{was}</T><path d={`M${x1} 142h34m-11 -10l11 10l-11 10`} fill="none" stroke={P().subtle} stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" />
     <T x={x2 - 10} y={160} s={54} w={600} >{now}</T><T x={x3} y={158} s={14} c={P().muted}>{n}</T>
-    <T x={side[0]} y={py + ph / 2 - 26} s={14} c={P().subtle}>Before</T><T x={side[0]} y={py + ph / 2 + 36} s={14} w={600}>After</T>
+    <Show when={!few} fallback={<Measures c={c} y={py} />}><T x={side[0]} y={py + ph / 2 - 26} s={14} c={P().subtle}>Before</T><T x={side[0]} y={py + ph / 2 + 36} s={14} w={600}>After</T>
     <g transform={`translate(${side[1]},${py})`}><Spread x={x} s={s} h={ph} least={7} r={8} /></g><g transform={`translate(${side[1]},${b0})`} font-family={SANS}><AxisText s={s} y={18} size={12} /></g>
-    <Show when={x.machine}><rect x={R - width('where the machine alone would put the median, an estimate', 12) - 24} y={b0 + 26} width="16" height="10" rx="2" fill={P().band} /><T x={R} y={b0 + 35} s={12} c={P().subtle} end>where the machine alone would put the median, an estimate</T></Show>
+    <Show when={x.machine}><rect x={R - width('where the machine alone would put the median, an estimate', 12) - 24} y={b0 + 26} width="16" height="10" rx="2" fill={P().band} /><T x={R} y={b0 + 35} s={12} c={P().subtle} end>where the machine alone would put the median, an estimate</T></Show></Show>
     <T x={L} y={by0 - 14} s={13} c={P().subtle}>{`Where ${Math.max(...x.ok) > 1 ? 'a mean ' : 'the '}${noun(1)} spends its time`}</T><T x={L} y={by0 + 14} s={14} c={P().subtle}>Before</T><T x={L} y={by0 + 38} s={14} w={600}>After</T><Bar i={0} y={by0} /><Bar i={1} y={by0 + 24} />
     <For each={key}>{(k, i) => { const kx = L + i() % 2 * 300, ky = by0 + 70 + Math.floor(i() / 2) * 21; return <><rect x={kx} y={ky - 9} width="9" height="9" rx="2" fill={colorOf(k.cause)} /><T x={kx + 16} y={ky} s={13} c={P().muted}>{`${CAUSE_TEXT[k.cause]} ${partOf(k.was)} → ${partOf(k.now)}`}</T></>; }}</For>
     <T x={RX} y={by0 - 14} s={13} c={P().subtle}>{fit(`${NOT_WHY}.`, RW, 13)}</T><For each={said}>{(t, i) => <T x={RX} y={by0 + 8 + i() * 19} s={13}>{t}</T>}</For></>;

@@ -2,7 +2,7 @@
 import { createMemo, createSignal, For, onCleanup, Show } from 'solid-js';
 import { count, data, ms, noun, ordered } from '../data.ts';
 import { CAUSE_TEXT } from '../../../src/engine/index.ts';
-import { costOf, countsOf, endsNote, movedOf, NOTHING, partOf, sayNow, sayPair, sayWas, signed, timeOf, type Change, type Lost, type Pair } from '../../../src/compare.ts';
+import { barsOf, costOf, countsOf, endsNote, movedOf, NOTHING, partOf, sayNow, sayPair, sayWas, signed, timeOf, type Change, type Lost, type Pair } from '../../../src/compare.ts';
 import { colorOf, P } from '../look.ts';
 import { at, go } from '../state.ts';
 import { Axis, bars, logScale, Spread, type Scale } from '../dots.tsx';
@@ -29,6 +29,8 @@ export default function Compare() {
   return <div class="cmp" ref={box} onKeyDown={keys}>
     <div class="cmplead"><h1 class="wrap">{C().title}</h1><Show when={C().more.length}><p>{C().more.map(m => `${m}.`).join(' ')}</p></Show><Show when={C().ask}>{t => <p>{t()}</p>}</Show><p class="sub">{C().limits}</p></div>
     <p class="flagged">Machine: {C().machine}</p>
+    <Show when={C().used.length}><section class="cmplost cmpused"><Head t="What the whole program used" sub="before above after" /><For each={C().used}>{u => { const top = Math.max(1, ...(u.key === 'copies' ? barsOf(C()).find(b => b.key === 'disk') ?? u : u).v.map(v => v ?? 0)); return <div class="lostrow usedrow"><span>{u.what[0].toUpperCase() + u.what.slice(1)}</span><span class="sub wrap">{u.by ?? u.note}</span>
+      <span class="pairbar"><i style={{ width: `${(u.v[0] ?? 0) / top * 100}%`, background: P().busy }} /><i style={{ width: `${(u.v[1] ?? 0) / top * 100}%`, background: P().muted }} /></span><span class="num r"><span class="sub">{sayWas(u)}</span> → <b>{sayNow(u)}</b></span></div>; }}</For></section></Show>
     <section class="cmpother"><Head t="Not the same in the two recordings, beside the times" n={C().differs.length} /><Some of={C().differs} most={4}>{d => <div><span class="sub wrap">{d.what}</span><span class="wrap num">{d.text}</span></div>}</Some>
       <Show when={!C().differs.length}><p class="sub">{NOTHING[0].toUpperCase() + NOTHING.slice(1)}.</p></Show></section>
     <Show when={w() > 0}>

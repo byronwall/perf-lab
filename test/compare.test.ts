@@ -189,3 +189,28 @@ test('compare: the commands of the text for an agent record the same program aga
     }
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('compare: a command has its time first, also with other arguments, and what the whole program used beside it', () => {
+  const MB = 1e6, run = (name: string, code: number, held?: [bytes: number, from?: string][]) => {
+    const a = program([{ name, t: 0, code, exit: 0 }, { name: 'job', t: 1, code: 0, db: 3, parent: 0 }]);
+    if (held) a.rec.disk = { ops: [...held.map(([bytes, from], i) => ({ op: 'put' as const, t: ms(i), path: `/work/${i}`, ino: i + 1, bytes, from, stack: -1, node: -1, root: 0, pid: 1 })), { op: 'drop', t: ms(9), path: '/work/0', ino: 1, bytes: held[0][0], stack: -1, node: -1, root: 0, pid: 1 }], gone: [], free: [], took: 0 };
+    return a;
+  };
+  const c = compare(run('shop check full', 60, [[40 * MB, '/shelf/0'], [2 * MB]]), run('shop check clone', 50, [[0, '/shelf/0'], [2 * MB]])), used = (x: typeof c) => x.used.map(u => [u.key, u.was, u.now]);
+  assert.deepEqual([c.title, c.first, c.more[0]], ['The command: it took 60 ms, then 50 ms (needs more recordings)', 'The command', 'At its peak the program had 42 MB on the disk, then 2.0 MB. Of that, 40 MB was copies of other files, then 0 B']);
+  assert.deepEqual(used(c), [['time', '60 ms', '50 ms'], ['disk', '42 MB', '2.0 MB'], ['copies', '40 MB', '0 B'], ['left', '2.0 MB', '2.0 MB'], ['files', '2', '2']]);
+  assert.match(compareText(c), /disk at its peak\s+42 MB → 2.0 MB\n/);
+  // A recording from before perfly looked at files: not measured, and not 0.
+  const old = compare(run('shop', 60), run('shop', 50, [[2 * MB]])); assert.deepEqual([old.changes[0].name, used(old)[1], old.more[0].slice(0, 8)], ['shop', ['disk', null, '2.0 MB'], 'Not told']);
+  // Events that come from outside: no time of the whole.
+  assert.deepEqual(used(compare(program(every(10, { code: 5 })), program(every(10, { code: 5 })))), []);
+});
+
+test('compare: a recording in which no CPU sample fell has 0 ms, one without a profile has no number, and a few samples are no change', () => {
+  const run = (t: number, cpu: number, gap = '') => { const b = builder(), r = b.root('shop', t, t + 50), n = b.entry(r, t), stack = b.frame('count'); b.run(n, t, t + 50); Object.assign(b.rec.roots[r], { kind: 'command', first: n, last: n });
+    b.rec.meta.date = new Date(1.8e12 + t).toISOString(); if (gap) b.rec.meta.gaps.push(gap); if (cpu) b.rec.samples.push({ thread: 0, t: ms(t + cpu), us: ms(cpu), stack }); return analyze(b.done()); };
+  const cpu = (before: [number, string?][], after: [number, string?][]) => compare(before.map(([c, g], i) => run(i * 200, c, g)), after.map(([c, g], i) => run(i * 200 + 100, c, g))).used.find(u => u.key === 'cpu');
+  const some = cpu([[1.6], [1.1], [1.1]], [[3.2], [0], [0]])!; assert.deepEqual([some.was, some.now, some.by, some.each], ['1.1 ms', '0 ms', 'too close to tell', [['1.6 ms', '1.1 ms', '1.1 ms'], ['3.2 ms', '0 ms', '0 ms']]]);
+  assert.equal(cpu([[0], [0], [0]], [[1.1], [1.2], [1.3]])!.by, 'too close to tell'); assert.equal(cpu([[40], [41], [42]], [[20], [21], [22]])!.by, '49% less');
+  const lost = cpu([[30], [31], [32]], [[30], [0, 'CPU samples is not recorded: no session'], [32]])!; assert.deepEqual([lost.each![1], lost.by], [['30 ms', '32 ms'], 'needs more recordings']);
+});
