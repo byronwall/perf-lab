@@ -2,6 +2,7 @@
  *  The page and the terminal both use this. */
 import type { Cores, Id, Recording, Us } from './recording.ts';
 import { frameText, offCpu, site } from './engine/graph.ts';
+import { common } from './engine/whole.ts';
 import { CAUSE_TEXT, ms, type Analysis, type Cause } from './engine/index.ts';
 
 /** What a count that only grows was at a time. */
@@ -38,8 +39,6 @@ function processes(a: Analysis): Process[] {
   const kind = (i: Id): string => { let k = kinds.get(i); if (k === undefined) { kinds.set(i, ''); const r = rec.roots[i]; kinds.set(i, k = `${r.parent >= 0 ? `${kind(r.parent)} > ` : ''}${program(r.name)}`); } return k; };
   return (rec.cores ?? []).flatMap(c => { const root = by.get(c.pid); return root === undefined || !c.t.length ? [] : [{ c, root, name: rec.roots[root].name, kind: kind(root), t0: Math.max(0, c.born ?? c.t[0]), t1: c.t.at(-1)! }]; });
 }
-/** What the names have in common, in whole words. */
-function common(names: string[]): string { let w = names[0].split(' '); for (const n of names) { const v = n.split(' '); let i = 0; while (i < w.length && w[i] === v[i]) i++; w = w.slice(0, i); } return w.length === names[0].split(' ').length ? names[0] : `${w.join(' ')} …`; }
 const last = (c: Cores, v: Us[] | undefined) => v?.at(-1) ?? 0;
 
 function crews(a: Analysis, all: Process[]): Crew[] {

@@ -15,6 +15,7 @@ export type Calls = Place & {
   /** How many began while another of them was open. */ overlap: number;
   /** Python tells of each wait for a program, not of its start. */ waits: boolean;
   /** The root whose code asks, when `where` is ''. */ by: string;
+  /** The processes that asked, when one of them is not the command itself. `own`: the command itself is one too. */ inside?: { name: string; n: number; own: boolean };
 };
 /** `code`: of the time in the samples, `sampled`, in which code ran or a call blocked its thread. `unnamed`: the part with no code of the user. */
 export type Whole = { end: Us; sampled: Us; unnamed: Us; code: Place[]; files: Calls[]; commands: Calls[] };
@@ -40,6 +41,8 @@ function code(rec: Recording, same: Id[], stack: Id): { at: Id; from: Id; ours: 
   }
   return { at, from: -1, ours: false };
 }
+/** What the names have in common, in whole words. */
+export function common(names: string[]): string { let w = names[0].split(' '); for (const n of names) { const v = n.split(' '); let i = 0; while (i < w.length && w[i] === v[i]) i++; w = w.slice(0, i); } return w.length === names[0].split(' ').length ? names[0] : `${w.join(' ')} …`; }
 const most = <K>(m: Map<K, Us>): K => [...m].reduce((a, b) => b[1] > a[1] ? b : a)[0];
 /** The time in which at least one of these was open, and how many began while another was. */
 function union(open: [Us, Us][]) {
@@ -73,21 +76,25 @@ export function whole(g: Graph): Whole {
     const i = s.attrs.io === 'child' ? l.findLast(i => of(i) && rec.nodes[i].init <= s.t0 && rec.nodes[i].io!.detail === s.name) : l[after(l, s.t0)];
     return i === undefined || !of(i) || (s.attrs.io === 'fs' && rec.nodes[i].init > Math.min(until, s.t1)) ? -1 : rec.nodes[i].stack;
   };
+  const threadOf = new Map<Id, Id>(), command = new Map<number, string>(); for (const r of rec.runs) if (!threadOf.has(r.node)) threadOf.set(r.node, r.thread);
+  const pidOf = (node: Id, root: Id) => rec.threads[threadOf.get(node) ?? threadOf.get(rec.roots[root]?.first) ?? -1]?.pid;
+  let itself: number | undefined; for (const r of rec.roots) if (r.kind === 'command') { const pid = pidOf(r.first, -1); if (pid !== undefined && !command.has(pid)) command.set(pid, r.name); if (r.parent < 0) itself ??= pid; }
+  const inside = (pids: Set<number>): Calls['inside'] => { const names = [...pids].filter(p => p !== itself).map(p => command.get(p) ?? ''); return names.length && !names.includes('') && itself !== undefined ? { name: common(names), n: names.length, own: pids.has(itself) } : undefined; };
   const calls = (kind: string): Calls[] => {
     const own = rec.spans.filter(s => s.attrs.io === kind), next = new Map<Id, Us>(), until = own.map(() => Infinity);
     for (let i = own.length - 1; i >= 0; i--) { until[i] = next.get(own[i].node) ?? Infinity; next.set(own[i].node, own[i].t0); }
-    const by = new Map<string, { at: Id; from: Map<Id, [Us, Us][]>; what: string; by: string; waits: boolean; open: [Us, Us][]; names: Set<string>; cut: boolean }>();
-    const put = (name: string, t0: Us, t1: Us, root: Id, stack: Id, waits: boolean) => {
+    const by = new Map<string, { at: Id; from: Map<Id, [Us, Us][]>; what: string; by: string; waits: boolean; open: [Us, Us][]; names: Set<string>; pids: Set<number>; cut: boolean }>();
+    const put = (name: string, t0: Us, t1: Us, root: Id, node: Id, stack: Id, waits: boolean) => {
       const c = code(rec, same, stack), f = rec.frames[c.at], what = name.split(' ')[0].split('/').pop()!, owner = f || root < 0 ? '' : rec.roots[root].name, k = [what, f?.file, f?.name, f?.line, owner, waits].join('\n');
-      let e = by.get(k); if (!e) by.set(k, e = { at: c.at, from: new Map(), what, by: owner, waits, open: [], names: new Set(), cut: false });
-      e.open.push([t0, t1]); e.names.add(name); const l = e.from.get(c.from); if (l) l.push([t0, t1]); else e.from.set(c.from, [[t0, t1]]); if (name.length >= LONGEST) e.cut = true;
+      let e = by.get(k); if (!e) by.set(k, e = { at: c.at, from: new Map(), what, by: owner, waits, open: [], names: new Set(), pids: new Set(), cut: false });
+      e.open.push([t0, t1]); e.names.add(name); const pid = pidOf(node, root); if (pid !== undefined) e.pids.add(pid); const l = e.from.get(c.from); if (l) l.push([t0, t1]); else e.from.set(c.from, [[t0, t1]]); if (name.length >= LONGEST) e.cut = true;
     };
-    for (const n of rec.nodes) if (kind === 'child' && n.type === 'subprocess' && n.io?.done !== undefined && n.io.done >= n.init) put(n.io.detail, n.init, n.io.done, n.root, n.stack, true);
+    for (const n of rec.nodes) if (kind === 'child' && n.type === 'subprocess' && n.io?.done !== undefined && n.io.done >= n.init) put(n.io.detail, n.init, n.io.done, n.root, n.creator, n.stack, true);
     // In an older recording a call has no stack of its own, and one that blocks makes no node, so its line is not known.
-    own.forEach((s, i) => put(s.name, s.t0, s.t1, s.root, s.stack ?? (/^\w+Sync /.test(s.name) ? -1 : stackAt(s, until[i])), false));
-    return [...by.values()].map(({ at, from, open, names, cut, ...e }) => {
-      const { us, overlap } = union(open);
-      return { ...place(at, new Map([...from].map(([k, l]) => [k, union(l).us])), us), ...e, calls: open.length, ...(cut ? {} : { different: names.size }), overlap, us, share: us / (end || 1) };
+    own.forEach((s, i) => put(s.name, s.t0, s.t1, s.root, s.node, s.stack ?? (/^\w+Sync /.test(s.name) ? -1 : stackAt(s, until[i])), false));
+    return [...by.values()].map(({ at, from, open, names, pids, cut, ...e }) => {
+      const { us, overlap } = union(open), asked = inside(pids);
+      return { ...place(at, new Map([...from].map(([k, l]) => [k, union(l).us])), us), ...e, ...(asked && { inside: asked }), calls: open.length, ...(cut ? {} : { different: names.size }), overlap, us, share: us / (end || 1) };
     }).sort((a, b) => b.us - a.us);
   };
   const rows = [...fns.values()].map(e => {
