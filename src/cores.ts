@@ -25,7 +25,7 @@ export function coreBins(rec: Recording, t0: Us, t1: Us, n: number) {
 }
 
 /** Processes of one program that one kind of process started. */
-export type Crew = { name: string; roots: Id[]; /** The most that were there at once. */ most: number; /** How long at least one of them was there. */ span: Us;
+export type Crew = { name: string; roots: Id[]; pids: number[]; cores: Cores[]; /** The most that were there at once. */ most: number; /** How long at least one of them was there. */ span: Us;
   cpu: Us; wall: Us; ready?: Us; /** What they waited for beside a core, by cause. */ waits: [Cause, Us][];
   /** One of them used more than one core, so its waits are not the rest of its time. */ wide: boolean };
 type Process = { c: Cores; root: Id; name: string; kind: string; t0: Us; t1: Us };
@@ -48,7 +48,7 @@ function crews(a: Analysis, all: Process[]): Crew[] {
     const edges = l.flatMap(p => [[p.t0, 1], [p.t1, -1]]).sort((x, y) => x[0] - y[0] || x[1] - y[1]); let now = 0, most = 0, span = 0, since = 0;
     for (const [t, d] of edges) { if (!now) since = t; now += d; most = Math.max(most, now); if (!now) span += t - since; }
     const waits = new Map<Cause, Us>(); for (const p of l) for (const [k, us] of Object.entries(a.ledger(p.root).totals) as [Cause, Us][]) if (!['run', 'self', 'gc', 'recorder'].includes(k)) waits.set(k, (waits.get(k) ?? 0) + us);
-    return { name: common(l.map(p => p.name)), roots: l.map(p => p.root), most, span, cpu: l.reduce((s, p) => s + last(p.c, p.c.cpu), 0), wall: l.reduce((s, p) => s + p.t1 - p.t0, 0), ready: l.every(p => p.c.ready) ? l.reduce((s, p) => s + last(p.c, p.c.ready), 0) : undefined,
+    return { name: common(l.map(p => p.name)), roots: l.map(p => p.root), pids: l.map(p => p.c.pid), cores: l.map(p => p.c), most, span, cpu: l.reduce((s, p) => s + last(p.c, p.c.cpu), 0), wall: l.reduce((s, p) => s + p.t1 - p.t0, 0), ready: l.every(p => p.c.ready) ? l.reduce((s, p) => s + last(p.c, p.c.ready), 0) : undefined,
       waits: [...waits].sort((x, y) => y[1] - x[1]), wide: l.some(p => last(p.c, p.c.cpu) > 1.1 * (p.t1 - p.t0)) };
   }).sort((x, y) => y.cpu - x.cpu);
 }

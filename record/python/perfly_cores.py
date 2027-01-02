@@ -14,6 +14,7 @@ rows = array('q')  # time, CPU, wait for a core (-1: not known), in us
 step = [STEP]
 last = [0]
 call = [None]
+before = [0]
 WIDTH = 3
 USER, SYSTEM, BORN, INSTRUCTIONS, CYCLES, RUNNABLE, FAST_USER, FAST_SYSTEM = 2, 3, 10, 31, 32, 36, 38, 39  # places in rusage_info_v6, in words of 8 bytes
 
@@ -59,18 +60,19 @@ def look(t, always=False):
         step[0] *= 2
 
 
-def start(t):
-    """Also in a process after a fork: its counters begin at 0."""
+def start(t, used=None):
+    """Also in a process after a fork: its counters begin at 0. `used`: the CPU time before the recorder began to load."""
     del rows[:]
     step[0] = STEP
     call[0] = counters()
     look(t, True)
+    before[0] = rows[1] if used is None else min(used, rows[1])
 
 
 def result(t, clock_offset):
     """All of it, for the file of the process. `clock_offset`: from the clock of `perf_counter_ns` to the epoch, in ns."""
     look(t, True)
-    out = {'t': list(rows[0::WIDTH]), 'cpu': list(rows[1::WIDTH])}
+    out = {'t': list(rows[0::WIDTH]), 'cpu': list(rows[1::WIDTH]), 'before': before[0]}
     kids = os.times()
     out['kids'] = int((kids.children_user + kids.children_system) * 1e6)
     if call[0]:

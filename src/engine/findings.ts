@@ -323,7 +323,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   const where = (n: Id) => placeOf(g, n);
   const mid = (t: string) => t.length <= 120 ? t : `${t.slice(0, 70)} … ${t.slice(-45)}`; // a long command or path keeps its two ends
   /** A wait of a native program: a thread does no work in it, and not only the request. */
-  const native = (s: Seg) => { const r = firstRun(g, s.node); return r >= 0 && rec.threads[runs[r].thread]?.runtime === 'native'; };
+  const ranOn = (s: Seg) => { const r = firstRun(g, s.node); return r >= 0 ? rec.threads[runs[r].thread]?.runtime : undefined; }, native = (s: Seg) => ranOn(s) === 'native', inPython = (s: Seg) => ranOn(s) === 'python';
   const call = (s: Seg) => native(s) && s.cause === 'io' ? 'wait' : `${CAUSE_TEXT[s.cause]} call`;
   const what = (n: Id) => mid((g.spanOf.has(n) ? rec.spans[g.spanOf.get(n)!].name : '') || nodes[n].io?.detail || '') || where(n) || (RUNTIME.test(nodes[n].type) ? `a ${CAUSE_TEXT[waitCause(g, n)]} call with no name` : nodes[n].type);
   /** What a recorded root that answered a call did, in a few words. */
@@ -513,7 +513,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 
   /** The pieces with none twice: two waits of one request can be behind the same run. */
   const uniq = (l: [Id, Us, Us, Id][]) => { const o = [...l].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); let k = 0; for (const w of o) { const e = o[k - 1]; if (k && e[0] === w[0] && w[1] < e[2]) { if (w[2] > e[2]) o[k++] = [w[0], e[2], w[2], w[3]]; } else o[k++] = w; } o.length = k; return o; };
-  const out: Finding[] = [], tenth = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, number>(); // doubt: the share of the time that is on the path only by a guess
+  const out: Finding[] = [], tenth = new Set<Finding>(), waiters = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, number>(); // doubt: the share of the time that is on the path only by a guess
   // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
@@ -696,6 +696,11 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         const python = rec.threads[s.thread].runtime === 'python', wait = blocked(g, s.thread, whole && !python ? 0 : a, whole && !python ? rec.meta.end : b);
         if (wait && wait.us >= 0.05 * top.us) ev(`The thread waited for ${ms(wait.us)} in ${wait.where}. That is in this time, and it is not CPU time.`);
         f.next = wait && wait.us > (first?.us ?? fn?.us ?? 0) ? `Shorten the wait in ${wait.where}. The thread does no work there for ${ms(wait.us)}.` : !whole && narrow || (first ? advice(first) : narrow || few);
+        // A child that only waits, such as for a line from its parent, holds nobody up. Less code in it saves nothing.
+        if (python && whole && roots[ex].parent >= 0 && wait && wait.us >= 0.9 * top.us) {
+          f.title = `${name} only waits: ${ms(wait.us)} of ${ms(E)} in ${wait.where}.`; f.how = 'The samples say that the thread had no CPU. No record says what it waited for.';
+          f.change = undefined; tenth.delete(f); waiters.add(f); f.saving.text = 'Not known. Less code in it saves nothing.'; f.next = `Look at what ${wait.where} waits for, if something waits for this process.`;
+        }
         break;
       }
       case 'serial-awaits': {
@@ -708,7 +713,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.change = rootIds.map(r => ({ parallel: x.nodes.get(r)! }));
         f.saving.text = `${ms(top.us)} on this request, if the steps start together and are independent.`;
         f.limits = `The longest step: ${ms(Math.max(...d))}.`;
-        f.next = `Start them together${native(s) ? ', each on its own thread or task' : ' with Promise.all'}, if no step needs the result of another.`;
+        f.next = `Start them together${native(s) ? ', each on its own thread or task' : inPython(s) ? ', such as with asyncio.gather or in a pool of threads' : ' with Promise.all'}, if no step needs the result of another.`;
         break;
       }
       case 'slow-branch': {
@@ -797,6 +802,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
       }
     }
     // Nothing says that this code or call can be faster, so the saving is given for each 10%. It ranks as if half could go.
+    if (waiters.has(f)) f.saving.us = f.saving.worst = 0;
     if (tenth.has(f)) { f.saving.us = x.total / 10; f.saving.worst = top.us / 10; }
     f.weight = tenth.has(f) || x.kind === 'gc' ? x.total / 2 : f.saving.us; // no fix takes all of the code or all of the pauses away: they rank by the same part
     const up = roots[ex].parent ?? -1;

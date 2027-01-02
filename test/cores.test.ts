@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { steps } from '../src/children.ts';
 import { coreBins, coresUse, crewParts, fewText, type CoresUse } from '../src/cores.ts';
 import { analyze, type Analysis } from '../src/engine/index.ts';
 import { load } from '../src/load.ts';
@@ -53,6 +54,22 @@ test('Python: a part that runs alone, and then jobs in 3 places that sleep for h
 test('macOS: more jobs than cores wait for a core, and not for something unknown', { skip: !MAC, timeout: 60_000 }, () => run([python, join(repo, 'patients', 'cores.py'), 'crowd', '40'], u => {
   const [c] = u.crews, parts = Object.fromEntries(crewParts(c).map(p => [p.kind, p.us])); assert.ok(u.ready! > u.cpu, `ready ${u.ready}, ran ${u.cpu}`); assert.ok(parts.core > 2 * (parts.wait ?? 0), JSON.stringify(parts));
 }));
+
+test('Python: what each of five children does again, and what is its own work', { timeout: 60_000 }, async () => {
+  await run([python, join(repo, 'patients', 'children.py')], (u, a, text) => {
+    const [c] = u.crews, s = steps(a, c)!; assert.equal(s.n, 5); assert.equal(c.most, 2);
+    // 5 × 0.2 s of import, and what Python needs to start a command and a pool. The own work is 5 × 0.1 s and 0.75 s in all.
+    near(s.imports, 1_250_000, 300_000, 'imports'); near(s.rest, 1_250_000, 250_000, 'own work'); near(s.start + s.recorder + s.imports + s.rest, s.cpu, 1, 'the parts');
+    assert.ok(s.libs[0].name.endsWith('patients/catalog.py') && s.libs[0].us > 850_000, JSON.stringify(s.libs)); assert.ok(s.start > 0 && s.recorder > 0);
+    const names = s.same.map(x => a.rec.frames[x.frame].name); assert.deepEqual(names, ['prepare']); near(s.same[0].us, 500_000, 120_000, 'the same work');
+    assert.deepEqual(s.commands.map(x => [x.what, x.times]), [['/bin/echo which shop', 10]]); assert.match(text, /imports first and then forks for each job would save up to [\d,]+ ms of CPU \[bound\]/);
+  });
+});
+test('Python: children that are forks of a process that imported have no start and no imports', { timeout: 60_000 }, async () => {
+  await run([python, join(repo, 'patients', 'children.py'), 'fork'], (u, a) => {
+    const s = steps(a, u.crews[0])!; assert.equal(s.n, 5); assert.ok(s.start + s.recorder < 0.05 * s.cpu, `start ${s.start}`); assert.ok(s.imports < 0.1 * s.cpu, `imports ${s.imports} of ${s.cpu}`); near(s.rest, 750_000, 150_000, 'own work');
+  });
+});
 
 const SPIN = 'const used = () => { const u = process.cpuUsage(); return u.user + u.system; }; let n = 0; while (used() < 600000) for (let i = 0; i < 1e5; i++) n += i % 7;';
 test('Node: two children side by side, and another program beside them', { timeout: 60_000 }, async () => {

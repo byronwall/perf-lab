@@ -218,6 +218,7 @@ export type Known = 'measured' | 'inferred' | 'bound';
 export type Noted = { by?: string; settings?: Record<string, string>; marks?: Record<string, string> };
 /** How much of the processor one process had. The numbers count from its start, in microseconds. */
 export type Cores = { pid: number; ppid?: number; /** When the system started it. The recorder begins later. */ born?: Us; t: Us[]; cpu: Us[];
+  /** Python: the CPU time before the recorder began to load. From there to the first row it is the recorder's own. */ before?: Us;
   /** How long its threads were ready to run and had no core, added up. Absent: the system does not tell. */ ready?: Us[];
   /** The CPU time of the children that it waited for, and of theirs. */ kids?: Us; /** CPU time on fast cores. */ fast?: Us; instructions?: number; cycles?: number };
 export type ProcessFile = Omit<Recording, 'meta' | 'pauses' | 'kept' | 'recorder' | 'disk' | 'cores'> & Partial<Pick<Recording, 'recorder'>> & Noted & { cores?: Omit<Cores, 'pid'> } & { pid: number; argv: string[]; start: Us; end: Us; gaps: string[]; /** Its `disk-<pid>.json`, which `load.ts` puts here. */ disk?: DiskFile; parents: Record<Id, string>; /** Other names of a root in `parents`: a page writes one for each request, before it knows the root. */ refs?: Record<string, Id>; pauses: (Omit<Pause, 'before' | 'after'> & Partial<Pause>)[];

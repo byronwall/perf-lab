@@ -16,7 +16,7 @@ import { analyze } from './engine/index.ts';
 import { hasPage, writePage } from './page.ts';
 import { attach } from './attach.ts';
 import { compare, compareText } from './compare.ts';
-import { coresUse } from './cores.ts';
+import { coresTold } from './children.ts';
 import { briefly } from './disk.ts';
 import { cpuText, heapText, overview, root, slow } from './text.ts';
 import { draw } from './picture.ts';
@@ -85,7 +85,7 @@ const folder = () => `tmp/perf/${new Date().toISOString().slice(0, 19).replace(/
 
 function explain(dir: string, late = false) {
   const a = analyze(load(dir, !late));
-  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), cpu: a.hot(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept, cores: coresUse(a), disk: briefly(a.rec) }, null, 1));
+  if (o.json) say(JSON.stringify({ meta: a.rec.meta, groups: a.groups().map(g => ({ ...g, roots: g.roots.length })), whole: a.whole(), cpu: a.hot(), findings: [...a.findings(), ...a.again().findings], kept: a.rec.kept, cores: coresTold(a), disk: briefly(a.rec) }, null, 1));
   else say(overview(a, o.all ? Infinity : 6, late));
   return a;
 }

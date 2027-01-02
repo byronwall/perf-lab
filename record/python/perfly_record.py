@@ -11,6 +11,8 @@ It writes one `ProcessFile` (see src/recording.ts) to $PERFLY_OUT/proc-<pid>.jso
 
 Rows of numbers go to flat arrays: they cost little, and the garbage collector does not have to visit them.
 """
+import time
+BEFORE = time.process_time_ns() // 1000  # CPU time of Python's own start; what comes now, until START, is the recorder's
 import _thread
 import atexit
 import contextvars
@@ -20,7 +22,6 @@ import itertools
 import os
 import sys
 import threading
-import time
 from array import array
 from weakref import ref as weakref
 
@@ -37,7 +38,7 @@ if sys.platform == 'darwin':  # the sampler needs it. In a busy program its thre
     except ImportError:
         pass
 START = (clock() + OFF) // 1000
-perfly_cores.start(START)
+perfly_cores.start(START, BEFORE)
 OUT = os.environ.get('PERFLY_OUT', '')
 VARS = bool(os.environ.get('PERFLY_HEAP'))  # read what the module variables hold
 # The process that no recorded process started. Node and Python name a root to their child, and Python leaves its pid too, for the
