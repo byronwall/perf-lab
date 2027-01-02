@@ -51,6 +51,15 @@
   </figure>
 </section>
 
+<section id="command">
+  <div class="words"><h2>See what a slow command did with the cores and the disk</h2>
+  <p>A build or a test run often starts many processes. perfly says how many cores they kept busy, why not more, and what each process did again, such as its imports.</p>
+  <p>It also says how much disk the command took, which line wrote it, and how much of that was copies of other files. <code>perfly compare</code> shows the cores and the disk before and after a change.</p>
+  <p>This is for Node and Python. What each process did again is for Python only.</p></div>
+  <div><pre class="wrap"><code>{{command}}</code></pre>
+  <p class="sub">Lines from two recordings of the example programs <a href="https://github.com/byronwall/perfly/blob/main/patients/children.py">children.py</a> and <a href="https://github.com/byronwall/perfly/blob/main/patients/disk.py">disk.py</a>.</p></div>
+</section>
+
 <section id="proof">
   <div class="words"><h2>Predictions checked against real edits</h2>
   <p>{{edits}} small programs were recorded, edited and recorded again. {{judged}} of {{results}} results landed within 10% or 3 ms of the prediction. perfly refused to predict the last one, because the edit changes which side of a timeout wins.</p>
@@ -78,8 +87,8 @@
 <section id="fit">
   <h2>When to use perfly</h2>
   <div class="fit">
-    <div><h3>Use it when</h3><ul><li>A request is slow and the CPU is not busy.</li><li>Some requests are slow and others are not.</li><li>You suspect a lock, a pool, or code that blocks the event loop.</li><li>A server makes a lot of garbage and you want to know where.</li></ul></div>
-    <div><h3>Use something else when</h3><ul><li>You want to time a change. Recording adds 10 to 25% CPU to a request of 12 ms, and makes a server that only awaits 2 to 3 times slower.</li><li>The program is not Node, Python or a page in Chrome.</li><li>You need to know who holds Python's GIL.</li><li>You want monitoring in production.</li></ul></div>
+    <div><h3>Use it when</h3><ul><li>A request is slow and the CPU is not busy.</li><li>Some requests are slow and others are not.</li><li>You suspect a lock, a pool, or code that blocks the event loop.</li><li>A server makes a lot of garbage and you want to know where.</li><li>More jobs at once do not make a build or a test run faster.</li><li>A command fills the disk and you want to know which line does it.</li></ul></div>
+    <div><h3>Use something else when</h3><ul><li>You want to time a change. Recording adds 10 to 25% CPU to a request of 12 ms, and makes a server that only awaits 2 to 3 times slower. A Python command that starts five test processes took 15% more CPU and 7% more time.</li><li>The program is not Node, Python or a page in Chrome.</li><li>You need to know who holds Python's GIL.</li><li>You want monitoring in production.</li></ul></div>
   </div>
 </section>
 
@@ -89,6 +98,7 @@
   <p>Nothing leaves your machine.</p></div>
   <div class="runs">
     <div class="run"><p>Record a command that ends by itself</p><div class="cmd"><code>npx perfly why -- node build.js</code><button type="button" data-copy aria-label="Copy: Record a command that ends by itself">Copy</button></div></div>
+    <div class="run"><p>Record a Python command and the processes that it starts</p><div class="cmd"><code>npx perfly why -- python3 app.py</code><button type="button" data-copy aria-label="Copy: Record a Python command and the processes that it starts">Copy</button></div></div>
     <div class="run"><p>Record a server while a script uses it</p><div class="cmd"><code>npx perfly why --port 3000 --drive 'node load.mjs' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a server while a script uses it">Copy</button></div></div>
     <div class="run"><p>Record a click in Chrome and the server that answers it</p><div class="cmd"><code>npx perfly why --url http://localhost:3000 --click '#save' -- node server.js</code><button type="button" data-copy aria-label="Copy: Record a click in Chrome and the server that answers it">Copy</button></div></div>
     <div class="run"><p>Record a Node server that already runs, without a restart</p><div class="cmd"><code>npx perfly attach :3000 --seconds 10</code><button type="button" data-copy aria-label="Copy: Record a Node server that already runs, without a restart">Copy</button></div></div>

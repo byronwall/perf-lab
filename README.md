@@ -128,7 +128,7 @@ With facts, the page can say "the slow 5% are the cache misses".
 
 ## How it is built
 
-`record/` holds the recorders, which only append to a log and write one file for each process at exit. When the answer is printed, `why` compresses these files (`proc-*.json.gz`, about a twelfth of the size).. `src/load.ts` reads both forms and joins the files. What a process did to files is in a file of its own, `disk-*.json.gz`, and `src/disk.ts` goes through these changes in order and adds them up. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (one set of events against another), `again` (repeats), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
+`record/` holds the recorders, which only append to a log and write one file for each process at exit. When the answer is printed, `why` compresses these files (`proc-*.json.gz`, about a twelfth of the size). `src/load.ts` reads both forms and joins the files. What a process did to files is in a file of its own, `disk-*.json.gz`, and `src/disk.ts` goes through these changes in order and adds them up. `src/engine/` is the analysis: `ledger` (where the time went), `replay` (what a fix saves), `blame`, `cohort` (one set of events against another), `again` (repeats), `findings`. It needs no Node, so the page runs the same code. `patients/` are programs with planted faults and the truth about each.
 
 In a clone, `node src/cli.ts` is the command. `pnpm build` makes the empty page that `perfly page` fills.
 
