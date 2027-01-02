@@ -7,8 +7,9 @@ import { fnsIn, mix, ranIn } from './stalls.ts';
 import { WHOLE, advice, blocked, hot, parts, start, type Where } from './hot.ts';
 import type { Change, Replay, Verdict } from './replay.ts';
 import { allocators, size } from '../memory.ts';
+import { forInput, less, loads, loadsMain, needless, union, within, type Load } from './workers.ts';
 
-export type Kind = 'arrival' | 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'unknown';
+export type Kind = 'arrival' | 'loop-blocked' | 'own-code' | 'many-waits' | 'serial-awaits' | 'lock-wait' | 'pool-wait' | 'other-root' | 'slow-branch' | 'threadpool-queue' | 'slow-wait' | 'gc' | 'off-path-cpu' | 'workers' | 'main-again' | 'unknown';
 /** One line of proof. The ids say what to select on the page. */
 export type Evidence = { text: string; root?: Id; node?: Id; t0?: Us; t1?: Us; resource?: Id; frame?: Id };
 export type Finding = {
@@ -188,7 +189,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         let lo = tsAt[s.thread], hi = tsAt[s.thread + 1];
         while (lo < hi) { const m = (lo + hi) >> 1; if (samples[m].t <= t0) lo = m + 1; else hi = m; }
         for (; lo < tsAt[s.thread + 1] && samples[lo].t - samples[lo].us < end; lo++) {
-          if (offCpu(rec, samples[lo].stack)) continue;
+          if (offCpu(rec, samples[lo].stack) || (mains.has(L.root) && loadsMain(g, samples[lo].stack) >= 0)) continue;
           const us = part * (Math.min(samples[lo].t, end) - Math.max(samples[lo].t - samples[lo].us, t0));
           let v = 0;
           votes++; incl[0] += us;
@@ -339,12 +340,22 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 
   // The command root of a server lasts as long as the server. When the recording has requests, clicks or jobs, they are the subject.
   const pid = roots.map(r => { const x = r.first >= 0 ? firstRun(g, r.first) : -1; return x < 0 ? -1 : rec.threads[runs[x].thread].pid; }), busy = new Set(roots.flatMap((r, i) => r.kind === 'command' ? [] : [pid[i]]));
+  const pidOf = (i: Id) => pid[i] < 0 ? undefined : pid[i] as number, first = new Map<number, Id>(); roots.forEach((r, i) => { if (r.kind === 'command' && pid[i] >= 0 && !first.has(pid[i]!)) first.set(pid[i]!, i); });
+  /** What each process loaded again of its parent's main file. Its time has one finding, and is in no other. */
+  const base = (f: string) => f.split(/[\\/]/).pop()!, byFile = new Map<string, Load[]>();
+  for (const l of loads(g, p => first.get(p), byRoot)) if (byRoot.has(l.root)) { const k = `${base(l.file)}|${roots[l.root].name}`; byFile.set(k, [...byFile.get(k) ?? [], l]); }
+  for (const [k, l] of byFile) if (l.reduce((u, x) => u + x.t1 - x.t0, 0) < 20_000) byFile.delete(k); // too short for a finding, so the time stays where it is
+  const mains = new Map<Id, Load>([...byFile.values()].flat().map(l => [l.root, l])), loadsOf = (p: Id) => union((g.kids.get(p) ?? []).flatMap(k => mains.has(k) ? [[mains.get(k)!.t0, mains.get(k)!.t1] as [Us, Us]] : [])), { needless: idle, helpers } = needless(g, byRoot, pidOf), again = (n: Id) => n >= 0 && loadsMain(g, nodes[n].stack) >= 0;
+  /** What each process waited for while it loaded that file. */ const alsoWaited = new Map<Id, Map<string, Us>>();
   const server = (i: Id) => roots[i].kind === 'command' && (busy.has(pid[i]) || (pid[i] < 0 && busy.size > 0));
   for (const L of ledgers) {
     const i = L.root, E = L.t1 - L.t0, name = roots[i].name;
     if (L.open || E <= 0 || server(i)) continue;
     let longest: Seg | undefined;
-    const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us] }>(), pipes = new Map<number, { us: number; kn: Kn; seg: Seg; nodes: Set<Id> }>();
+    const waits: Seg[] = [], taken = new Set<Id>(), loops = new Map<string, { us: number; nodes: Map<Id, number>; seg: Seg; most: number; kn: [Us, Us, Us]; /** For input from another process. */ input: boolean; /** While processes that it started worked, while its parent ran its own code, and while one of the two was so. */ kids: Us; boss: Us; told: Us; /** What `main-again` has of these waits. */ cut: Us }>(), pipes = new Map<number, { us: number; kn: Kn; seg: Seg; nodes: Set<Id> }>();
+    // What explains a wait: processes that it started and that work. For input from another process also a parent that runs its own code.
+    const load = loadsOf(i), up = roots[i].kind === 'command' ? byRoot.get(roots[i].parent ?? -1) : undefined, helped = helpers(i), ran = up ? union(up.segs.flatMap(y => y.cause === 'run' || y.cause === 'self' ? [[y.t0, y.t1] as [Us, Us]] : [])) : [];
+    const explain = (input: boolean) => { const cut = input ? union([...load, ...idle(i)].map(([a, b]) => [a, b] as [Us, Us])) : load, boss = input ? less(ran, cut) : [], kids = less(helped, cut); return { cut, kids, boss, told: union([...kids, ...boss].map(([a, b]) => [a, b] as [Us, Us])) }; }, plain = explain(false), fed = explain(true);
     /** One node for all the waits for one child. */
     const one = (n: Id): Id => { const c = nodes[n]?.io?.child, m = c === undefined ? undefined : pipes.get(c); return m ? m.nodes.values().next().value! : n; };
     // Time of the path inside timed calls, by the place that calls. `code`: the part that is runs. `ours`: the recorder's own work there, which is not in `us`. `each`: the time inside each call.
@@ -378,20 +389,25 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         if (ran.length) for (const y of ran) l.push([s.thread, y.t0, y.t1, y.chain]); else l.push([s.thread, s.t0, s.t1, -1 - l.length]);
       } else if (s.cause === 'lock' || s.cause === 'pool') { if (s.by.root >= 0) hit(`${s.cause}-wait`, rkey(s.by.resource), i, s, kn1(s)).set.add(s.by.root); else hit(`${s.cause}-wait`, rkey(s.by.resource), i, s, kn1(s)); }
       else if (s.cause === 'threadpool' && s.by.resource >= 0) hit('threadpool-queue', rkey(s.by.resource), i, s, kn1(s));
+      else if (s.cause === 'gc' && mains.has(i) && s.t0 >= mains.get(i)!.t0 && s.t1 <= mains.get(i)!.t1) { /* a part of the load: see `mains` */ }
       else if (s.cause === 'gc') hit('gc', '', i, s, kn1(s));
       else if (s.cause === 'unknown') hit('unknown', name, i, s, kn1(s));
       else if (s.cause === 'run' && s.root === i) { /* the longest: below, when the calls are known */ }
       else if (WAITS.has(s.cause) && s.root === i && s.by.resource < 0) {
+        if (mains.has(i) && again(s.node)) { const k = what(s.node), m = alsoWaited.get(i) ?? alsoWaited.set(i, new Map()).get(i)!; m.set(k, (m.get(k) ?? 0) + s.t1 - s.t0); continue; }
+        const input = s.cause === 'io' && forInput(nodes[s.node]?.io?.detail), why = input ? fed : plain, needed = s.cause === 'io' || s.cause === 'child' ? s.t1 - s.t0 - within(why.cut, s.t0, s.t1) : s.t1 - s.t0;
+        if (needed < 0.1 * (s.t1 - s.t0)) continue; // it is in `main-again`, or nobody waits for this process then
         const c = nodes[s.node]?.io?.child;
         if (c !== undefined) { // waits for the output or the end of one child: one wait for that child, in parts
-          const d = s.t1 - s.t0, m = pipes.get(c) ?? pipes.set(c, { us: 0, kn: [0, 0, 0], seg: s, nodes: new Set() }).get(c)!;
+          const d = needed, m = pipes.get(c) ?? pipes.set(c, { us: 0, kn: [0, 0, 0], seg: s, nodes: new Set() }).get(c)!;
           m.us += d; m.kn[KN[s.known]] += d; m.nodes.add(s.node); if (d > m.seg.t1 - m.seg.t0) m.seg = s;
         }
         const w = waits[waits.length - 1];
-        if (w && w.node === s.node && w.t1 === s.t0) w.t1 = s.t1; else waits.push({ ...s }); // a wait and its late end are one wait
-        const k = `${s.cause}|${fkey(s.node)}`, m = loops.get(k) ?? loops.set(k, { us: 0, nodes: new Map(), seg: s, most: 0, kn: [0, 0, 0] as [Us, Us, Us] }).get(k)!;
-        const d = s.t1 - s.t0 - s.stall, mine = (m.nodes.get(one(s.node)) ?? 0) + d; // not the part that may be time in the queue of a busy loop
-        m.us += d; m.kn[KN[s.known]] += d; m.nodes.set(one(s.node), mine);
+        if (input) { /* another process ends it: no step of this one */ } else if (w && w.node === s.node && w.t1 === s.t0) w.t1 = s.t1; else waits.push({ ...s }); // a wait and its late end are one wait
+        const k = `${s.cause}|${fkey(s.node)}${input ? '|input' : ''}`, m = loops.get(k) ?? loops.set(k, { us: 0, nodes: new Map(), seg: s, most: 0, kn: [0, 0, 0] as [Us, Us, Us], input, kids: 0, boss: 0, told: 0, cut: 0 }).get(k)!;
+        const d = Math.max(0, needed - s.stall), mine = (m.nodes.get(one(s.node)) ?? 0) + d; // not the part that may be time in the queue of a busy loop
+        m.us += d; m.kn[KN[s.known]] += d; m.nodes.set(one(s.node), mine); m.cut += s.t1 - s.t0 - needed;
+        if (s.cause === 'io') { m.kids += within(why.kids, s.t0, s.t1); m.boss += within(why.boss, s.t0, s.t1); m.told += Math.min(d, within(why.told, s.t0, s.t1)); }
         if (mine > m.most) { m.most = mine; m.seg = s; }
       }
     }
@@ -409,15 +425,17 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     for (const [k, m] of loops) {
       let us = m.us;
       for (const [n, d] of m.nodes) if (taken.has(n)) { us -= d; m.nodes.delete(n); }
-      if (m.nodes.size < 8 || us < Math.max(5000, 0.05 * E)) continue;
-      const x = hit('many-waits', `${name}|${k}`, i, m.seg, m.kn.map(v => v * us / m.us) as Kn);
-      x.nodes.set(i, [...m.nodes.keys()]); x.num.set(i, [m.most]); for (const n of m.nodes.keys()) taken.add(n);
+      if (m.nodes.size < 8 && !(m.input && us >= 0.5 * E) || us < Math.max(5000, 0.05 * E)) continue;
+      // What explains most of it is a part of the key: two requests with the same wait can have it for different reasons.
+      const told = m.told * us / m.us, form = told >= 0.5 * us ? m.kids >= m.boss ? 1 : 2 : m.input ? 3 : 0, x = hit('many-waits', `${name}|${k}${['', '|kids', '|parent', ''][form]}`, i, m.seg, m.kn.map(v => v * us / m.us) as Kn);
+      x.nodes.set(i, [...m.nodes.keys()]); x.num.set(i, [m.most, form, told, m.cut]); for (const n of m.nodes.keys()) taken.add(n);
     }
     for (const m of pipes.values()) if (m.us >= Math.max(2000, 0.5 * E)) { for (const n of m.nodes) taken.add(n); hit('slow-wait', `${name}|pipe|${nodes[m.seg.node].io!.detail.replace(/\d+/g, '?')}|${fkey(m.seg.node)}`, i, m.seg, m.kn).nodes.set(i, [m.seg.node, ...[...m.nodes].filter(n => n !== m.seg.node)]); }
     /** How much of a segment is inside a call of a finding above. */
     const inCalls = (y: Seg) => { let us = 0; for (const [k, d] of segIn.get(y) ?? []) if (called.has(k)) us += d; return us; };
     for (const y of L.segs) if (y.cause === 'run' && !y.via && y.root === i && inCalls(y) < 0.5 * (y.t1 - y.t0) && (!longest || y.t1 - y.t0 > longest.t1 - longest.t0)) longest = y;
-    const ownUs = L.cpuOnPath + (L.totals.self ?? 0) - callCode, ownKn: Kn = [0, 0, 0];
+    const loaded = mains.get(i), reload = loaded ? L.segs.reduce((u, y) => u + ((y.cause === 'run' && !y.via) || y.cause === 'self' ? Math.max(0, Math.min(y.t1, loaded.t1) - Math.max(y.t0, loaded.t0)) : 0), 0) : 0;
+    const ownUs = L.cpuOnPath + (L.totals.self ?? 0) - callCode - reload, ownKn: Kn = [0, 0, 0];
     // Its own code is its runs on the path and the time behind its own callbacks: each as the ledger knows it. Samples only divide it.
     for (const y of L.segs) if ((y.cause === 'run' && !y.via) || y.cause === 'self') ownKn[KN[y.known]] += y.t1 - y.t0 - inCalls(y);
     const ownAll = Math.max(1, ownKn[0] + ownKn[1] + ownKn[2]);
@@ -513,7 +531,7 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
 
   /** The pieces with none twice: two waits of one request can be behind the same run. */
   const uniq = (l: [Id, Us, Us, Id][]) => { const o = [...l].sort((a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]); let k = 0; for (const w of o) { const e = o[k - 1]; if (k && e[0] === w[0] && w[1] < e[2]) { if (w[2] > e[2]) o[k++] = [w[0], e[2], w[2], w[3]]; } else o[k++] = w; } o.length = k; return o; };
-  const out: Finding[] = [], tenth = new Set<Finding>(), waiters = new Set<Finding>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, number>(); // doubt: the share of the time that is on the path only by a guess
+  const out: Finding[] = [], tenth = new Set<Finding>(), waiters = new Set<Finding>(), follows = new Map<Finding, [all: Us, worst: Us]>(), judge = new Map<Finding, { ex: Id; roots: Id[] }>(), doubt = new Map<Finding, number>(); // doubt: the share of the time that is on the path only by a guess
   // judge: the requests that a replay is read on, when they are not those of the finding
   for (const x of groups.values()) {
     const list = [...x.per].sort((a, b) => b[1].us - a[1].us), rootIds = list.map(p => p[0]);
@@ -618,6 +636,28 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
           f.next = 'Do one call for all the items, or start the calls together.';
           break;
         }
+        const [, form, told, cut] = x.num.get(ex)!;
+        if (form) {
+          const kin = (g.kids.get(ex) ?? []).filter(k => roots[k].kind === 'command' && byRoot.has(k)), boss = roots[ex].parent ?? -1, left = Math.max(0, top.us - told), all = list.reduce((u, [r, p]) => u + Math.max(0, p.us - x.num.get(r)![2]), 0), input = x.key.includes('|input');
+          f.title = form === 1 ? `${name} waits ${ms(top.us)} of ${ms(E)}, most of it while ${kin.length === 1 ? 'the process that it started works' : `the ${kin.length} processes that it started work`}.`
+            : form === 2 ? `${name} waits ${ms(top.us)} of ${ms(E)} for input, most of it while its parent runs its own code.` : `${name} waits ${ms(top.us)} of ${ms(E)} for input from another process.`;
+          ev(`The waits come from ${where(s.node) || what(s.node)}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1 });
+          if (form === 1) {
+            const kinds = new Map<string, Id[]>(); for (const k of kin) kinds.set(roots[k].name, [...kinds.get(roots[k].name) ?? [], k]);
+            const long = (l: Id[]) => l.reduce((u, k) => u + elapsed(k), 0), most = [...kinds].sort((a, b) => long(b[1]) - long(a[1]))[0], did = new Map<Cause, Us>(); let sum = 0;
+            for (const k of most[1]) for (const [c, us] of Object.entries(byRoot.get(k)!.totals) as [Cause, Us][]) { did.set(c, (did.get(c) ?? 0) + us); sum += us; }
+            ev(`In ${ms(told)} of it at least one of them worked. ${most[1].length} × ${mid(most[0])}, of their time: ${[...did].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([c, us]) => `${CAUSE_TEXT[c]} ${Math.round(100 * us / sum)}%`).join(', ')}.`, { root: most[1].reduce((a, k) => elapsed(k) > elapsed(a) ? k : a) });
+          } else if (form === 2) ev(`In ${ms(told)} of it ${label(boss)} ran its own code.`, { root: boss });
+          const away = input ? 0 : x.nodes.get(ex)!.reduce((u, k) => { const at = byRoot.get(ex)!.segs.filter(y => y.node === k); return u + at.reduce((v, y) => v + within(less(idle(ex), helpers(ex)), y.t0, y.t1), 0); }, 0);
+          if (away > 0.05 * top.us) ev(`In ${ms(away)} of the rest, ${label(boss)} waited for another process that worked. If this one only waited for its next job then, that time is no saving.`, { root: boss });
+          ev(n > 1 ? `${plural(n, 'request')} waited ${ms(x.total)} in all.` : '');
+          f.known = 'inferred'; f.how = form === 1 ? 'The times are measured. That it waits for those processes is not.' : 'The times are measured. Which process writes the input is not known.';
+          f.change = undefined; follows.set(f, [all, left]);
+          f.saving.text = left < 0.05 * top.us ? `None by itself: ${form === 1 ? 'what those processes do' : 'the code of its parent'} takes the time.` : `Up to ${ms(left)} on this request${input ? ', if the input is there sooner' : form === 1 ? ': the part in which none of them worked' : ''}.`;
+          f.limits = `The rest of the path: ${ms(E - top.us)}.`;
+          f.next = form === 1 ? `Look at the findings of those processes.${left >= 0.05 * top.us && !input ? ' Then see if it looks for their end too late.' : ''}` : form === 2 ? `If the input is work, make ${roots[boss].name} give it out sooner.` : 'Look at the process that writes the input.';
+          break;
+        }
         const ns = x.nodes.get(ex)!, timer = s.cause === 'timer', asked = timer ? ns.map(m => nodes[m].delay).sort((p, q) => p - q)[ns.length >> 1] : 0, mean = top.us / ns.length;
         f.title = `${name} awaits ${timer ? `a ${ms(asked)} timer` : `one ${call(s)}`} ${ns.length.toLocaleString('en-US')} times: ${ms(top.us)} of ${ms(E)}.`;
         ev(`The waits come from ${where(s.node) || what(s.node)}.`, { root: ex, node: s.node, t0: s.t0, t1: s.t1 });
@@ -626,8 +666,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
         f.known = 'measured'; f.how = 'The recorder timed each wait.';
         f.change = rootIds.flatMap(r => x.nodes.get(r)!.map(node => ({ speed: { node }, k: Infinity })));
         f.saving.text = `${ms(top.us)} on this request, with those waits removed.`;
+        if (cut > 0.1 * top.us) f.change = undefined; // a replay would save what `main-again` has too
         f.limits = `The rest of the path: ${ms(E - top.us)}.`;
-        f.next = timer && asked <= 1000 ? 'Yield with setImmediate or a MessageChannel, or yield less often.' : timer ? 'Wait once for the whole loop, or wait less often.' : 'Do one call for all the items, or start the calls together.';
+        f.next = timer && asked <= 1000 ? 'Yield with setImmediate or a MessageChannel, or yield less often.' : timer ? 'Wait once for the whole loop, or wait less often.'  : 'Do one call for all the items, or start the calls together.';
         break;
       }
       case 'own-code': {
@@ -804,7 +845,9 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
     // Nothing says that this code or call can be faster, so the saving is given for each 10%. It ranks as if half could go.
     if (waiters.has(f)) f.saving.us = f.saving.worst = 0;
     if (tenth.has(f)) { f.saving.us = x.total / 10; f.saving.worst = top.us / 10; }
-    f.weight = tenth.has(f) || x.kind === 'gc' ? x.total / 2 : f.saving.us; // no fix takes all of the code or all of the pauses away: they rank by the same part
+    const left = follows.get(f); if (left) [f.saving.us, f.saving.worst] = left;
+    // A wait that other processes explain ranks by what is left, and low, but not last, by the rest.
+    f.weight = left ? left[0] + (x.total - left[0]) / 10 : tenth.has(f) || x.kind === 'gc' ? x.total / 2 : f.saving.us; // no fix takes all of the code or all of the pauses away: they rank by the same part
     const up = roots[ex].parent ?? -1;
     if (up >= 0 && x.kind !== 'unknown' && byRoot.get(up)?.segs.some(y => y.inside === ex)) ev(`${label(up)} waited for this request.`, { root: up });
     // The number is a sum over all the requests. It is as well known as its weakest part that is over 1% of it.
@@ -815,6 +858,41 @@ export function findings(g: Graph, ledgers: Ledger[], replay: (c: Change[]) => R
   }
   const off = offPath(g, ledgers);
   if (off) out.push(off);
+
+  // Processes of `multiprocessing` that loaded the main file of their parent before their work. Python does it without a word, so nobody looks there.
+  for (const [k, l] of byFile) {
+    const file = base(l[0].file), n = l.length, kname = roots[l[0].root].name, cpu = l.reduce((u, x) => u + x.cpu, 0), wall = l.reduce((u, x) => u + x.t1 - x.t0, 0), all = l.reduce((u, x) => u + elapsed(x.root), 0);
+    // The most that it can have cost a parent. All that a process does comes later by its load, so the parent can lose the time in a later wait for it too. For
+    // processes that were there at the same time: what their loads took, and not more than the parent waited, from the first load to the last end.
+    const by = new Map<Id, Load[]>(); for (const x of l) { const p = roots[x.root].parent ?? -1; by.set(p, [...by.get(p) ?? [], x]); }
+    const cost = [...by].filter(([p]) => byRoot.has(p)).map(([p, xs]) => {
+      const pids = new Set(xs.map(x => pidOf(x.root))), took = union(xs.map(x => [x.t0, x.t1])), there = union(xs.map(x => [x.t0, roots[x.root].t1 < 0 ? x.t1 : roots[x.root].t1]));
+      // Not a sleep, and not a wait for another child.
+      const open = union(byRoot.get(p)!.segs.flatMap(y => { const c = nodes[y.node]?.io?.child; return y.cause === 'process' || y.cause === 'io' || y.cause === 'unknown' || y.cause === 'child' && (c === undefined || pids.has(c)) ? [[y.t0, y.t1] as [Us, Us]] : []; }));
+      return { root: p, us: there.reduce((u, [a, b]) => u + Math.min(within(took, a, b), within(open, a, b)), 0) };
+    }).sort((a, b) => b.us - a.us);
+    const W = cost.reduce((u, c) => u + c.us, 0), top = cost[0], slow = l.reduce((a, x) => x.t1 - x.t0 > a.t1 - a.t0 ? x : a);
+    const lines = new Map<string, { at: number; frame: Id; calls: Id; imports: boolean; cpu: Us }>(); for (const x of l) for (const [k, y] of x.lines) { const z = lines.get(k); if (z) z.cpu += y.cpu; else lines.set(k, { ...y }); }
+    const big = [...lines.values()].map((y): [number, typeof y] => [y.at, y]).filter(([, y]) => y.cpu >= 0.1 * cpu).sort((a, b) => b[1].cpu - a[1].cpu).slice(0, 3), ran = big.filter(([, y]) => !y.imports), also = new Map<string, Us>(); for (const x of l) for (const [t, us] of alsoWaited.get(x.root) ?? []) also.set(t, (also.get(t) ?? 0) + us);
+    const main = [...also].sort((a, b) => b[1] - a[1]).filter(([, us]) => us >= 0.05 * wall).slice(0, 2);
+    const parents = [...new Set(cost.map(c => roots[c.root].name))], what = (at: number, y: { calls: Id; imports: boolean }) => y.imports ? `line ${at}, an import` : y.calls >= 0 ? `line ${at}, which calls ${fnName(rec, y.calls)}` : `line ${at}`;
+    out.push({
+      id: '', key: `main-again|${k}`, kind: 'main-again', certain: { measured: 0, inferred: 0, bound: W }, roots: [...cost.map(c => c.root), ...l.map(x => x.root)], exemplar: top?.root ?? l[0].root, at: [slow.t0, slow.t1], minor: false, cost, weight: W,
+      title: `${n === 1 ? `1 process loaded ${file} again` : `${n.toLocaleString('en-US')} processes each loaded ${file} again`} before ${n === 1 ? 'its' : 'their'} work: ${ms(cpu)} of CPU${n > 1 ? ' in all' : ''}.`,
+      evidence: [
+        { text: `${file} is the main file of the process that started them${parents.length ? ` (${mid(parents[0])})` : ''}. With the start methods spawn and forkserver, multiprocessing runs that file again in the new process.`, root: l[0].root },
+        { text: `${n === 1 ? `That is ${mid(kname)}. It` : `They are ${n.toLocaleString('en-US')} × ${mid(kname)}. This`} took ${ms(wall / n)}${n > 1 ? ' of each on average' : ''}, ${Math.round(100 * wall / all)}% of ${n === 1 ? 'its' : 'their'} time.`, root: slow.root, t0: slow.t0, t1: slow.t1 },
+        ...(big.length ? [{ text: `Most of that CPU time is in ${big.map(([at, y]) => `${what(at, y)}: ${ms(y.cpu)}`).join('; ')}.`, frame: big[0][1].frame }] : []),
+        ...(main.length ? [{ text: `While it loaded, it also waited for ${main.map(([t, us]) => `${t}, ${ms(us)}${n > 1 ? ' in all' : ''}`).join('; ')}.` }] : []),
+        ...(W > 0 ? [{ text: `${cost.length === 1 ? label(top.root) : `The ${cost.length} processes that started them`} can have lost up to ${ms(W)}${cost.length === 1 ? '' : ' in all'} by it: their waits for these processes took at least that long.`, root: top.root }] : []),
+      ],
+      known: 'bound', how: 'The samples say what ran. perfly does not know which part of the file the work needs.',
+      saving: { us: W, worst: top?.us ?? 0, verdict: 'bound', replayed: false, text: W > 0 ? `Up to ${ms(top.us)} on this request, if the new processes load nothing that they do not need.` : `None on a path that something waited for. Up to ${ms(cpu)} of CPU.` },
+      limits: `The work of the new processes: ${ms(Math.max(0, all - wall) / n)}${n > 1 ? ' of each on average' : ''}.`,
+      // The script of an installed tool, such as `pytest`, is not the user's to change.
+      next: !/\.pyw?$/.test(file) ? `If ${file} is the script of a tool, start it as python -m ${file}, when it can. multiprocessing does not load the main file of a package again.` : ran.length ? `Put the code of line ${[...new Set(ran.map(([at]) => at))].join(' and line ')} under if __name__ == "__main__":, so that only the main program runs it.${ran.length < big.length ? ' Move imports that the work does not need there too.' : ''}` : 'Move the imports that only the main program needs under if __name__ == "__main__":, or into the function that uses them.',
+    });
+  }
 
   // A root that began two or more worker processes of one name. Who waited for whom says if more workers can help.
   for (const [p, kids] of g.kids) {
